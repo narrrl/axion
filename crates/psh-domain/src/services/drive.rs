@@ -277,7 +277,9 @@ impl DriveService {
             .iter()
             .map(|h| name_hash(h))
             .collect::<Result<Vec<_>>>()?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let access = self.access(ctx, volume).await?;
+        access.check(self.sharing.as_ref(), folder).await?;
+        let volume = access.volume;
         self.folder(&volume.id, folder).await?;
         self.drive
             .hash_availability(&volume.id, folder, &hashes)
@@ -328,7 +330,11 @@ impl DriveService {
         }
         email("SignatureEmail", &folder.signature_email)?;
 
-        let volume = self.writable_volume(ctx, volume).await?;
+        let access = self.writable_access(ctx, volume).await?;
+        access
+            .check_write(self.sharing.as_ref(), &folder.parent_id)
+            .await?;
+        let volume = access.volume;
         let id = LinkId::generate();
         self.drive
             .create_folder(&volume.id, &id, &folder, self.clock.now())
@@ -361,9 +367,10 @@ impl DriveService {
         if let Some(address) = &rename.name_signature_email {
             email("NameSignatureEmail", address)?;
         }
-        let volume = self.writable_volume(ctx, volume).await?;
+        let access = self.writable_access(ctx, volume).await?;
+        access.check_change(self.sharing.as_ref(), link).await?;
         self.drive
-            .rename(&volume.id, link, &rename, self.clock.now())
+            .rename(&access.volume.id, link, &rename, self.clock.now())
             .await
     }
 
@@ -376,10 +383,8 @@ impl DriveService {
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
         let change = validate_move(change)?;
-        let volume = self.writable_volume(ctx, volume).await?;
-        self.drive
-            .move_link(&volume.id, &change, self.clock.now())
-            .await
+        let access = self.writable_access(ctx, volume).await?;
+        self.move_one(&access, &change, self.clock.now()).await
     }
 
     /// `PUT volumes/{id}/links/move-multiple`: each move succeeds or fails
@@ -392,13 +397,13 @@ impl DriveService {
     ) -> Result<Vec<(LinkId, Result<()>)>> {
         ctx.require(Scope::Full)?;
         batch_size(changes.len())?;
-        let volume = self.writable_volume(ctx, volume).await?;
+        let access = self.writable_access(ctx, volume).await?;
         let now = self.clock.now();
         let mut outcomes = Vec::with_capacity(changes.len());
         for change in changes {
             let link = change.link_id.clone();
             let outcome = match validate_move(change) {
-                Ok(change) => self.drive.move_link(&volume.id, &change, now).await,
+                Ok(change) => self.move_one(&access, &change, now).await,
                 Err(error) => Err(error),
             };
             outcomes.push((link, outcome));
@@ -452,8 +457,20 @@ impl DriveService {
         VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, id).await
     }
 
-    async fn writable_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
-        writable_volume(self.drive.as_ref(), ctx, id).await
+    async fn writable_access(&self, ctx: &AuthContext, id: &VolumeId) -> Result<VolumeAccess> {
+        VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, id).await
+    }
+
+    /// Move a link the caller may change under a folder they may write to.
+    /// A member cannot move a node out of their reach.
+    async fn move_one(&self, access: &VolumeAccess, change: &Move, now: UnixTime) -> Result<()> {
+        access
+            .check_change(self.sharing.as_ref(), &change.link_id)
+            .await?;
+        access
+            .check_write(self.sharing.as_ref(), &change.new_parent_id)
+            .await?;
+        self.drive.move_link(&access.volume.id, change, now).await
     }
 
     async fn root_share(&self, volume: &Volume) -> Result<Share> {

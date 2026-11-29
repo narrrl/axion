@@ -2,14 +2,15 @@
 
 use std::sync::Arc;
 
-use crate::Result;
 use crate::ids::{LinkId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::TrashedLink;
-use crate::ports::{DriveStore, TrashStore};
+use crate::ports::{DriveStore, SharingStore, TrashStore};
+use crate::services::access::VolumeAccess;
 use crate::services::auth::AuthContext;
 use crate::services::drive::{batch_size, own_volume, writable_volume};
 use crate::time::Clock;
+use crate::{Error, Result};
 
 /// Trashed links per page when the client does not say (SDK
 /// `TRASH_PAGE_SIZE`).
@@ -23,6 +24,7 @@ pub type Outcomes = Vec<(LinkId, Result<()>)>;
 #[derive(Debug, Clone)]
 pub struct TrashService {
     drive: Arc<dyn DriveStore>,
+    sharing: Arc<dyn SharingStore>,
     trash: Arc<dyn TrashStore>,
     clock: Arc<dyn Clock>,
 }
@@ -37,17 +39,21 @@ enum Action {
 impl TrashService {
     pub fn new(
         drive: Arc<dyn DriveStore>,
+        sharing: Arc<dyn SharingStore>,
         trash: Arc<dyn TrashStore>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             drive,
+            sharing,
             trash,
             clock,
         }
     }
 
-    /// `POST v2/volumes/{id}/trash_multiple`
+    /// `POST v2/volumes/{id}/trash_multiple`. Editors and admins of a share
+    /// may trash what is below its shared node; it goes to the owner's
+    /// trash, which only the owner sees, restores and empties.
     pub async fn trash(
         &self,
         ctx: &AuthContext,
@@ -112,14 +118,23 @@ impl TrashService {
     ) -> Result<Outcomes> {
         ctx.require(Scope::Full)?;
         batch_size(ids.len())?;
-        let volume = writable_volume(self.drive.as_ref(), ctx, volume).await?;
+        let access =
+            VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume)
+                .await?;
+        if !access.is_owner() && !matches!(action, Action::Trash) {
+            return Err(Error::NotFound("volume"));
+        }
+        let volume = &access.volume.id;
         let now = self.clock.now();
         let mut outcomes = Vec::with_capacity(ids.len());
         for id in ids {
             let outcome = match action {
-                Action::Trash => self.trash.trash_link(&volume.id, id, now).await,
-                Action::Restore => self.trash.restore_link(&volume.id, id, now).await,
-                Action::Delete => self.trash.delete_trashed(&volume.id, id, now).await,
+                Action::Trash => match access.check_change(self.sharing.as_ref(), id).await {
+                    Ok(()) => self.trash.trash_link(volume, id, now).await,
+                    Err(error) => Err(error),
+                },
+                Action::Restore => self.trash.restore_link(volume, id, now).await,
+                Action::Delete => self.trash.delete_trashed(volume, id, now).await,
             };
             outcomes.push((id.clone(), outcome));
         }

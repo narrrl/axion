@@ -64,7 +64,12 @@ async fn app() -> axum::Router {
             StorageTokens::new([2; 32]),
             Arc::new(SystemClock),
         ),
-        trash: TrashService::new(store.clone(), store.clone(), Arc::new(SystemClock)),
+        trash: TrashService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            Arc::new(SystemClock),
+        ),
         photos: PhotoService::new(
             store.clone(),
             store.clone(),

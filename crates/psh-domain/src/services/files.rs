@@ -32,7 +32,7 @@ use crate::ids::{AddressId, BlockId, LinkId, RevisionId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::{
     Block, Copy, LinkType, NewBlock, NewFile, NewRevision, NewThumbnail, PhotoAttributes, Revision,
-    RevisionState, Seal, SealedContent, Volume, VolumeState,
+    RevisionState, Seal, SealedContent, Volume,
 };
 use crate::ports::{AccountStore, BlobStore, DriveStore, FileStore, SharingStore};
 use crate::services::access::VolumeAccess;
@@ -213,7 +213,7 @@ impl FileService {
         }
         intended_size(file.intended_size)?;
 
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, &file.parent_id).await?;
         let link = LinkId::generate();
         let revision = RevisionId::generate();
         self.files
@@ -246,7 +246,7 @@ impl FileService {
         if file.media_type.is_empty() || file.media_type.len() > MAX_MEDIA_TYPE_LEN {
             return Err(Error::invalid("MIMEType is missing or too long"));
         }
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, &file.parent_id).await?;
         let (content, payloads) = small_content(&volume, &file.content_key_packet, upload)?;
         let link = LinkId::generate();
         let revision = RevisionId::generate();
@@ -277,7 +277,7 @@ impl FileService {
         upload: SmallUpload,
     ) -> Result<RevisionId> {
         ctx.require(Scope::Full)?;
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, link).await?;
         let file = self
             .drive
             .links(&volume.id, std::slice::from_ref(link))
@@ -346,7 +346,7 @@ impl FileService {
     ) -> Result<RevisionId> {
         ctx.require(Scope::Full)?;
         intended_size(intended)?;
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, link).await?;
         let revision = RevisionId::generate();
         let new = NewRevision {
             id: revision.clone(),
@@ -369,7 +369,7 @@ impl FileService {
         revision: &RevisionId,
     ) -> Result<Verification> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let volume = self.readable(ctx, volume, link).await?;
         self.files
             .revision(&volume.id, link, revision)
             .await?
@@ -448,7 +448,9 @@ impl FileService {
             });
         }
 
-        let volume = self.writable_volume(ctx, &request.volume_id).await?;
+        let volume = self
+            .writable_at(ctx, &request.volume_id, &request.link_id)
+            .await?;
         let (block_ids, thumbnail_ids) = self
             .files
             .prepare_blocks(
@@ -533,7 +535,7 @@ impl FileService {
         if let Some(xattr) = &seal.xattr {
             armored("XAttr", xattr)?;
         }
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, link).await?;
         seal.photo = checked_attributes(&volume, seal.photo)?;
         self.files
             .seal_revision(&volume.id, link, revision, &seal, self.clock.now())
@@ -603,7 +605,7 @@ impl FileService {
         revision: &RevisionId,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, link).await?;
         self.files.delete_revision(&volume.id, link, revision).await
     }
 
@@ -616,7 +618,7 @@ impl FileService {
         revision: &RevisionId,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        let volume = self.writable_volume(ctx, volume).await?;
+        let volume = self.writable_at(ctx, volume, link).await?;
         self.files
             .restore_revision(&volume.id, link, revision, self.clock.now())
             .await
@@ -632,10 +634,15 @@ impl FileService {
     ) -> Result<Vec<(LinkId, Result<()>)>> {
         ctx.require(Scope::Full)?;
         batch_size(links.len())?;
-        let volume = self.writable_volume(ctx, volume).await?;
+        let access =
+            VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume)
+                .await?;
         let mut outcomes = Vec::with_capacity(links.len());
         for link in links {
-            let outcome = self.files.delete_draft(&volume.id, &link).await;
+            let outcome = match access.check_write(self.sharing.as_ref(), &link).await {
+                Ok(()) => self.files.delete_draft(&access.volume.id, &link).await,
+                Err(error) => Err(error),
+            };
             outcomes.push((link, outcome));
         }
         Ok(outcomes)
@@ -713,8 +720,10 @@ impl FileService {
                 "NodePassphraseSignature and SignatureEmail go together",
             ));
         }
-        let source = self.own_volume(ctx, volume).await?;
-        let target = self.writable_volume(ctx, target_volume).await?;
+        let source = self.readable(ctx, volume, &change.link_id).await?;
+        let target = self
+            .writable_at(ctx, target_volume, &change.target_parent_id)
+            .await?;
         let id = LinkId::generate();
         self.files
             .copy_link(&source.id, &target.id, &change, &id, self.clock.now())
@@ -780,20 +789,14 @@ impl FileService {
         Ok(access.volume)
     }
 
-    async fn own_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
-        self.drive
-            .volume(id)
-            .await?
-            .filter(|v| &v.user_id == ctx.user_id())
-            .ok_or(Error::NotFound("volume"))
-    }
-
-    async fn writable_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
-        let volume = self.own_volume(ctx, id).await?;
-        if volume.state != VolumeState::Active {
-            return Err(Error::IncompatibleState("the volume is locked".into()));
-        }
-        Ok(volume)
+    /// The volume of `link`, if it accepts changes and the caller may
+    /// change the link or add below it.
+    async fn writable_at(&self, ctx: &AuthContext, id: &VolumeId, link: &LinkId) -> Result<Volume> {
+        let access =
+            VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, id)
+                .await?;
+        access.check_write(self.sharing.as_ref(), link).await?;
+        Ok(access.volume)
     }
 }
 

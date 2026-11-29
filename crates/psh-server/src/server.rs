@@ -80,7 +80,7 @@ impl Services {
                 arc.clone(),
                 Arc::new(SystemClock),
             ),
-            trash: TrashService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            trash: TrashService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
             photos: PhotoService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
             devices: DeviceService::new(
                 arc.clone(),

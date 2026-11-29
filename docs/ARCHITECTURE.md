@@ -215,6 +215,8 @@ each holds a key packet for the share passphrase addressed to one of their
 addresses. `services::access::VolumeAccess` decides who reads a volume: the
 owner reads everything, a member reads the nodes below the shares they
 belong to (an ancestor walk per link), and everyone else sees nothing.
+Editors and admins may also change what is below a shared node, but not
+the node itself; quota is always the volume owner's.
 The same type shapes what a member reads: key packets spliced into the
 share passphrase and the shared node's passphrase and name
 (`psh_domain::pgp`, framing only), and no parent above the shared node.

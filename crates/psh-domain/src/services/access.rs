@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::ids::{LinkId, ShareId, VolumeId};
-use crate::model::drive::{Link, Share, Volume};
+use crate::model::drive::{Link, Share, Volume, VolumeState};
 use crate::model::sharing::{Member, ShareKeyPackets};
 use crate::pgp;
 use crate::ports::{DriveStore, SharingStore};
@@ -84,6 +84,46 @@ impl VolumeAccess {
     /// Fail with `NotFound` unless the caller may read `link`.
     pub async fn check(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
         self.reach(sharing, link).await.map(drop)
+    }
+
+    /// The volume as the caller reaches it, if it accepts changes.
+    pub async fn resolve_writable(
+        drive: &dyn DriveStore,
+        sharing: &dyn SharingStore,
+        ctx: &AuthContext,
+        id: &VolumeId,
+    ) -> Result<Self> {
+        let access = Self::resolve(drive, sharing, ctx, id).await?;
+        if access.volume.state != VolumeState::Active {
+            return Err(Error::IncompatibleState("the volume is locked".into()));
+        }
+        Ok(access)
+    }
+
+    /// Fail unless the caller may change `link` or add below it: the owner
+    /// may, and a member may if a share reaching the link gives them a role
+    /// that writes. `NotFound` out of reach, `PermissionDenied` for viewers.
+    pub async fn check_write(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
+        let reaching = self.reach(sharing, link).await?;
+        if self.is_owner() || reaching.iter().any(|m| m.role.can_write()) {
+            Ok(())
+        } else {
+            Err(Error::PermissionDenied(
+                "viewers of a share cannot change it".into(),
+            ))
+        }
+    }
+
+    /// As [`Self::check_write`], and a member may not rename, move or trash
+    /// a shared node they were given: only its owner can.
+    pub async fn check_change(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
+        self.check_write(sharing, link).await?;
+        if self.memberships.iter().any(|m| &m.root_link_id == link) {
+            return Err(Error::PermissionDenied(
+                "only the owner can rename, move or trash a shared node".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The links of `links` the caller may read, in order, shaped for them,

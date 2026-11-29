@@ -205,7 +205,7 @@ Notes:
 | `GET drive/v2/shares/invitations`, `GET …/{iid}`, `POST …/{iid}/accept`, `…/reject` | ✅ |
 | `GET drive/v2/sharedwithme` | ✅ |
 | `GET drive/v2/volumes/{vid}/shares` (shared by me) | ✅ |
-| Member writes (editors uploading, renaming, moving, trashing) | ⬜ |
+| Member writes (editors uploading, renaming, moving, trashing) | ✅ |
 | Volume events for members | ⬜ |
 | `DELETE drive/shares/{sid}`, `editors-can-share` | ⬜ (no SDK caller) |
 | Public links: `shares/{sid}/urls`, visitor `urls/{token}/*`, `drive/unauth/*` | ⬜ |
@@ -241,6 +241,12 @@ Notes:
   otherwise); inviting someone already invited or a member is `2500`.
   Signatures are stored as sent; the server cannot check them without the
   share's session key.
+- Editors and admins write below the shared node: create folders, upload
+  files and revisions, rename, move within their reach, copy out, delete
+  drafts and trash. Viewers get `2011`, and so does a member renaming,
+  moving or trashing the shared node itself. Moves out of reach are `2501`.
+  What members add counts against the owner's quota; what they trash goes
+  to the owner's trash, which only the owner lists, restores and empties.
 - External invitations are kept so that admins see them; this server sends
   no email, and an address with an account here must be invited directly.
 - `v2/sharedwithme` lists memberships whose node is active, oldest first,

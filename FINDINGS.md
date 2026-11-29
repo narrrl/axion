@@ -182,6 +182,12 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   nodes. Test: `members_read_a_shared_folder_renamed_by_its_owner`
   (ignored). The same applies to moving a shared node, which re-encrypts
   its name.
+- `rename_node` refuses, client-side, to rename a node without a parent
+  ("cannot rename the root node"), which is how a member sees the shared
+  node. Members therefore never rename it; the server refuses anyway.
+- Member uploads, renames and moves need nothing member-specific on the
+  wire: the SDK reaches the parent's key through the member's share and
+  signs with the member's own address.
 - `recover_message_session_key` reads only the first key packet of a
   message. The share passphrase a member reads must therefore keep the
   packet for the node key first, or admin members cannot re-share.

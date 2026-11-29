@@ -230,3 +230,112 @@ async fn members_read_a_shared_folder_renamed_by_its_owner() {
     assert_eq!(alice.get_node(&folder).await.unwrap().unwrap().name, "New");
     assert_eq!(bob.get_node(&folder).await.unwrap().unwrap().name, "New");
 }
+
+#[tokio::test]
+async fn editors_change_what_is_below_a_shared_folder() {
+    let (_instance, alice, bob) = alice_and_bob().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice
+        .create_folder(&root.uid, "Project", None)
+        .await
+        .unwrap();
+    let elsewhere = alice
+        .create_folder(&root.uid, "Private", None)
+        .await
+        .unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Editor)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+
+    // Bob adds a folder and a file, and changes the file.
+    let drafts = bob.create_folder(&folder, "Drafts", None).await.unwrap();
+    let file = bob
+        .upload_file(&folder, "plan.txt", "text/plain", b"first")
+        .await
+        .unwrap();
+    bob.upload_new_revision(&file, b"second").await.unwrap();
+    bob.rename_node(&file, "plan-v2.txt", None).await.unwrap();
+    bob.move_node(&file, &drafts).await.unwrap();
+
+    // Alice reads all of it with her own keys.
+    let children = alice
+        .enumerate_folder_children_node_uids(&drafts)
+        .await
+        .unwrap();
+    assert_eq!(children, std::slice::from_ref(&file));
+    assert_eq!(
+        alice.get_node(&file).await.unwrap().unwrap().name,
+        "plan-v2.txt"
+    );
+    assert_eq!(alice.download_file(&file).await.unwrap(), b"second");
+    assert_eq!(
+        alice.get_node(&drafts).await.unwrap().unwrap().name,
+        "Drafts"
+    );
+
+    // Nothing leaves the shared folder, and the shared folder itself stays
+    // the owner's to rename, move or trash.
+    assert!(bob.move_node(&file, &elsewhere).await.is_err());
+    // The SDK itself refuses to rename a node without a parent.
+    assert!(bob.rename_node(&folder, "Mine", None).await.is_err());
+    let refused = bob
+        .trash_nodes(std::slice::from_ref(&folder))
+        .await
+        .unwrap();
+    assert_eq!(
+        api_code(&refused[0].1),
+        Some(ResponseCode::NotEnoughPermissions)
+    );
+
+    // Bob's trashing lands in Alice's trash.
+    let trashed = bob
+        .trash_nodes(std::slice::from_ref(&drafts))
+        .await
+        .unwrap();
+    assert!(trashed[0].1.is_ok());
+    assert!(
+        alice
+            .enumerate_folder_children_node_uids(&folder)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn viewers_cannot_change_a_shared_folder() {
+    let (_instance, alice, bob) = alice_and_bob().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice
+        .create_folder(&root.uid, "Read only", None)
+        .await
+        .unwrap();
+    let file = alice
+        .upload_file(&folder, "notes.txt", "text/plain", b"notes")
+        .await
+        .unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Viewer)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+
+    let refused = bob.create_folder(&folder, "Mine", None).await;
+    assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
+    let refused = bob
+        .upload_file(&folder, "mine.txt", "text/plain", b"mine")
+        .await;
+    assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
+    let refused = bob.rename_node(&file, "renamed.txt", None).await;
+    assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
+    let refused = bob.trash_nodes(std::slice::from_ref(&file)).await.unwrap();
+    assert_eq!(
+        api_code(&refused[0].1),
+        Some(ResponseCode::NotEnoughPermissions)
+    );
+    assert_eq!(alice.download_file(&file).await.unwrap(), b"notes");
+}
