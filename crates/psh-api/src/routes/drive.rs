@@ -30,6 +30,7 @@ pub fn routes() -> Router<AppState> {
         .route("/drive/v2/shares/my-files", get(my_files))
         .route("/drive/shares/{share}", get(share))
         .route("/drive/v2/volumes/{volume}/links", post(links))
+        .route("/drive/recently-accessed-items", post(recently_accessed))
         .route(
             "/drive/v2/volumes/{volume}/folders/{link}/children",
             get(children),
@@ -98,11 +99,23 @@ fn link_wire(mut link: model::Link, owner_email: &str) -> LinkDetails {
     let photo = photo
         .zip(file.clone())
         .map(|(photo, file)| super::photos::photo_wire(file, photo));
+    // An album's hash key travels in its `Album` block, not in `Folder`
+    // (upstream `PhotoAlbumDetailsDto`).
+    let (folder, album) = match link.folder {
+        Some(mut folder) => match folder.album.take() {
+            Some(album) => (None, Some(super::photos::album_wire(folder, album))),
+            None => (
+                Some(Folder {
+                    node_hash_key: folder.node_hash_key,
+                    xattr: folder.xattr,
+                }),
+                None,
+            ),
+        },
+        None => (None, None),
+    };
     LinkDetails {
-        folder: link.folder.map(|folder| Folder {
-            node_hash_key: folder.node_hash_key,
-            xattr: folder.xattr,
-        }),
+        folder,
         link: Link {
             link_id: link.id.into_string(),
             kind: link.kind as u8,
@@ -126,7 +139,7 @@ fn link_wire(mut link: model::Link, owner_email: &str) -> LinkDetails {
         },
         file,
         photo,
-        album: None,
+        album,
         sharing: None,
         membership: None,
     }
@@ -152,6 +165,18 @@ pub(super) fn per_link(outcomes: Vec<(LinkId, psh_domain::Result<()>)>) -> Ok<Li
 
 pub(super) fn link_ids(ids: Vec<String>) -> Vec<LinkId> {
     ids.into_iter().map(LinkId::new).collect()
+}
+
+pub(super) async fn recently_accessed(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    WireJson(body): WireJson<psh_wire::drive::RecentlyAccessedRequest>,
+) -> Reply<Empty> {
+    state
+        .drive
+        .report_recently_accessed(&ctx, body.items.len())
+        .await?;
+    reply(Empty {})
 }
 
 // ---- Volumes and shares ---------------------------------------------------

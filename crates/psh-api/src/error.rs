@@ -90,6 +90,11 @@ impl ApiError {
                     Code::INVALID_REQUIREMENTS,
                     message.clone(),
                 ),
+                Error::MissingRelatedPhotos(_) => (
+                    S::UNPROCESSABLE_ENTITY,
+                    Code::INVALID_REQUIREMENTS,
+                    "All main photos have to be sent with related photos".into(),
+                ),
                 Error::IncompatibleState(message) => (
                     S::UNPROCESSABLE_ENTITY,
                     Code::INCOMPATIBLE_STATE,
@@ -131,6 +136,9 @@ impl ApiError {
                 })
                 .ok()
             }
+            ApiError::Domain(Error::MissingRelatedPhotos(missing)) => Some(serde_json::json!({
+                "Missing": missing.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            })),
             _ => None,
         }
     }

@@ -1,12 +1,13 @@
 //! Photos through `ProtonPhotosClient`: the photos volume, uploads with
-//! photo metadata, the timeline, related photos, thumbnails and duplicate
-//! detection.
+//! photo metadata, the timeline, related photos, thumbnails, duplicate
+//! detection, tags, favorites and albums.
 
 use proton_drive_rs::proton_sdk::api::ResponseCode;
 use proton_drive_rs::proton_sdk::error::ProtonError;
+use proton_drive_rs::proton_sdk::ids::NodeUid;
 use proton_drive_rs::{
-    NodeKind, PhotoLocation, PhotoTag, PhotoUploadMetadata, ProtonDriveClient, ProtonPhotosClient,
-    Thumbnail, ThumbnailType,
+    NodeKind, PhotoLocation, PhotoTag, PhotoTagsUpdate, PhotoUploadMetadata, ProtonDriveClient,
+    ProtonPhotosClient, RecentlyAccessedReportItem, Thumbnail, ThumbnailType,
 };
 use psh_conformance::Instance;
 use serde_json::json;
@@ -279,4 +280,251 @@ async fn an_older_account_gets_a_photos_volume_later() {
         .await
         .unwrap();
     assert_eq!(after.enumerate_timeline().await.unwrap().len(), 1);
+}
+
+async fn upload(photos: &ProtonPhotosClient, name: &str, seed: u8, at: i64) -> NodeUid {
+    photos
+        .upload_photo(
+            name,
+            "image/jpeg",
+            &content(10_000, seed),
+            taken_at(at, vec![]),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn albums_hold_photos_that_stay_in_the_timeline() {
+    let (_instance, photos) = alice().await;
+    let old = upload(&photos, "old.jpg", 20, 1_500_000_000).await;
+    let new = upload(&photos, "new.jpg", 22, 1_700_000_000).await;
+
+    let album = photos.create_album("Holidays").await.unwrap();
+    // Proton allows two albums of one name, and so does this server.
+    let twin = photos.create_album("Holidays").await.unwrap();
+    assert_eq!(
+        photos.enumerate_album_node_uids().await.unwrap(),
+        [album.clone(), twin.clone()]
+    );
+
+    let outcomes = photos
+        .add_photos_to_album(&album, &[old.clone(), new.clone()])
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|(_, outcome)| outcome.is_ok()));
+    let again = photos
+        .add_photos_to_album(&album, std::slice::from_ref(&old))
+        .await
+        .unwrap();
+    assert!(again[0].1.is_err(), "a photo is added to an album once");
+
+    let items = photos.enumerate_album(&album).await.unwrap();
+    let order: Vec<_> = items.iter().map(|item| item.uid.clone()).collect();
+    assert_eq!(order, [new.clone(), old.clone()]);
+    assert_eq!(items[1].capture_time, 1_500_000_000);
+    assert_eq!(photos.enumerate_timeline().await.unwrap().len(), 2);
+
+    let node = photos.get_node(&album).await.unwrap().unwrap();
+    assert_eq!(node.name, "Holidays");
+    assert!(matches!(node.kind, NodeKind::Folder));
+    let properties = node.album.expect("an album node carries album properties");
+    assert_eq!(properties.photo_count, 2);
+    assert!(properties.last_activity_time.is_some());
+    let photo = photos.get_node(&old).await.unwrap().unwrap();
+    assert_eq!(
+        photo.photo.unwrap().album_uids,
+        std::slice::from_ref(&album)
+    );
+
+    photos.rename_album(&album, "Summer").await.unwrap();
+    photos.set_album_cover(&album, &new).await.unwrap();
+    let node = photos.get_node(&album).await.unwrap().unwrap();
+    assert_eq!(node.name, "Summer");
+    assert_eq!(node.album.unwrap().cover_photo_uid, Some(new.clone()));
+
+    let removed = photos
+        .remove_photos_from_album(&album, std::slice::from_ref(&new))
+        .await
+        .unwrap();
+    assert!(removed[0].1.is_ok());
+    let left: Vec<_> = photos
+        .enumerate_album(&album)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.uid)
+        .collect();
+    assert_eq!(left, std::slice::from_ref(&old));
+    assert_eq!(
+        photos
+            .get_node(&album)
+            .await
+            .unwrap()
+            .unwrap()
+            .album
+            .unwrap()
+            .cover_photo_uid,
+        None
+    );
+
+    photos.delete_album(&album, false).await.unwrap();
+    photos.delete_album_saving_photos(&twin).await.unwrap();
+    assert!(photos.enumerate_album_node_uids().await.unwrap().is_empty());
+    assert_eq!(photos.enumerate_timeline().await.unwrap().len(), 2);
+    assert!(photos.download_photo(&old).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_live_photo_goes_into_an_album_with_its_video() {
+    let (_instance, photos) = alice().await;
+    let still = upload(&photos, "IMG_0002.HEIC", 24, 1_650_000_000).await;
+    let motion = photos
+        .upload_photo(
+            "IMG_0002.MOV",
+            "video/quicktime",
+            &content(10_000, 26),
+            PhotoUploadMetadata {
+                main_photo_uid: Some(still.clone()),
+                ..taken_at(1_650_000_000, vec![PhotoTag::Video])
+            },
+        )
+        .await
+        .unwrap();
+    let album = photos.create_album("Live").await.unwrap();
+
+    // The SDK sends the video along with its main photo.
+    let outcomes = photos
+        .add_photos_to_album(&album, std::slice::from_ref(&still))
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|(_, outcome)| outcome.is_ok()));
+    let items = photos.enumerate_album(&album).await.unwrap();
+    assert_eq!(items.len(), 1, "related photos list with their main photo");
+    assert_eq!(items[0].uid, still);
+    let video = photos.get_node(&motion).await.unwrap().unwrap();
+    assert_eq!(
+        video.photo.unwrap().album_uids,
+        std::slice::from_ref(&album)
+    );
+    let node = photos.get_node(&album).await.unwrap().unwrap();
+    assert_eq!(node.album.unwrap().photo_count, 2);
+}
+
+#[tokio::test]
+async fn a_main_photo_without_its_related_photos_is_refused() {
+    let (instance, photos) = alice().await;
+    let still = upload(&photos, "IMG_0003.HEIC", 28, 1_650_000_000).await;
+    photos
+        .upload_photo(
+            "IMG_0003.MOV",
+            "video/quicktime",
+            &content(10_000, 30),
+            PhotoUploadMetadata {
+                main_photo_uid: Some(still.clone()),
+                ..taken_at(1_650_000_000, vec![])
+            },
+        )
+        .await
+        .unwrap();
+    let album = photos.create_album("Strict").await.unwrap();
+    // Raw request: the SDK always sends related photos, so this checks the
+    // server's own answer.
+    let session = instance.sign_in("alice", PASSWORD).await.session;
+    let body = json!({ "AlbumData": [{
+        "LinkID": still.link_id.to_string(),
+        "Hash": "a".repeat(64),
+        "Name": "-----BEGIN PGP MESSAGE-----\n\nx\n-----END PGP MESSAGE-----",
+        "NameSignatureEmail": "alice@example.test",
+        "NodePassphrase": "-----BEGIN PGP MESSAGE-----\n\nx\n-----END PGP MESSAGE-----",
+        "ContentHash": "b".repeat(64),
+    }]});
+    let response: serde_json::Value = session
+        .http()
+        .with_base_route("drive/")
+        .post(
+            &format!(
+                "photos/volumes/{}/albums/{}/add-multiple",
+                album.volume_id, album.link_id
+            ),
+            &body,
+        )
+        .await
+        .unwrap();
+    let outcome = &response["Responses"][0]["Response"];
+    assert_eq!(outcome["Code"], 2000);
+    assert_eq!(outcome["Details"]["Missing"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn tags_and_favorites_update_through_the_sdk() {
+    let (_instance, photos) = alice().await;
+    let photo = upload(&photos, "cat.jpg", 32, 1_600_000_000).await;
+
+    let outcomes = photos
+        .update_photos(&[PhotoTagsUpdate {
+            node_uid: photo.clone(),
+            tags_to_add: vec![PhotoTag::Favorite, PhotoTag::Screenshot],
+            tags_to_remove: vec![],
+        }])
+        .await
+        .unwrap();
+    assert!(
+        outcomes.iter().all(|(_, outcome)| outcome.is_ok()),
+        "{outcomes:?}"
+    );
+    let tags = photos
+        .get_node(&photo)
+        .await
+        .unwrap()
+        .unwrap()
+        .photo
+        .unwrap()
+        .tags;
+    assert_eq!(tags, [PhotoTag::Favorite, PhotoTag::Screenshot]);
+
+    let outcomes = photos
+        .update_photos(&[PhotoTagsUpdate {
+            node_uid: photo.clone(),
+            tags_to_add: vec![],
+            tags_to_remove: vec![PhotoTag::Favorite],
+        }])
+        .await
+        .unwrap();
+    assert!(outcomes[0].1.is_ok());
+    let tags = photos
+        .get_node(&photo)
+        .await
+        .unwrap()
+        .unwrap()
+        .photo
+        .unwrap()
+        .tags;
+    assert_eq!(tags, [PhotoTag::Screenshot]);
+}
+
+#[tokio::test]
+async fn sharing_lists_and_recent_reports_are_accepted() {
+    let (_instance, photos) = alice().await;
+    let photo = upload(&photos, "dog.jpg", 34, 1_600_000_000).await;
+    assert!(
+        photos
+            .enumerate_shared_with_me_album_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let item = RecentlyAccessedReportItem {
+        uid: photo,
+        access_time: None,
+    };
+    photos
+        .report_recently_accessed(std::slice::from_ref(&item))
+        .await
+        .unwrap();
+    photos
+        .drive_client()
+        .report_recently_accessed(&[item])
+        .await
+        .unwrap();
 }

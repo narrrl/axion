@@ -145,6 +145,7 @@ impl DeviceService {
                 folder: Some(FolderProperties {
                     node_hash_key: request.node_hash_key,
                     xattr: None,
+                    album: None,
                 }),
                 file: None,
             },

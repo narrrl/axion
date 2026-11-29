@@ -72,6 +72,7 @@ fn new_volume(user: &UserId, address: &psh_domain::model::Address) -> NewVolume 
             folder: Some(FolderProperties {
                 node_hash_key: "root hash key".into(),
                 xattr: None,
+                album: None,
             }),
             file: None,
         },

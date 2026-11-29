@@ -228,7 +228,7 @@ pub struct LinkDetails {
     #[serde(rename = "Photo", skip_serializing_if = "Option::is_none")]
     pub photo: Option<crate::photos::PhotoFile>,
     #[serde(rename = "Album")]
-    pub album: Option<serde_json::Value>,
+    pub album: Option<crate::photos::Album>,
     #[serde(rename = "Sharing")]
     pub sharing: Option<serde_json::Value>,
     #[serde(rename = "Membership")]
@@ -583,4 +583,23 @@ mod tests {
         assert_eq!(json["Folder"]["NodeHashKey"], "hk");
         assert_eq!(json["Link"]["ParentLinkID"], serde_json::Value::Null);
     }
+}
+
+/// `POST recently-accessed-items` and its `photos/` twin (upstream
+/// `ReportRecentlyAccessedItemsRequest`; SDK `ReportRecentlyAccessedRequest`).
+#[derive(Debug, Deserialize)]
+pub struct RecentlyAccessedRequest {
+    #[serde(rename = "RecentlyAccessedItems")]
+    pub items: Vec<RecentlyAccessedItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecentlyAccessedItem {
+    #[serde(rename = "VolumeID")]
+    pub volume_id: String,
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    /// Epoch seconds.
+    #[serde(rename = "AccessTime")]
+    pub access_time: i64,
 }

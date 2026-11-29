@@ -142,6 +142,21 @@ impl DriveService {
         self.view(volume).await
     }
 
+    /// `POST recently-accessed-items` and `POST photos/recently-accessed-items`.
+    ///
+    /// Proton feeds its "recent" views from these reports. Nothing here
+    /// lists recent items yet, so a well-formed report is checked and
+    /// dropped.
+    pub async fn report_recently_accessed(&self, ctx: &AuthContext, items: usize) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        if items > RECENTLY_ACCESSED_BATCH {
+            return Err(Error::invalid(format!(
+                "at most {RECENTLY_ACCESSED_BATCH} items per request"
+            )));
+        }
+        Ok(())
+    }
+
     /// `GET v2/shares/photos`: the active photos volume's root share.
     /// `NotFound` when the account has none.
     pub async fn photos(&self, ctx: &AuthContext) -> Result<ShareView> {
@@ -564,6 +579,7 @@ pub(crate) async fn create_volume(
             folder: Some(FolderProperties {
                 node_hash_key: request.folder_hash_key,
                 xattr: None,
+                album: None,
             }),
             file: None,
         },
@@ -625,6 +641,10 @@ fn validate_move(mut change: Move) -> Result<Move> {
     }
     Ok(change)
 }
+
+/// Items per recently-accessed report (upstream
+/// `RecentlyAccessedOperations.BatchSize`).
+pub const RECENTLY_ACCESSED_BATCH: usize = 50;
 
 pub(crate) fn batch_size(len: usize) -> Result<()> {
     if len == 0 {

@@ -29,8 +29,8 @@ Milestones 1 to 5 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
 its event stream, files (block and single-request small uploads,
 downloads, revisions, thumbnails, copies, folder sizes, quota), the trash
 and devices. Photos are in progress: each account gets a photos volume,
-and photo uploads, the timeline, related photos and duplicate detection
-work; albums come next. All pass the conformance suite against the
+and photo uploads, the timeline, related photos, duplicate detection,
+tags, favorites and albums work; shared albums wait for sharing (M7). All pass the conformance suite against the
 published `proton-sdk` and `proton-drive-rs` crates. proton-drive-linux
 signs in with `pdfs login --server <url>` (or the login page's Advanced
 section) and mounts My Files from a self-hosted instance. See

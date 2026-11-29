@@ -41,6 +41,10 @@ pub enum Error {
     /// `OriginalHash`); it should refetch and retry.
     #[error("{0}")]
     StaleState(String),
+    /// A main photo was sent without related photos that must go with it
+    /// (into an album, say). Carries the missing ones.
+    #[error("related photos must be sent with their main photo")]
+    MissingRelatedPhotos(Vec<crate::ids::LinkId>),
     /// The request is well formed but not possible in the current state, such
     /// as moving a folder into itself.
     #[error("{0}")]

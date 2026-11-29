@@ -1,22 +1,27 @@
 //! `drive/*` for photos: the photos volume, the timeline and duplicates.
 
-use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
 use psh_domain::ids::{AddressId, AddressKeyId, LinkId, VolumeId};
 use psh_domain::model::drive as model;
 use psh_domain::services::drive::VolumeRequest;
 use psh_domain::time::UnixTime;
-use psh_wire::drive::{MyFilesResponse, VolumeResponse};
+use psh_wire::drive::{LinkResponses, MyFilesResponse, VolumeResponse};
+use psh_wire::envelope::Empty;
 use psh_wire::files::File;
 use psh_wire::photos::{
-    CreatePhotoVolumeRequest, Duplicate, DuplicatesRequest, DuplicatesResponse, PhotoAttributes,
-    PhotoFile, RelatedPhoto, TimelinePhoto, TimelineQuery, TimelineResponse,
+    AddToAlbumRequest, Album, AlbumListQuery, AlbumPhoto, AlbumPhotosResponse, AlbumSummary,
+    AlbumsResponse, CreateAlbumRequest, CreateAlbumResponse, CreatePhotoVolumeRequest,
+    CreatedAlbum, DeleteAlbumQuery, Duplicate, DuplicatesRequest, DuplicatesResponse,
+    FavoriteRequest, FavoriteResponse, LinkIdOnly, PhotoAlbum, PhotoAttributes, PhotoFile,
+    RelatedPhoto, RemoveFromAlbumRequest, SharedAlbumsResponse, TagsRequest, TimelinePhoto,
+    TimelineQuery, TimelineResponse, UpdateAlbumRequest,
 };
 
-use super::drive::{Reply, links, reply, root_share_wire, volume_wire};
-use crate::error::ApiError;
+use super::drive::{Reply, link_ids, links, per_link, reply, root_share_wire, volume_wire};
+use crate::error::{ApiError, ApiResult};
 use crate::extract::{Authed, WireJson};
 use crate::state::AppState;
 
@@ -29,6 +34,39 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/drive/volumes/{volume}/photos/duplicates",
             post(duplicates),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/links/{link}/tags",
+            post(add_tags).delete(remove_tags),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/links/{link}/favorite",
+            post(favorite),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/albums",
+            get(albums).post(create_album),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/albums/{album}",
+            put(update_album).delete(delete_album),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/albums/{album}/children",
+            get(album_photos),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/albums/{album}/add-multiple",
+            post(add_to_album),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/albums/{album}/remove-multiple",
+            post(remove_from_album),
+        )
+        .route("/drive/photos/albums/shared-with-me", get(shared_albums))
+        .route(
+            "/drive/photos/recently-accessed-items",
+            post(super::drive::recently_accessed),
         )
 }
 
@@ -45,9 +83,43 @@ pub(super) fn photo_wire(file: File, photo: model::PhotoProperties) -> PhotoFile
             .into_iter()
             .map(LinkId::into_string)
             .collect(),
-        albums: Vec::new(),
+        albums: photo
+            .albums
+            .into_iter()
+            .map(|membership| PhotoAlbum {
+                album_link_id: membership.album_id.into_string(),
+                hash: membership.name_hash,
+                content_hash: membership.content_hash,
+                added_time: membership.added_at.0,
+            })
+            .collect(),
         tags: photo.tags.into_iter().map(model::PhotoTag::get).collect(),
     }
+}
+
+pub(super) fn album_wire(folder: model::FolderProperties, album: model::AlbumProperties) -> Album {
+    Album {
+        hidden: false,
+        locked: album.locked,
+        cover_link_id: album.cover_link_id.map(LinkId::into_string),
+        last_activity_time: album.last_activity_at.0,
+        photo_count: album.photo_count,
+        node_hash_key: folder.node_hash_key,
+        xattr: folder.xattr,
+    }
+}
+
+fn tags(raw: Vec<i64>) -> ApiResult<Vec<model::PhotoTag>> {
+    raw.into_iter()
+        .map(|tag| {
+            model::PhotoTag::new(tag)
+                .ok_or_else(|| ApiError::BadRequest(format!("unknown photo tag {tag}")))
+        })
+        .collect()
+}
+
+fn anchor(id: Option<String>) -> Option<LinkId> {
+    id.filter(|id| !id.is_empty()).map(LinkId::new)
 }
 
 /// A seal's `Photo` block. Unknown tags are refused rather than dropped, so
@@ -155,19 +227,301 @@ async fn timeline(
                 hash: photo.name_hash,
                 content_hash: photo.content_hash,
                 tags: photo.tags.into_iter().map(model::PhotoTag::get).collect(),
-                related_photos: photo
-                    .related
-                    .into_iter()
-                    .map(|related| RelatedPhoto {
-                        link_id: related.link_id.into_string(),
-                        capture_time: related.capture_time.0,
-                        hash: related.name_hash,
-                        content_hash: related.content_hash,
-                    })
-                    .collect(),
+                related_photos: photo.related.into_iter().map(related_wire).collect(),
             })
             .collect(),
     })
+}
+
+async fn add_tags(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, link)): Path<(String, String)>,
+    WireJson(body): WireJson<TagsRequest>,
+) -> Reply<Empty> {
+    state
+        .photos
+        .add_tags(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(link),
+            &tags(body.tags)?,
+        )
+        .await?;
+    reply(Empty {})
+}
+
+async fn remove_tags(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, link)): Path<(String, String)>,
+    WireJson(body): WireJson<TagsRequest>,
+) -> Reply<Empty> {
+    state
+        .photos
+        .remove_tags(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(link),
+            &tags(body.tags)?,
+        )
+        .await?;
+    reply(Empty {})
+}
+
+async fn favorite(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, link)): Path<(String, String)>,
+    WireJson(body): WireJson<FavoriteRequest>,
+) -> Reply<FavoriteResponse> {
+    if body.photo_data.is_some() {
+        return Err(ApiError::Domain(psh_domain::Error::IncompatibleState(
+            "favoriting a photo from another user's volume needs sharing, which this server \
+             does not support yet"
+                .into(),
+        )));
+    }
+    let volume = VolumeId::new(volume);
+    let link = LinkId::new(link);
+    let related = state.photos.favorite(&ctx, &volume, &link).await?;
+    reply(FavoriteResponse {
+        link_id: link.into_string(),
+        volume_id: volume.into_string(),
+        related_photos: related
+            .into_iter()
+            .map(|id| LinkIdOnly {
+                link_id: id.into_string(),
+            })
+            .collect(),
+    })
+}
+
+async fn create_album(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(volume): Path<String>,
+    WireJson(body): WireJson<CreateAlbumRequest>,
+) -> Reply<CreateAlbumResponse> {
+    let link = body.link;
+    let id = state
+        .photos
+        .create_album(
+            &ctx,
+            &VolumeId::new(volume),
+            model::NewAlbum {
+                name: link.name,
+                name_hash: link.hash,
+                node_key: link.node_key,
+                node_passphrase: link.node_passphrase,
+                node_passphrase_signature: link.node_passphrase_signature,
+                signature_email: link.signature_email,
+                node_hash_key: link.node_hash_key,
+                xattr: link.xattr,
+                locked: body.locked,
+            },
+        )
+        .await?;
+    reply(CreateAlbumResponse {
+        album: CreatedAlbum {
+            link: LinkIdOnly {
+                link_id: id.into_string(),
+            },
+        },
+    })
+}
+
+async fn albums(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(volume): Path<String>,
+    query: Result<Query<AlbumListQuery>, QueryRejection>,
+) -> Reply<AlbumsResponse> {
+    let Query(query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let volume = VolumeId::new(volume);
+    let page = state
+        .photos
+        .albums(&ctx, &volume, anchor(query.anchor_id).as_ref())
+        .await?;
+    reply(AlbumsResponse {
+        albums: page
+            .albums
+            .into_iter()
+            .map(|album| AlbumSummary {
+                locked: album.properties.locked,
+                last_activity_time: album.properties.last_activity_at.0,
+                photo_count: album.properties.photo_count,
+                link_id: album.link_id.into_string(),
+                volume_id: volume.to_string(),
+                share_id: None,
+                cover_link_id: album.properties.cover_link_id.map(LinkId::into_string),
+            })
+            .collect(),
+        anchor_id: page.anchor.map(LinkId::into_string),
+        more: page.more,
+    })
+}
+
+async fn update_album(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, album)): Path<(String, String)>,
+    WireJson(body): WireJson<UpdateAlbumRequest>,
+) -> Reply<Empty> {
+    let mut update = model::AlbumUpdate {
+        cover_link_id: anchor(body.cover_link_id),
+        ..model::AlbumUpdate::default()
+    };
+    if let Some(link) = body.link {
+        update.xattr = link.xattr;
+        update.rename = match (link.name, link.hash, link.name_signature_email) {
+            (None, None, None) => None,
+            (Some(name), Some(name_hash), Some(name_signature_email)) => Some(model::AlbumRename {
+                name,
+                name_hash,
+                original_hash: link.original_hash.filter(|h| !h.is_empty()),
+                name_signature_email,
+            }),
+            _ => {
+                return Err(ApiError::BadRequest(
+                    "a rename needs Name, Hash and NameSignatureEmail".into(),
+                ));
+            }
+        };
+    }
+    state
+        .photos
+        .update_album(&ctx, &VolumeId::new(volume), &LinkId::new(album), update)
+        .await?;
+    reply(Empty {})
+}
+
+async fn delete_album(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, album)): Path<(String, String)>,
+    query: Result<Query<DeleteAlbumQuery>, QueryRejection>,
+) -> Reply<Empty> {
+    // Accepted either way: no photo here exists only in an album.
+    let Query(_query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    state
+        .photos
+        .delete_album(&ctx, &VolumeId::new(volume), &LinkId::new(album))
+        .await?;
+    reply(Empty {})
+}
+
+async fn album_photos(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, album)): Path<(String, String)>,
+    query: Result<Query<AlbumListQuery>, QueryRejection>,
+) -> Reply<AlbumPhotosResponse> {
+    let Query(query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let sort = if query.by_added_time().map_err(ApiError::BadRequest)? {
+        model::AlbumSort::Added
+    } else {
+        model::AlbumSort::Captured
+    };
+    let tag = query.tag.map(|t| tags(vec![t])).transpose()?.map(|t| t[0]);
+    let page = state
+        .photos
+        .album_photos(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(album),
+            model::AlbumQuery {
+                sort,
+                descending: query.descending(),
+                limit: 0,
+                after: anchor(query.anchor_id),
+                tag,
+            },
+        )
+        .await?;
+    reply(AlbumPhotosResponse {
+        photos: page
+            .photos
+            .into_iter()
+            .map(|photo| AlbumPhoto {
+                link_id: photo.link_id.into_string(),
+                capture_time: photo.capture_time.0,
+                hash: photo.name_hash,
+                content_hash: photo.content_hash,
+                related_photos: photo.related.into_iter().map(related_wire).collect(),
+                added_time: photo.added_at.0,
+                is_child_of_album: false,
+                tags: photo.tags.into_iter().map(model::PhotoTag::get).collect(),
+            })
+            .collect(),
+        anchor_id: page.anchor.map(LinkId::into_string),
+        more: page.more,
+    })
+}
+
+async fn add_to_album(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, album)): Path<(String, String)>,
+    WireJson(body): WireJson<AddToAlbumRequest>,
+) -> ApiResult<Json<psh_wire::Ok<LinkResponses>>> {
+    let entries = body
+        .album_data
+        .into_iter()
+        .map(|data| model::AlbumEntry {
+            link_id: LinkId::new(data.link_id),
+            name: data.name,
+            name_hash: data.hash,
+            name_signature_email: data.name_signature_email,
+            node_passphrase: data.node_passphrase,
+            node_passphrase_signature: data.node_passphrase_signature,
+            signature_email: data.signature_email,
+            content_hash: data.content_hash,
+        })
+        .collect();
+    let outcomes = state
+        .photos
+        .add_to_album(&ctx, &VolumeId::new(volume), &LinkId::new(album), entries)
+        .await?;
+    Result::Ok(Json(per_link(outcomes)))
+}
+
+async fn remove_from_album(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, album)): Path<(String, String)>,
+    WireJson(body): WireJson<RemoveFromAlbumRequest>,
+) -> ApiResult<Json<psh_wire::Ok<LinkResponses>>> {
+    let outcomes = state
+        .photos
+        .remove_from_album(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(album),
+            &link_ids(body.link_ids),
+        )
+        .await?;
+    Result::Ok(Json(per_link(outcomes)))
+}
+
+/// Nobody can share an album yet (sharing is M7), so nothing is shared
+/// with the caller.
+async fn shared_albums(Authed(ctx): Authed) -> Reply<SharedAlbumsResponse> {
+    ctx.require(psh_domain::model::Scope::Full)?;
+    reply(SharedAlbumsResponse {
+        albums: Vec::new(),
+        anchor_id: None,
+        more: false,
+    })
+}
+
+fn related_wire(related: model::RelatedPhoto) -> RelatedPhoto {
+    RelatedPhoto {
+        link_id: related.link_id.into_string(),
+        capture_time: related.capture_time.0,
+        hash: related.name_hash,
+        content_hash: related.content_hash,
+    }
 }
 
 async fn duplicates(

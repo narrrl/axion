@@ -69,6 +69,7 @@ fn link_type(raw: i64) -> Result<LinkType> {
     match raw {
         1 => Ok(LinkType::Folder),
         2 => Ok(LinkType::File),
+        3 => Ok(LinkType::Album),
         _ => Err(corrupt("link type", raw)),
     }
 }
@@ -126,11 +127,13 @@ fn share_from_row(row: &SqliteRow) -> Result<Share> {
 fn link_from_row(row: &SqliteRow) -> Result<Link> {
     let kind = link_type(row.get("type"))?;
     let folder = match kind {
-        LinkType::Folder => Some(FolderProperties {
+        LinkType::Folder | LinkType::Album => Some(FolderProperties {
             node_hash_key: row
                 .get::<Option<String>, _>("node_hash_key")
                 .ok_or_else(|| Error::internal("a stored folder has no hash key"))?,
             xattr: row.get("xattr"),
+            // Filled in by `albums::attach_album_state` where needed.
+            album: None,
         }),
         LinkType::File => None,
     };
@@ -151,7 +154,7 @@ fn link_from_row(row: &SqliteRow) -> Result<Link> {
             // Filled in by `photos::attach_photo_state` where needed.
             photo: None,
         }),
-        LinkType::Folder => None,
+        LinkType::Folder | LinkType::Album => None,
     };
     Ok(Link {
         id: LinkId::new(row.get::<String, _>("id")),
@@ -313,7 +316,7 @@ pub(crate) async fn ensure_name_free(
 ) -> Result<()> {
     let existing: Option<String> = sqlx::query_scalar(
         "SELECT id FROM links WHERE parent_id = ? AND name_hash = ? AND state IN (0, 1) \
-         AND id IS NOT ?",
+         AND type IN (1, 2) AND id IS NOT ?",
     )
     .bind(parent.as_str())
     .bind(name_hash)
@@ -495,6 +498,7 @@ impl DriveStore for SqliteStore {
         }
         crate::files::attach_file_state(&self.pool, &mut ordered).await?;
         crate::photos::attach_photo_state(&self.pool, &mut ordered).await?;
+        crate::albums::attach_album_state(&self.pool, &mut ordered).await?;
         Ok(ordered)
     }
 
@@ -548,7 +552,7 @@ impl DriveStore for SqliteStore {
              revisions.client_uid FROM links \
              LEFT JOIN revisions ON revisions.link_id = links.id AND revisions.state = 0 \
              WHERE links.parent_id = ? AND links.volume_id = ? \
-             AND links.state IN (0, 1) AND links.name_hash IN ({})",
+             AND links.state IN (0, 1) AND links.type IN (1, 2) AND links.name_hash IN ({})",
             placeholders(hashes.len())
         );
         let mut query = sqlx::query(&sql)
@@ -616,6 +620,7 @@ impl DriveStore for SqliteStore {
             folder: Some(FolderProperties {
                 node_hash_key: folder.node_hash_key.clone(),
                 xattr: folder.xattr.clone(),
+                album: None,
             }),
             file: None,
         };
@@ -678,6 +683,9 @@ impl DriveStore for SqliteStore {
         let link = link_in(&mut tx, volume, &change.link_id)
             .await?
             .ok_or(Error::NotFound("link"))?;
+        if link.kind == LinkType::Album {
+            return Err(Error::IncompatibleState("an album cannot be moved".into()));
+        }
         if link.parent_id.is_none() {
             return Err(Error::IncompatibleState(
                 "the root folder of a share cannot be moved".into(),

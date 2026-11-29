@@ -9,6 +9,7 @@
 //! exercised by this crate's tests instead.
 
 mod accounts;
+mod albums;
 mod devices;
 mod drive;
 mod files;

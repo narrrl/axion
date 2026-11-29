@@ -73,7 +73,7 @@ impl Services {
         Ok(Self {
             drive: DriveService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
             trash: TrashService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
-            photos: PhotoService::new(arc.clone(), arc.clone()),
+            photos: PhotoService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
             devices: DeviceService::new(
                 arc.clone(),
                 arc.clone(),

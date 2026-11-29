@@ -5,15 +5,15 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use psh_domain::ids::{LinkId, RevisionId, VolumeId};
 use psh_domain::model::drive::{
-    Link, LinkType, PhotoAttributes, PhotoDuplicate, PhotoProperties, PhotoTag, RelatedPhoto,
-    TimelinePhoto, TimelineQuery,
+    EventType, Link, LinkState, LinkType, PhotoAttributes, PhotoDuplicate, PhotoProperties,
+    PhotoTag, RelatedPhoto, TimelinePhoto, TimelineQuery,
 };
 use psh_domain::ports::PhotoStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::{Row, SqlitePool};
 
-use crate::drive::{Tx, corrupt, link_in, link_state, placeholders};
+use crate::drive::{Tx, corrupt, link_in, link_state, placeholders, record_event};
 use crate::{SqliteStore, db_error};
 
 fn tag(raw: i64) -> Result<PhotoTag> {
@@ -86,6 +86,24 @@ pub(crate) async fn record_photo(
             .map_err(db_error)?;
     }
     Ok(())
+}
+
+/// An active photo of `volume`: a file with photo attributes.
+pub(crate) async fn active_photo(tx: &mut Tx, volume: &VolumeId, photo: &LinkId) -> Result<()> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT links.state FROM links JOIN photos ON photos.link_id = links.id \
+         WHERE links.id = ? AND links.volume_id = ?",
+    )
+    .bind(photo.as_str())
+    .bind(volume.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    match found {
+        None => Err(Error::NotFound("photo")),
+        Some(state) if state == LinkState::Active as i64 => Ok(()),
+        Some(_) => Err(Error::IncompatibleState("the photo is not active".into())),
+    }
 }
 
 /// Tags of each of `ids`, ascending.
@@ -189,6 +207,8 @@ pub(crate) async fn attach_photo_state(pool: &SqlitePool, links: &mut [Link]) ->
                 .map(|r| r.link_id)
                 .collect(),
             tags: tags.remove(&id).unwrap_or_default(),
+            // Filled in by `albums::attach_album_state`.
+            albums: Vec::new(),
         };
         photos.insert(id, properties);
     }
@@ -292,6 +312,95 @@ impl PhotoStore for SqliteStore {
                 }
             })
             .collect())
+    }
+
+    async fn add_tags(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        tags: &[PhotoTag],
+        now: UnixTime,
+    ) -> Result<()> {
+        let mut tx = self.write().await?;
+        active_photo(&mut tx, volume, photo).await?;
+        for tag in tags {
+            let added =
+                sqlx::query("INSERT OR IGNORE INTO photo_tags (link_id, tag) VALUES (?, ?)")
+                    .bind(photo.as_str())
+                    .bind(i64::from(tag.get()))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?
+                    .rows_affected();
+            if added == 0 {
+                return Err(Error::AlreadyExists(format!("tag {}", tag.get())));
+            }
+        }
+        record_event(&mut tx, volume, EventType::UpdateMetadata, photo, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn remove_tags(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        tags: &[PhotoTag],
+        now: UnixTime,
+    ) -> Result<()> {
+        let mut tx = self.write().await?;
+        active_photo(&mut tx, volume, photo).await?;
+        for tag in tags {
+            sqlx::query("DELETE FROM photo_tags WHERE link_id = ? AND tag = ?")
+                .bind(photo.as_str())
+                .bind(i64::from(tag.get()))
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+        record_event(&mut tx, volume, EventType::UpdateMetadata, photo, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn favorite(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        now: UnixTime,
+    ) -> Result<Vec<LinkId>> {
+        let mut tx = self.write().await?;
+        active_photo(&mut tx, volume, photo).await?;
+        let is_related: bool = sqlx::query_scalar(
+            "SELECT main_photo_link_id IS NOT NULL FROM photos WHERE link_id = ?",
+        )
+        .bind(photo.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if is_related {
+            return Err(Error::IncompatibleState(
+                "favorite the main photo, not a related one".into(),
+            ));
+        }
+        let related: Vec<String> = sqlx::query_scalar(
+            "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
+             WHERE photos.main_photo_link_id = ? AND links.state = 1 ORDER BY links.seq",
+        )
+        .bind(photo.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let related: Vec<LinkId> = related.into_iter().map(LinkId::new).collect();
+        for id in std::iter::once(photo).chain(&related) {
+            sqlx::query("INSERT OR IGNORE INTO photo_tags (link_id, tag) VALUES (?, ?)")
+                .bind(id.as_str())
+                .bind(i64::from(PhotoTag::FAVORITE.get()))
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            record_event(&mut tx, volume, EventType::UpdateMetadata, id, now).await?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(related)
     }
 
     async fn duplicates(

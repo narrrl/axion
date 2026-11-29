@@ -67,11 +67,42 @@ pub struct PhotoFile {
     pub main_photo_link_id: Option<String>,
     #[serde(rename = "RelatedPhotosLinkIDs")]
     pub related_photos_link_ids: Vec<String>,
-    /// Album memberships; filled in with albums.
     #[serde(rename = "Albums")]
-    pub albums: Vec<serde_json::Value>,
+    pub albums: Vec<PhotoAlbum>,
     #[serde(rename = "Tags")]
     pub tags: Vec<u8>,
+}
+
+/// Upstream `PhotoAlbumDto`; SDK `PhotoAlbumInclusionDto`.
+#[derive(Debug, Serialize)]
+pub struct PhotoAlbum {
+    #[serde(rename = "AlbumLinkID")]
+    pub album_link_id: String,
+    #[serde(rename = "Hash")]
+    pub hash: String,
+    #[serde(rename = "ContentHash")]
+    pub content_hash: String,
+    #[serde(rename = "AddedTime")]
+    pub added_time: i64,
+}
+
+/// The `Album` block of a link (upstream `AlbumDto`; SDK `AlbumDto`).
+#[derive(Debug, Serialize)]
+pub struct Album {
+    #[serde(rename = "Hidden")]
+    pub hidden: bool,
+    #[serde(rename = "Locked")]
+    pub locked: bool,
+    #[serde(rename = "CoverLinkID")]
+    pub cover_link_id: Option<String>,
+    #[serde(rename = "LastActivityTime")]
+    pub last_activity_time: i64,
+    #[serde(rename = "PhotoCount")]
+    pub photo_count: i64,
+    #[serde(rename = "NodeHashKey")]
+    pub node_hash_key: String,
+    #[serde(rename = "XAttr")]
+    pub xattr: Option<String>,
 }
 
 /// The `Photo` part of a seal (SDK `PhotosAttributesDto`) and of a small
@@ -147,6 +178,264 @@ pub struct RelatedPhoto {
     pub hash: String,
     #[serde(rename = "ContentHash")]
     pub content_hash: String,
+}
+
+// ---- Tags -----------------------------------------------------------------
+
+/// `POST` and `DELETE photos/volumes/{id}/links/{id}/tags` (upstream
+/// `AddTagsRequestDto`, `RemoveTagsRequestDto`; SDK `PhotoTagsRequest`).
+#[derive(Debug, Deserialize)]
+pub struct TagsRequest {
+    #[serde(rename = "Tags")]
+    pub tags: Vec<i64>,
+}
+
+/// `POST photos/volumes/{id}/links/{id}/favorite` (upstream
+/// `FavoritePhotoRequestDto`). `PhotoData` is for photos on someone else's
+/// volume, which needs sharing.
+#[derive(Debug, Default, Deserialize)]
+pub struct FavoriteRequest {
+    #[serde(rename = "PhotoData", default)]
+    pub photo_data: Option<serde_json::Value>,
+}
+
+/// Upstream `FavoritePhotoResponseDto`.
+#[derive(Debug, Serialize)]
+pub struct FavoriteResponse {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "VolumeID")]
+    pub volume_id: String,
+    #[serde(rename = "RelatedPhotos")]
+    pub related_photos: Vec<LinkIdOnly>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkIdOnly {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+}
+
+// ---- Albums ---------------------------------------------------------------
+
+/// `POST photos/volumes/{id}/albums` (upstream `CreateAlbumRequestDto`; SDK
+/// `AlbumCreationRequest`).
+#[derive(Debug, Deserialize)]
+pub struct CreateAlbumRequest {
+    #[serde(rename = "Locked", default)]
+    pub locked: bool,
+    #[serde(rename = "Link")]
+    pub link: AlbumLink,
+}
+
+/// Upstream `AlbumLinkDto`.
+#[derive(Debug, Deserialize)]
+pub struct AlbumLink {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Hash")]
+    pub hash: String,
+    #[serde(rename = "NodePassphrase")]
+    pub node_passphrase: String,
+    #[serde(rename = "NodePassphraseSignature")]
+    pub node_passphrase_signature: String,
+    #[serde(rename = "SignatureEmail")]
+    pub signature_email: String,
+    #[serde(rename = "NodeKey")]
+    pub node_key: String,
+    #[serde(rename = "NodeHashKey")]
+    pub node_hash_key: String,
+    #[serde(rename = "XAttr", default)]
+    pub xattr: Option<String>,
+}
+
+/// Upstream `CreateAlbumResponseDto`; SDK `AlbumCreationResponse`.
+#[derive(Debug, Serialize)]
+pub struct CreateAlbumResponse {
+    #[serde(rename = "Album")]
+    pub album: CreatedAlbum,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreatedAlbum {
+    #[serde(rename = "Link")]
+    pub link: LinkIdOnly,
+}
+
+/// `GET photos/volumes/{id}/albums` and `…/albums/{id}/children` query
+/// (upstream `ListPhotosAlbumQueryParameters`).
+#[derive(Debug, Default, Deserialize)]
+pub struct AlbumListQuery {
+    #[serde(rename = "AnchorID", default)]
+    pub anchor_id: Option<String>,
+    /// `Captured` (default) or `Added`.
+    #[serde(rename = "Sort", default)]
+    pub sort: Option<String>,
+    #[serde(rename = "Desc", default)]
+    pub desc: Option<String>,
+    #[serde(rename = "Tag", default)]
+    pub tag: Option<i64>,
+}
+
+impl AlbumListQuery {
+    pub fn descending(&self) -> bool {
+        !matches!(self.desc.as_deref(), Some("0" | "false"))
+    }
+
+    pub fn by_added_time(&self) -> Result<bool, String> {
+        match self.sort.as_deref() {
+            None | Some("Captured") => Ok(false),
+            Some("Added") => Ok(true),
+            Some(other) => Err(format!("unknown Sort {other}")),
+        }
+    }
+}
+
+/// Upstream `ListAlbumsResponseDto`; SDK `AlbumListResponse`.
+#[derive(Debug, Serialize)]
+pub struct AlbumsResponse {
+    #[serde(rename = "Albums")]
+    pub albums: Vec<AlbumSummary>,
+    #[serde(rename = "AnchorID")]
+    pub anchor_id: Option<String>,
+    #[serde(rename = "More")]
+    pub more: bool,
+}
+
+/// Upstream `AlbumResponseDto`.
+#[derive(Debug, Serialize)]
+pub struct AlbumSummary {
+    #[serde(rename = "Locked")]
+    pub locked: bool,
+    #[serde(rename = "LastActivityTime")]
+    pub last_activity_time: i64,
+    #[serde(rename = "PhotoCount")]
+    pub photo_count: i64,
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "VolumeID")]
+    pub volume_id: String,
+    /// Set once albums can be shared.
+    #[serde(rename = "ShareID")]
+    pub share_id: Option<String>,
+    #[serde(rename = "CoverLinkID")]
+    pub cover_link_id: Option<String>,
+}
+
+/// `PUT photos/volumes/{id}/albums/{id}` (upstream `UpdateAlbumRequestDto`;
+/// SDK `AlbumUpdateRequest`).
+#[derive(Debug, Deserialize)]
+pub struct UpdateAlbumRequest {
+    #[serde(rename = "CoverLinkID", default)]
+    pub cover_link_id: Option<String>,
+    #[serde(rename = "Link", default)]
+    pub link: Option<AlbumLinkUpdate>,
+}
+
+/// Upstream `AlbumLinkUpdateDto`. A rename sends `Name`, `Hash` and
+/// `NameSignatureEmail` together.
+#[derive(Debug, Deserialize)]
+pub struct AlbumLinkUpdate {
+    #[serde(rename = "Name", default)]
+    pub name: Option<String>,
+    #[serde(rename = "Hash", default)]
+    pub hash: Option<String>,
+    #[serde(rename = "NameSignatureEmail", default)]
+    pub name_signature_email: Option<String>,
+    #[serde(rename = "OriginalHash", default)]
+    pub original_hash: Option<String>,
+    #[serde(rename = "XAttr", default)]
+    pub xattr: Option<String>,
+}
+
+/// `DELETE photos/volumes/{id}/albums/{id}` query.
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteAlbumQuery {
+    #[serde(rename = "DeleteAlbumPhotos", default)]
+    pub delete_album_photos: Option<String>,
+}
+
+/// `POST …/albums/{id}/add-multiple` (upstream `AddPhotosToAlbumRequestDto`;
+/// SDK `AddPhotosToAlbumRequest`).
+#[derive(Debug, Deserialize)]
+pub struct AddToAlbumRequest {
+    #[serde(rename = "AlbumData")]
+    pub album_data: Vec<AlbumPhotoData>,
+}
+
+/// Upstream `AlbumPhotoLinkDataDto`.
+#[derive(Debug, Deserialize)]
+pub struct AlbumPhotoData {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "Hash")]
+    pub hash: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "NameSignatureEmail")]
+    pub name_signature_email: String,
+    #[serde(rename = "NodePassphrase")]
+    pub node_passphrase: String,
+    #[serde(rename = "ContentHash")]
+    pub content_hash: String,
+    #[serde(rename = "NodePassphraseSignature", default)]
+    pub node_passphrase_signature: Option<String>,
+    #[serde(rename = "SignatureEmail", default)]
+    pub signature_email: Option<String>,
+}
+
+/// `POST …/albums/{id}/remove-multiple` (upstream
+/// `RemovePhotosFromAlbumRequestDto`).
+#[derive(Debug, Deserialize)]
+pub struct RemoveFromAlbumRequest {
+    #[serde(rename = "LinkIDs")]
+    pub link_ids: Vec<String>,
+}
+
+/// Upstream `ListPhotosAlbumResponseDto`; SDK `AlbumItemListResponse`.
+#[derive(Debug, Serialize)]
+pub struct AlbumPhotosResponse {
+    #[serde(rename = "Photos")]
+    pub photos: Vec<AlbumPhoto>,
+    #[serde(rename = "AnchorID")]
+    pub anchor_id: Option<String>,
+    #[serde(rename = "More")]
+    pub more: bool,
+}
+
+/// Upstream `ListPhotosAlbumItemResponseDto`.
+#[derive(Debug, Serialize)]
+pub struct AlbumPhoto {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "CaptureTime")]
+    pub capture_time: i64,
+    #[serde(rename = "Hash")]
+    pub hash: String,
+    #[serde(rename = "ContentHash")]
+    pub content_hash: String,
+    #[serde(rename = "RelatedPhotos")]
+    pub related_photos: Vec<RelatedPhoto>,
+    #[serde(rename = "AddedTime")]
+    pub added_time: i64,
+    /// Whether the photo lives in the album rather than the timeline; never
+    /// here, where every photo is in the timeline.
+    #[serde(rename = "IsChildOfAlbum")]
+    pub is_child_of_album: bool,
+    #[serde(rename = "Tags")]
+    pub tags: Vec<u8>,
+}
+
+/// `GET photos/albums/shared-with-me` (upstream `SharedWithMeResponseDto`;
+/// SDK `SharedAlbumsResponse`).
+#[derive(Debug, Serialize)]
+pub struct SharedAlbumsResponse {
+    #[serde(rename = "Albums")]
+    pub albums: Vec<serde_json::Value>,
+    #[serde(rename = "AnchorID")]
+    pub anchor_id: Option<String>,
+    #[serde(rename = "More")]
+    pub more: bool,
 }
 
 // ---- Duplicates -----------------------------------------------------------

@@ -78,6 +78,7 @@ pub(crate) async fn fixture() -> Fixture {
             folder: Some(FolderProperties {
                 node_hash_key: "hash key".into(),
                 xattr: None,
+                album: None,
             }),
             file: None,
         },

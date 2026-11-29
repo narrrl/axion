@@ -156,7 +156,20 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   timeline and pages on 500. It routes link details of photos through
   `photos/volumes/{vid}/links`.
 - drive-linux reads the photos root and the album list on every mount, so
-  albums (next) are needed before its Photos folder is complete.
+  albums were needed before its Photos folder is complete.
+- `add_photos_to_album` looks up each photo's related photos and sends
+  them along, so the server's `2000` + `Details.Missing` answer is only a
+  backstop against other clients; a raw request is needed to test it.
+- An album node is `NodeKind::Folder` with `Node::album` set. The SDK reads
+  the album's hash key from the `Album` block, so an album sent with a
+  `Folder` block and no `Album` one decrypts as a plain folder.
+- `update_photos` with `Favorite` calls the `favorite` endpoint (body
+  `{}`) and sends the other tags to `tags`; removing `Favorite` goes to
+  `DELETE tags`. Favorite is per photo group, so the server tags the
+  related photos too.
+- `delete_album_saving_photos` first tries a plain delete and only acts on
+  `200302`; when every photo lives in the timeline, as here, it is one
+  request.
 
 ## Performance
 

@@ -881,6 +881,9 @@ impl FileStore for SqliteStore {
                 "the root folder of a share cannot be copied".into(),
             ));
         }
+        if original.kind == LinkType::Album {
+            return Err(Error::IncompatibleState("an album cannot be copied".into()));
+        }
         target_folder(&mut tx, target, &change.target_parent_id).await?;
 
         // The target must not be the copied folder or below it.
@@ -913,7 +916,8 @@ impl FileStore for SqliteStore {
             insert_link_copy(&mut tx, &link, &id, target, &parent, naming, now).await?;
             match link.kind {
                 LinkType::File => size += copy_active_revision(&mut tx, &link.id, &id, now).await?,
-                LinkType::Folder => {
+                // Albums are refused above and never live in a folder.
+                LinkType::Folder | LinkType::Album => {
                     let children: Vec<String> = sqlx::query_scalar(
                         "SELECT id FROM links WHERE parent_id = ? AND state = 1 ORDER BY seq",
                     )

@@ -77,6 +77,9 @@ pub struct Share {
 pub enum LinkType {
     Folder = 1,
     File = 2,
+    /// A photo album: folder-shaped (it has a hash key), in a photos
+    /// volume's root, with photos added to it rather than placed in it.
+    Album = 3,
 }
 
 /// Proton's `LinkState`.
@@ -117,7 +120,7 @@ pub struct Link {
     pub node_passphrase_signature: String,
     pub signature_email: Option<String>,
     pub name_signature_email: Option<String>,
-    /// Folder-only properties; `Some` exactly when `kind` is `Folder`.
+    /// Folder properties; `Some` exactly when `kind` is `Folder` or `Album`.
     pub folder: Option<FolderProperties>,
     /// File-only properties; `Some` exactly when `kind` is `File`.
     pub file: Option<FileProperties>,
@@ -130,6 +133,116 @@ pub struct FolderProperties {
     pub node_hash_key: String,
     /// Encrypted extended attributes (modification time).
     pub xattr: Option<String>,
+    /// Set exactly when the link is an album.
+    pub album: Option<AlbumProperties>,
+}
+
+/// What the server knows about an album (upstream `AlbumDto`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumProperties {
+    /// A locked album takes no new photos.
+    pub locked: bool,
+    pub cover_link_id: Option<LinkId>,
+    /// Last time photos were added or removed.
+    pub last_activity_at: UnixTime,
+    /// Active photos in the album, related ones included.
+    pub photo_count: i64,
+}
+
+/// A photo's place in an album, as its own link details show it (upstream
+/// `PhotoAlbumDto`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumMembership {
+    pub album_id: LinkId,
+    /// The photo's name hash under the album's hash key.
+    pub name_hash: String,
+    /// The photo's content hash under the album's hash key.
+    pub content_hash: String,
+    pub added_at: UnixTime,
+}
+
+/// A photo to add to an album: its name and node passphrase re-encrypted to
+/// the album key (upstream `AlbumPhotoLinkDataDto`).
+#[derive(Debug, Clone)]
+pub struct AlbumEntry {
+    pub link_id: LinkId,
+    pub name: String,
+    pub name_hash: String,
+    pub name_signature_email: String,
+    pub node_passphrase: String,
+    pub node_passphrase_signature: Option<String>,
+    pub signature_email: Option<String>,
+    pub content_hash: String,
+}
+
+/// An album to create in a photos volume's root.
+#[derive(Debug, Clone)]
+pub struct NewAlbum {
+    pub name: String,
+    pub name_hash: String,
+    pub node_key: String,
+    pub node_passphrase: String,
+    pub node_passphrase_signature: String,
+    pub signature_email: String,
+    pub node_hash_key: String,
+    pub xattr: Option<String>,
+    pub locked: bool,
+}
+
+/// A change to an album (upstream `UpdateAlbumRequestDto`).
+#[derive(Debug, Clone, Default)]
+pub struct AlbumUpdate {
+    pub cover_link_id: Option<LinkId>,
+    pub rename: Option<AlbumRename>,
+    pub xattr: Option<String>,
+}
+
+/// A new name for an album, encrypted to the photos root like any rename.
+#[derive(Debug, Clone)]
+pub struct AlbumRename {
+    pub name: String,
+    pub name_hash: String,
+    /// The name hash the client read; a stale one is refused.
+    pub original_hash: Option<String>,
+    pub name_signature_email: String,
+}
+
+/// An album in the album listing (upstream `AlbumResponseDto`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSummary {
+    pub link_id: LinkId,
+    pub properties: AlbumProperties,
+}
+
+/// How to order an album's photos (upstream `ListPhotosAlbumQueryParameters`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumSort {
+    Captured,
+    Added,
+}
+
+/// A page request of an album's photos.
+#[derive(Debug, Clone)]
+pub struct AlbumQuery {
+    pub sort: AlbumSort,
+    pub descending: bool,
+    pub limit: usize,
+    pub after: Option<LinkId>,
+    pub tag: Option<PhotoTag>,
+}
+
+/// One photo of an album listing (upstream
+/// `ListPhotosAlbumItemResponseDto`), with hashes under the album's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumPhoto {
+    pub link_id: LinkId,
+    pub capture_time: UnixTime,
+    pub name_hash: String,
+    pub content_hash: String,
+    pub added_at: UnixTime,
+    pub tags: Vec<PhotoTag>,
+    /// Related photos of this one that are in the album too.
+    pub related: Vec<RelatedPhoto>,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +305,7 @@ pub struct PhotoProperties {
     /// Active photos whose main photo this is.
     pub related_photo_link_ids: Vec<LinkId>,
     pub tags: Vec<PhotoTag>,
+    pub albums: Vec<AlbumMembership>,
 }
 
 /// A page request of the photos timeline.

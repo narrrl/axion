@@ -14,8 +14,9 @@ use crate::ids::{
     VolumeId,
 };
 use crate::model::drive::{
-    Block, BlockUpload, Copy, Device, DeviceUpdate, Event, HashAvailability, Link, Move, NewBlock,
-    NewDevice, NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, Rename,
+    AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, Block, BlockUpload, Copy,
+    Device, DeviceUpdate, Event, HashAvailability, Link, Move, NewAlbum, NewBlock, NewDevice,
+    NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, PhotoTag, Rename,
     Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto, TimelineQuery, TrashedLink,
     Volume,
 };
@@ -462,6 +463,109 @@ pub trait PhotoStore: Send + Sync {
         volume: &VolumeId,
         name_hashes: &[String],
     ) -> Result<Vec<PhotoDuplicate>>;
+
+    /// Add `tags` to an active photo. `AlreadyExists` if it has one of them.
+    async fn add_tags(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        tags: &[PhotoTag],
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Remove `tags` from an active photo; ones it lacks are ignored.
+    async fn remove_tags(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        tags: &[PhotoTag],
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Favorite an active main photo and its active related photos.
+    /// Returns the related photos.
+    async fn favorite(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        now: UnixTime,
+    ) -> Result<Vec<LinkId>>;
+}
+
+/// Albums on a photos volume and the photos added to them. Each change
+/// appends an event for the album in the same transaction.
+#[async_trait]
+pub trait AlbumStore: Send + Sync {
+    /// Create an album in the volume's root folder.
+    async fn create_album(
+        &self,
+        volume: &VolumeId,
+        id: &LinkId,
+        album: &NewAlbum,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Active albums of the volume in creation order, after `anchor`. At
+    /// most `limit`, and whether more follow.
+    async fn albums(
+        &self,
+        volume: &VolumeId,
+        anchor: Option<&LinkId>,
+        limit: usize,
+    ) -> Result<(Vec<AlbumSummary>, bool)>;
+
+    /// Rename an album, change its cover or its extended attributes. A
+    /// cover must be a photo in the album.
+    async fn update_album(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        update: &AlbumUpdate,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Delete an album for good. Its photos stay where they are.
+    async fn delete_album(&self, volume: &VolumeId, album: &LinkId, now: UnixTime) -> Result<()>;
+
+    /// Add photos of the volume to an unlocked album, one outcome per entry
+    /// in request order. A main photo whose active related photos are
+    /// neither in the request nor in the album fails with
+    /// [`Error::MissingRelatedPhotos`], and so do its related photos in the
+    /// request; one already in the album is `AlreadyExists`.
+    ///
+    /// [`Error::MissingRelatedPhotos`]: crate::Error::MissingRelatedPhotos
+    async fn add_to_album(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        entries: &[AlbumEntry],
+        now: UnixTime,
+    ) -> Result<Vec<(LinkId, Result<()>)>>;
+
+    /// Take photos out of an album, one outcome per photo in request order.
+    /// A photo not in the album is `NotFound`.
+    async fn remove_from_album(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        photos: &[LinkId],
+        now: UnixTime,
+    ) -> Result<Vec<(LinkId, Result<()>)>>;
+
+    /// One page of an album's active photos, related photos listed with
+    /// their main photo when both are in the album. Whether more follow.
+    async fn album_photos(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        query: &AlbumQuery,
+    ) -> Result<(Vec<AlbumPhoto>, bool)>;
+}
+
+impl std::fmt::Debug for dyn AlbumStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn AlbumStore")
+    }
 }
 
 impl std::fmt::Debug for dyn PhotoStore {

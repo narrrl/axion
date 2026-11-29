@@ -133,9 +133,15 @@ server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 | `Photo` attributes on seals and small uploads | ✅ |
 | `GET drive/volumes/{vid}/photos` (timeline) | ✅ |
 | `POST drive/volumes/{vid}/photos/duplicates` | ✅ |
-| Albums: `photos/volumes/{vid}/albums` CRUD, children, add/remove, transfer | ⬜ |
-| Favorites and tags: `…/links/{lid}/favorite`, `…/links/{lid}/tags` | ⬜ |
-| `photos/albums/shared-with-me`, `photos/recently-accessed-items` | ⬜ |
+| `GET`/`POST drive/photos/volumes/{vid}/albums` | ✅ |
+| `PUT`/`DELETE drive/photos/volumes/{vid}/albums/{lid}` (rename, cover, delete) | ✅ |
+| `GET drive/photos/volumes/{vid}/albums/{lid}/children` | ✅ |
+| `POST …/albums/{lid}/add-multiple`, `…/remove-multiple` | ✅ |
+| `POST drive/photos/volumes/{vid}/links/{lid}/favorite` (own photos) | ✅ |
+| `POST`/`DELETE drive/photos/volumes/{vid}/links/{lid}/tags` | ✅ |
+| `GET drive/photos/albums/shared-with-me` (always empty) | ✅ |
+| `POST drive/recently-accessed-items`, `POST drive/photos/recently-accessed-items` | ✅ |
+| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | ⬜ M7 |
 
 Notes:
 
@@ -158,6 +164,31 @@ Notes:
   filter. Related photos come with their main photo in `RelatedPhotos`.
 - Duplicates are looked up by name hash among drafts and active files of
   the photos root, at most 150 per request.
+- An album is a link of type 3 in the photos root with its own node key and
+  hash key. Its link details carry the hash key in an `Album` block
+  (`Locked`, `CoverLinkID`, `LastActivityTime`, `PhotoCount`) and no
+  `Folder` block. Album names may repeat; only folders and files hold their
+  name among siblings. Albums cannot be moved or copied.
+- Adding a photo stores its name and node passphrase re-encrypted to the
+  album key plus hashes under the album's hash key; the photo stays in the
+  timeline and lists its albums in `Photo.Albums`. Outcomes are per photo
+  (`1001`): `2500` already in the album, `2501` unknown, and `2000` with
+  `Details.Missing` for a main photo whose related photos are neither sent
+  nor in the album (related photos sent with it fail too). A locked album
+  refuses the whole request (`2511`).
+- Album children list main photos (related ones nested in
+  `RelatedPhotos` when both are in the album) by `CaptureTime` or
+  `AddedTime` (`Sort=Added`), newest first unless `Desc=0`, 500 per page
+  after `AnchorID`; `Tag` filters. `IsChildOfAlbum` is always false, since
+  every photo lives in the timeline, so `DeleteAlbumPhotos` changes
+  nothing and `200302` never happens. Trashed photos drop out of listings
+  and `PhotoCount`; removing the cover photo clears the cover.
+- `favorite` tags a main photo and its active related photos; on a related
+  photo it is `2511`, and with `PhotoData` (a photo from someone else's
+  volume) `2511` until M7. `tags` refuses `Favorite` (`2001`) and a tag the
+  photo already has (`2500`); removal ignores missing tags.
+- Recently-accessed reports (at most 50 items) are checked and dropped:
+  nothing lists recent items yet.
 
 ## Sharing and public links — M7
 

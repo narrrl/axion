@@ -1,34 +1,72 @@
-//! Photos: the timeline and duplicate detection on a user's photos volume.
+//! Photos: the timeline, duplicate detection, tags and albums on a user's
+//! photos volume.
 //!
 //! A photo is a file in the photos volume's root folder. What makes it a
 //! photo is what its client records when sealing a revision (capture time,
-//! content hash, tags, main photo); see [`checked_attributes`]. Volume
-//! creation and link details are shared with the drive service.
+//! content hash, tags, main photo); see [`checked_attributes`]. An album is
+//! a folder-shaped link in the same root; photos are added to it, not moved
+//! into it. Volume creation and link details are shared with the drive
+//! service.
 
 use std::sync::Arc;
 
-use crate::ids::VolumeId;
+use crate::ids::{LinkId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::{
-    PhotoAttributes, PhotoDuplicate, TimelinePhoto, TimelineQuery, Volume, VolumeType,
+    AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, NewAlbum, PhotoAttributes,
+    PhotoDuplicate, PhotoTag, TimelinePhoto, TimelineQuery, Volume, VolumeType,
 };
-use crate::ports::{DriveStore, PhotoStore};
+use crate::ports::{AlbumStore, DriveStore, PhotoStore};
 use crate::services::auth::AuthContext;
-use crate::services::drive::{batch_size, name_hash, own_volume};
+use crate::services::drive::{armored, batch_size, email, name_hash, own_volume, writable_volume};
+use crate::time::Clock;
 use crate::{Error, Result};
 
 /// Photos per timeline page, and the most a client may ask for.
 pub const TIMELINE_PAGE_SIZE: usize = 500;
+/// Albums per page of the album listing.
+pub const ALBUMS_PAGE_SIZE: usize = 150;
+/// Photos per page of an album listing.
+pub const ALBUM_PHOTOS_PAGE_SIZE: usize = 500;
 
 #[derive(Debug, Clone)]
 pub struct PhotoService {
     drive: Arc<dyn DriveStore>,
     photos: Arc<dyn PhotoStore>,
+    albums: Arc<dyn AlbumStore>,
+    clock: Arc<dyn Clock>,
+}
+
+/// One page of the album listing.
+#[derive(Debug, Clone)]
+pub struct AlbumPage {
+    pub albums: Vec<AlbumSummary>,
+    /// Pass back as the anchor for the next page.
+    pub anchor: Option<LinkId>,
+    pub more: bool,
+}
+
+/// One page of an album's photos.
+#[derive(Debug, Clone)]
+pub struct AlbumPhotoPage {
+    pub photos: Vec<AlbumPhoto>,
+    pub anchor: Option<LinkId>,
+    pub more: bool,
 }
 
 impl PhotoService {
-    pub fn new(drive: Arc<dyn DriveStore>, photos: Arc<dyn PhotoStore>) -> Self {
-        Self { drive, photos }
+    pub fn new(
+        drive: Arc<dyn DriveStore>,
+        photos: Arc<dyn PhotoStore>,
+        albums: Arc<dyn AlbumStore>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            drive,
+            photos,
+            albums,
+            clock,
+        }
     }
 
     /// `GET volumes/{id}/photos`. `query.limit` 0 means a full page.
@@ -65,13 +103,244 @@ impl PhotoService {
         self.photos.duplicates(&volume.id, &hashes).await
     }
 
-    async fn photos_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
-        let volume = own_volume(self.drive.as_ref(), ctx, id).await?;
-        if volume.kind != VolumeType::Photos {
-            return Err(Error::IncompatibleState("not a photos volume".into()));
+    /// `POST photos/volumes/{id}/links/{id}/tags`. Favorites have their
+    /// own endpoint.
+    pub async fn add_tags(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        photo: &LinkId,
+        tags: &[PhotoTag],
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        if tags.is_empty() {
+            return Err(Error::invalid("Tags is empty"));
         }
-        Ok(volume)
+        if tags.contains(&PhotoTag::FAVORITE) {
+            return Err(Error::invalid(
+                "favorite a photo with the favorite endpoint, not as a tag",
+            ));
+        }
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.photos
+            .add_tags(&volume.id, photo, &dedup(tags), self.clock.now())
+            .await
     }
+
+    /// `DELETE photos/volumes/{id}/links/{id}/tags`, favorites included.
+    pub async fn remove_tags(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        photo: &LinkId,
+        tags: &[PhotoTag],
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.photos
+            .remove_tags(&volume.id, photo, &dedup(tags), self.clock.now())
+            .await
+    }
+
+    /// `POST photos/volumes/{id}/links/{id}/favorite` for a photo on the
+    /// caller's own volume. Returns the related photos favorited with it.
+    pub async fn favorite(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        photo: &LinkId,
+    ) -> Result<Vec<LinkId>> {
+        ctx.require(Scope::Full)?;
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.photos
+            .favorite(&volume.id, photo, self.clock.now())
+            .await
+    }
+
+    /// `POST photos/volumes/{id}/albums`
+    pub async fn create_album(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        mut album: NewAlbum,
+    ) -> Result<LinkId> {
+        ctx.require(Scope::Full)?;
+        album.name_hash = name_hash(&album.name_hash)?;
+        for (field, value) in [
+            ("Name", &album.name),
+            ("NodeKey", &album.node_key),
+            ("NodePassphrase", &album.node_passphrase),
+            ("NodePassphraseSignature", &album.node_passphrase_signature),
+            ("NodeHashKey", &album.node_hash_key),
+        ] {
+            armored(field, value)?;
+        }
+        if let Some(xattr) = &album.xattr {
+            armored("XAttr", xattr)?;
+        }
+        email("SignatureEmail", &album.signature_email)?;
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        let id = LinkId::generate();
+        self.albums
+            .create_album(&volume.id, &id, &album, self.clock.now())
+            .await?;
+        Ok(id)
+    }
+
+    /// `GET photos/volumes/{id}/albums`
+    pub async fn albums(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        anchor: Option<&LinkId>,
+    ) -> Result<AlbumPage> {
+        ctx.require(Scope::Full)?;
+        let volume = self.photos_volume(ctx, volume).await?;
+        let (albums, more) = self
+            .albums
+            .albums(&volume.id, anchor, ALBUMS_PAGE_SIZE)
+            .await?;
+        Ok(AlbumPage {
+            anchor: more
+                .then(|| albums.last().map(|a| a.link_id.clone()))
+                .flatten(),
+            albums,
+            more,
+        })
+    }
+
+    /// `PUT photos/volumes/{id}/albums/{id}`
+    pub async fn update_album(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        album: &LinkId,
+        mut update: AlbumUpdate,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        if let Some(rename) = update.rename.as_mut() {
+            rename.name_hash = name_hash(&rename.name_hash)?;
+            rename.original_hash = rename.original_hash.as_deref().map(name_hash).transpose()?;
+            armored("Name", &rename.name)?;
+            email("NameSignatureEmail", &rename.name_signature_email)?;
+        }
+        if let Some(xattr) = &update.xattr {
+            armored("XAttr", xattr)?;
+        }
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.albums
+            .update_album(&volume.id, album, &update, self.clock.now())
+            .await
+    }
+
+    /// `DELETE photos/volumes/{id}/albums/{id}`. Every photo here lives in
+    /// the timeline, so none is lost and `DeleteAlbumPhotos` changes
+    /// nothing.
+    pub async fn delete_album(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        album: &LinkId,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.albums
+            .delete_album(&volume.id, album, self.clock.now())
+            .await
+    }
+
+    /// `POST photos/volumes/{id}/albums/{id}/add-multiple`
+    pub async fn add_to_album(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        album: &LinkId,
+        mut entries: Vec<AlbumEntry>,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        ctx.require(Scope::Full)?;
+        batch_size(entries.len())?;
+        for entry in &mut entries {
+            entry.name_hash = name_hash(&entry.name_hash)?;
+            entry.content_hash = name_hash(&entry.content_hash)
+                .map_err(|_| Error::invalid("ContentHash must be 64 hexadecimal digits"))?;
+            armored("Name", &entry.name)?;
+            armored("NodePassphrase", &entry.node_passphrase)?;
+            email("NameSignatureEmail", &entry.name_signature_email)?;
+            if let Some(signature) = &entry.node_passphrase_signature {
+                armored("NodePassphraseSignature", signature)?;
+            }
+            if let Some(address) = &entry.signature_email {
+                email("SignatureEmail", address)?;
+            }
+        }
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.albums
+            .add_to_album(&volume.id, album, &entries, self.clock.now())
+            .await
+    }
+
+    /// `POST photos/volumes/{id}/albums/{id}/remove-multiple`
+    pub async fn remove_from_album(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        album: &LinkId,
+        photos: &[LinkId],
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        ctx.require(Scope::Full)?;
+        batch_size(photos.len())?;
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.albums
+            .remove_from_album(&volume.id, album, photos, self.clock.now())
+            .await
+    }
+
+    /// `GET photos/volumes/{id}/albums/{id}/children`. `query.limit` 0
+    /// means a full page.
+    pub async fn album_photos(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        album: &LinkId,
+        mut query: AlbumQuery,
+    ) -> Result<AlbumPhotoPage> {
+        ctx.require(Scope::Full)?;
+        let volume = self.photos_volume(ctx, volume).await?;
+        query.limit = match query.limit {
+            0 => ALBUM_PHOTOS_PAGE_SIZE,
+            n => n.min(ALBUM_PHOTOS_PAGE_SIZE),
+        };
+        let (photos, more) = self.albums.album_photos(&volume.id, album, &query).await?;
+        Ok(AlbumPhotoPage {
+            anchor: more
+                .then(|| photos.last().map(|p| p.link_id.clone()))
+                .flatten(),
+            photos,
+            more,
+        })
+    }
+
+    async fn photos_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
+        photos_only(own_volume(self.drive.as_ref(), ctx, id).await?)
+    }
+
+    async fn writable_photos_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
+        photos_only(writable_volume(self.drive.as_ref(), ctx, id).await?)
+    }
+}
+
+fn photos_only(volume: Volume) -> Result<Volume> {
+    if volume.kind != VolumeType::Photos {
+        return Err(Error::IncompatibleState("not a photos volume".into()));
+    }
+    Ok(volume)
+}
+
+fn dedup(tags: &[PhotoTag]) -> Vec<PhotoTag> {
+    let mut tags = tags.to_vec();
+    tags.sort_unstable();
+    tags.dedup();
+    tags
 }
 
 /// The photo attributes of a seal on `volume`, checked. Attributes sent for
