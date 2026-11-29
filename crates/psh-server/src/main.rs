@@ -30,6 +30,13 @@ enum Command {
     Serve,
     /// Print the effective configuration.
     Config,
+    /// Print a JSON report on the instance to attach to a bug report: versions,
+    /// settings and counts, never names, addresses, IDs or keys.
+    Diagnose {
+        /// Write the report to this file instead of standard output.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Manage accounts.
     #[command(subcommand)]
     User(UserCommand),
@@ -104,7 +111,24 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::User(command) => user(config, command).await,
+        Command::Diagnose { output } => diagnose(config, output).await,
     }
+}
+
+async fn diagnose(config: Config, output: Option<PathBuf>) -> anyhow::Result<()> {
+    let services = Services::open(&config).await?;
+    let report = psh_server::diagnose::report(&config, &services).await;
+    services.store.close().await;
+    let json = serde_json::to_string_pretty(&report?)?;
+    match output {
+        Some(path) => {
+            std::fs::write(&path, json + "\n")
+                .with_context(|| format!("writing {}", path.display()))?;
+            eprintln!("wrote {}", path.display());
+        }
+        None => println!("{json}"),
+    }
+    Ok(())
 }
 
 fn init_logging(config: &Config, serving: bool) {

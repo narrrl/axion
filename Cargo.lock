@@ -2811,6 +2811,7 @@ dependencies = [
  "psh-store",
  "rpassword",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",

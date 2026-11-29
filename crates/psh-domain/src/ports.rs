@@ -13,6 +13,7 @@ use crate::ids::{
     BlockId, DeviceId, EventId, ExternalInvitationId, HandshakeId, InvitationId, LinkId, MemberId,
     RevisionId, SessionUid, ShareId, ShareUrlId, UserId, VolumeId,
 };
+use crate::model::diagnostics::InstanceStats;
 use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, Block, BlockUpload, Copy,
     Device, DeviceUpdate, Event, HashAvailability, Link, LinkType, Move, NewAlbum, NewBlock,
@@ -436,6 +437,20 @@ pub trait DeviceStore: Send + Sync {
 
     /// Delete a device, its share and everything under its top folder.
     async fn delete_device(&self, id: &DeviceId, now: UnixTime) -> Result<()>;
+}
+
+/// Instance-wide numbers for `psh diagnose`.
+#[async_trait]
+pub trait DiagnosticsStore: Send + Sync {
+    /// Counts taken from one consistent snapshot. `now` decides which
+    /// sessions are still live.
+    async fn instance_stats(&self, now: UnixTime) -> Result<InstanceStats>;
+}
+
+impl std::fmt::Debug for dyn DiagnosticsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn DiagnosticsStore")
+    }
 }
 
 /// Search indexes clients sync through `x/v1/search-indexes`.

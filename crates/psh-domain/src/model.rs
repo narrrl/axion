@@ -4,6 +4,7 @@
 //! signatures are produced and consumed by clients. The server stores them
 //! and hands them back; it never holds a passphrase.
 
+pub mod diagnostics;
 pub mod drive;
 pub mod extensions;
 pub mod public_links;

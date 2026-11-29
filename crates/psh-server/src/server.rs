@@ -13,6 +13,7 @@ use psh_domain::services::account::AccountService;
 use psh_domain::services::admin::AdminService;
 use psh_domain::services::auth::{AuthConfig, AuthService};
 use psh_domain::services::devices::DeviceService;
+use psh_domain::services::diagnostics::DiagnosticsService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
@@ -46,6 +47,7 @@ pub struct Services {
     pub trash: TrashService,
     pub devices: DeviceService,
     pub search_indexes: SearchIndexService,
+    pub diagnostics: DiagnosticsService,
     pub admin: AdminService,
     public_url: Option<Arc<str>>,
 }
@@ -119,6 +121,7 @@ impl Services {
                 Arc::new(SystemClock),
             ),
             search_indexes: SearchIndexService::new(arc.clone(), blobs, Arc::new(SystemClock)),
+            diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),

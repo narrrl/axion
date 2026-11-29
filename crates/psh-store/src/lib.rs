@@ -11,6 +11,7 @@
 mod accounts;
 mod albums;
 mod devices;
+mod diagnostics;
 mod drive;
 mod files;
 mod photos;

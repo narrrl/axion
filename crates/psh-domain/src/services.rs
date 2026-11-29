@@ -5,6 +5,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod devices;
+pub mod diagnostics;
 pub mod drive;
 pub mod files;
 pub mod photos;

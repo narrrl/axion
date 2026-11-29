@@ -240,6 +240,11 @@ share passphrase and the shared node's passphrase and name
 - `GET /healthz` checks the database; `GET /x/v1/capabilities` tells clients
   they talk to a self-hosted instance and which features it has.
 - `log.format = "json"` for log collectors.
+- `psh diagnose` prints a JSON report to attach to a bug report: versions,
+  the settings that change client behaviour, database and blob store sizes,
+  and counters such as `links.file.active` or `orphan_blobs`, all taken
+  from one database snapshot. It leaves out usernames, emails, the
+  instance's domain and address, IDs, tokens and keys.
 
 Planned: Prometheus `/metrics`, OpenTelemetry export, and fault-injection
 profiles (latency presets, 429/503 with `Retry-After`, token expiry, event
