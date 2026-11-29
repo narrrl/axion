@@ -1,0 +1,191 @@
+//! Who may read a volume's links: its owner, and members of standard
+//! shares on it, below the shared nodes.
+//!
+//! A member reaches the shared node and everything under it, and nothing
+//! else of the volume. Links out of reach are reported as missing, as for
+//! any other user's volume.
+//!
+//! Shared nodes also read differently: their node passphrase and name carry
+//! one more key packet, for the share key, so that a member who holds only
+//! the share key can open them; and for a member the shared node has no
+//! parent, since the member cannot read it.
+
+use std::collections::HashMap;
+
+use crate::ids::{LinkId, ShareId, VolumeId};
+use crate::model::drive::{Link, Share, Volume};
+use crate::model::sharing::{Member, ShareKeyPackets};
+use crate::pgp;
+use crate::ports::{DriveStore, SharingStore};
+use crate::services::auth::AuthContext;
+use crate::{Error, Result};
+
+/// How the caller reaches a volume.
+#[derive(Debug, Clone)]
+pub(crate) struct VolumeAccess {
+    pub volume: Volume,
+    /// The caller's memberships of shares on the volume; empty for the
+    /// owner.
+    memberships: Vec<Member>,
+}
+
+impl VolumeAccess {
+    /// The volume as the caller reaches it. `NotFound` if they neither own
+    /// it nor belong to a share on it.
+    pub async fn resolve(
+        drive: &dyn DriveStore,
+        sharing: &dyn SharingStore,
+        ctx: &AuthContext,
+        id: &VolumeId,
+    ) -> Result<Self> {
+        let volume = drive.volume(id).await?.ok_or(Error::NotFound("volume"))?;
+        if &volume.user_id == ctx.user_id() {
+            return Ok(Self {
+                volume,
+                memberships: Vec::new(),
+            });
+        }
+        let memberships = sharing.memberships(ctx.user_id(), id).await?;
+        if memberships.is_empty() {
+            return Err(Error::NotFound("volume"));
+        }
+        Ok(Self {
+            volume,
+            memberships,
+        })
+    }
+
+    pub fn is_owner(&self) -> bool {
+        self.memberships.is_empty()
+    }
+
+    /// The caller's membership of `share`, if they are a member.
+    pub fn membership(&self, share: &ShareId) -> Option<&Member> {
+        self.memberships.iter().find(|m| &m.share_id == share)
+    }
+
+    /// The memberships that reach `link`, nearest shared node first. Empty
+    /// for the owner; `NotFound` for a member out of reach.
+    pub async fn reach(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<Vec<&Member>> {
+        if self.is_owner() {
+            return Ok(Vec::new());
+        }
+        let ancestors = sharing.ancestors(&self.volume.id, link).await?;
+        let reaching: Vec<&Member> = ancestors
+            .iter()
+            .filter_map(|id| self.memberships.iter().find(|m| &m.root_link_id == id))
+            .collect();
+        if reaching.is_empty() {
+            return Err(Error::NotFound("link"));
+        }
+        Ok(reaching)
+    }
+
+    /// Fail with `NotFound` unless the caller may read `link`.
+    pub async fn check(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
+        self.reach(sharing, link).await.map(drop)
+    }
+
+    /// The links of `links` the caller may read, in order, shaped for them,
+    /// with the standard share on each shared node and the membership
+    /// behind each shared node a member reaches.
+    pub async fn present(
+        &self,
+        sharing: &dyn SharingStore,
+        links: Vec<Link>,
+    ) -> Result<PresentedLinks> {
+        let mut visible = Vec::with_capacity(links.len());
+        for link in links {
+            if self.is_owner() || self.check(sharing, &link.id).await.is_ok() {
+                visible.push(link);
+            }
+        }
+        let ids: Vec<LinkId> = visible.iter().map(|l| l.id.clone()).collect();
+        let mut shares = HashMap::new();
+        for share in sharing.shares_on(&self.volume.id, &ids).await? {
+            if let Some(packets) = sharing.key_packets(&share.share_id).await? {
+                shares.insert(share.root_link_id, (share.share_id, packets));
+            }
+        }
+        let mut memberships = HashMap::new();
+        for link in &mut visible {
+            if let Some((_, packets)) = shares.get(&link.id) {
+                open_to_share_key(link, packets);
+            }
+            if let Some(member) = self.memberships.iter().find(|m| m.root_link_id == link.id) {
+                link.parent_id = None;
+                memberships.insert(link.id.clone(), member.clone());
+            }
+        }
+        Ok(PresentedLinks {
+            links: visible,
+            shares: shares
+                .into_iter()
+                .map(|(link, (id, _))| (link, id))
+                .collect(),
+            memberships,
+        })
+    }
+}
+
+/// Links as one caller sees them.
+#[derive(Debug, Clone, Default)]
+pub struct PresentedLinks {
+    pub links: Vec<Link>,
+    /// The standard share on each shared node among the links.
+    pub shares: HashMap<LinkId, ShareId>,
+    /// The caller's membership behind each shared node they reach as a
+    /// member.
+    pub memberships: HashMap<LinkId, Member>,
+}
+
+/// Add the share key's packets to a shared node's passphrase and name. The
+/// original packets stay first: clients that rewrap a message read only its
+/// first key packet. A message that does not parse is left as it is.
+pub(crate) fn open_to_share_key(link: &mut Link, packets: &ShareKeyPackets) {
+    if let Some(passphrase) = with_packet(&link.node_passphrase, &packets.passphrase) {
+        link.node_passphrase = passphrase;
+    }
+    if let Some(name) = with_packet(&link.name, &packets.name) {
+        link.name = name;
+    }
+}
+
+fn with_packet(armored: &str, packet: &str) -> Option<String> {
+    let packet = pgp::key_packet(packet).ok()?;
+    match pgp::with_key_packets(armored, &[&packet]) {
+        Ok(message) => Some(message),
+        Err(error) => {
+            tracing::warn!(%error, "a shared node's message could not be extended");
+            None
+        }
+    }
+}
+
+/// `share` as `member` reads it: locked to the member's address, its
+/// passphrase readable with the member's key packet. The first key packet
+/// (the one for the shared node's key) stays first, so an admin member can
+/// still recover the session key from it.
+pub(crate) fn share_for_member(
+    share: &Share,
+    member: &Member,
+    address_key: crate::ids::AddressKeyId,
+) -> Result<Share> {
+    let message = pgp::Message::from_armored(&share.passphrase)
+        .map_err(|_| Error::internal(format!("share {} has a malformed passphrase", share.id)))?;
+    let key_packet = pgp::key_packet(&member.key_packet)
+        .map_err(|_| Error::internal(format!("member {} has a malformed key packet", member.id)))?;
+    let mut packets: Vec<&[u8]> = message
+        .key_packets
+        .first()
+        .map(Vec::as_slice)
+        .into_iter()
+        .collect();
+    packets.push(&key_packet);
+    Ok(Share {
+        address_id: member.address_id.clone(),
+        address_key_id: address_key,
+        passphrase: message.armored_with(&packets),
+        ..share.clone()
+    })
+}

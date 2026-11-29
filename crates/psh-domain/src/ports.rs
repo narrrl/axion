@@ -10,8 +10,8 @@ use crate::Result;
 use bytes::Bytes;
 
 use crate::ids::{
-    BlockId, DeviceId, EventId, HandshakeId, LinkId, RevisionId, SessionUid, ShareId, UserId,
-    VolumeId,
+    BlockId, DeviceId, EventId, ExternalInvitationId, HandshakeId, InvitationId, LinkId, MemberId,
+    RevisionId, SessionUid, ShareId, UserId, VolumeId,
 };
 use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, Block, BlockUpload, Copy,
@@ -19,6 +19,9 @@ use crate::model::drive::{
     NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, PhotoTag, Rename,
     Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto, TimelineQuery, TrashedLink,
     Volume,
+};
+use crate::model::sharing::{
+    ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
 };
 use crate::model::{Address, AddressKey, Handshake, NewAccount, Session, User, UserKey};
 use crate::secret::TokenHash;
@@ -571,5 +574,94 @@ impl std::fmt::Debug for dyn AlbumStore {
 impl std::fmt::Debug for dyn PhotoStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("dyn PhotoStore")
+    }
+}
+
+/// Standard shares, their members and invitations.
+#[async_trait]
+pub trait SharingStore: Send + Sync {
+    /// Create a standard share on an active node below the volume's root.
+    /// `AlreadyExists` when the node has one. Appends an update event for
+    /// the node.
+    async fn create_share(&self, share: &NewShare, now: UnixTime) -> Result<()>;
+
+    /// The key packets of a standard share.
+    async fn key_packets(&self, share: &ShareId) -> Result<Option<ShareKeyPackets>>;
+
+    /// The standard shares rooted at any of `links`.
+    async fn shares_on(&self, volume: &VolumeId, links: &[LinkId]) -> Result<Vec<OwnShare>>;
+
+    /// `link` and its ancestors, nearest first. Empty if it does not exist.
+    async fn ancestors(&self, volume: &VolumeId, link: &LinkId) -> Result<Vec<LinkId>>;
+
+    /// The user's memberships of shares on `volume`.
+    async fn memberships(&self, user: &UserId, volume: &VolumeId) -> Result<Vec<Member>>;
+
+    /// Members of a share, in the order they joined.
+    async fn members(&self, share: &ShareId) -> Result<Vec<Member>>;
+
+    async fn update_member(&self, share: &ShareId, id: &MemberId, role: Role) -> Result<()>;
+
+    async fn delete_member(&self, share: &ShareId, id: &MemberId) -> Result<()>;
+
+    /// `AlreadyExists` when the invitee is invited to or a member of the
+    /// share already.
+    async fn create_invitation(&self, invitation: &Invitation) -> Result<()>;
+
+    /// Pending invitations of a share, oldest first.
+    async fn invitations(&self, share: &ShareId) -> Result<Vec<Invitation>>;
+
+    async fn invitation(&self, id: &InvitationId) -> Result<Option<Invitation>>;
+
+    async fn update_invitation(&self, share: &ShareId, id: &InvitationId, role: Role)
+    -> Result<()>;
+
+    async fn delete_invitation(&self, share: &ShareId, id: &InvitationId) -> Result<()>;
+
+    /// Pending invitations addressed to the user, oldest first.
+    async fn incoming_invitations(&self, user: &UserId) -> Result<Vec<Invitation>>;
+
+    /// Turn an invitation into a membership, atomically.
+    async fn accept_invitation(
+        &self,
+        id: &InvitationId,
+        member: &MemberId,
+        session_key_signature: &str,
+        now: UnixTime,
+    ) -> Result<Member>;
+
+    /// The user's memberships of shares whose node is active, oldest
+    /// first, after `anchor`. At most `limit`, and whether more follow.
+    async fn shared_with_me(
+        &self,
+        user: &UserId,
+        anchor: Option<&MemberId>,
+        limit: usize,
+    ) -> Result<(Vec<Member>, bool)>;
+
+    /// Standard shares on `volume` with a member or a pending invitation,
+    /// oldest first, after `anchor`.
+    async fn shared_by_me(
+        &self,
+        volume: &VolumeId,
+        anchor: Option<&ShareId>,
+        limit: usize,
+    ) -> Result<(Vec<OwnShare>, bool)>;
+
+    /// `AlreadyExists` when the email is invited to the share already.
+    async fn create_external_invitation(&self, invitation: &ExternalInvitation) -> Result<()>;
+
+    async fn external_invitations(&self, share: &ShareId) -> Result<Vec<ExternalInvitation>>;
+
+    async fn delete_external_invitation(
+        &self,
+        share: &ShareId,
+        id: &ExternalInvitationId,
+    ) -> Result<()>;
+}
+
+impl std::fmt::Debug for dyn SharingStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn SharingStore")
     }
 }

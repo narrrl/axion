@@ -1,0 +1,232 @@
+//! Sharing between two users of the instance, through the published
+//! `proton-drive-rs` over HTTP: one shares a folder, the other accepts and
+//! reads it with only their own keys.
+
+use proton_drive_rs::proton_sdk::api::ResponseCode;
+use proton_drive_rs::proton_sdk::error::ProtonError;
+use proton_drive_rs::{MemberRole, ProtonDriveClient};
+use psh_conformance::Instance;
+
+const PASSWORD: &str = "correct horse battery staple";
+const BOB: &str = "bob@conformance.test";
+
+async fn alice_and_bob() -> (Instance, ProtonDriveClient, ProtonDriveClient) {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    instance.create_user("bob", PASSWORD).await;
+    let alice = instance.drive("alice", PASSWORD).await;
+    let bob = instance.drive("bob", PASSWORD).await;
+    // Bob needs a My Files volume for his own address.
+    bob.get_my_files_folder().await.unwrap();
+    (instance, alice, bob)
+}
+
+fn api_code<T: std::fmt::Debug>(result: &Result<T, ProtonError>) -> Option<ResponseCode> {
+    match result {
+        Ok(_) => None,
+        Err(ProtonError::Api(error)) => Some(error.code),
+        Err(other) => panic!("expected an API error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_shared_folder_opens_for_the_invitee() {
+    let (_instance, alice, bob) = alice_and_bob().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice
+        .create_folder(&root.uid, "Holiday", None)
+        .await
+        .unwrap();
+    let file = alice
+        .upload_file(&folder, "beach.txt", "text/plain", b"sand and sea")
+        .await
+        .unwrap();
+    let private = alice
+        .upload_file(&root.uid, "diary.txt", "text/plain", b"secret")
+        .await
+        .unwrap();
+
+    let invitations = alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Editor)], None)
+        .await
+        .unwrap();
+    assert_eq!(invitations.len(), 1);
+    assert_eq!(invitations[0].invitee_email, BOB);
+    let shared = alice.get_node(&folder).await.unwrap().unwrap();
+    assert!(shared.is_shared);
+    assert_eq!(
+        alice.enumerate_shared_by_me_node_uids().await.unwrap(),
+        std::slice::from_ref(&folder)
+    );
+    let pending = alice.list_share_invitations(&folder).await.unwrap();
+    assert_eq!(pending.len(), 1);
+
+    // Bob sees the invitation with the folder's name before accepting.
+    let incoming = bob.list_incoming_invitations().await.unwrap();
+    assert_eq!(incoming.len(), 1);
+    assert_eq!(incoming[0].node_uid, folder);
+    assert_eq!(incoming[0].node_name.as_deref(), Some("Holiday"));
+    assert!(incoming[0].is_folder);
+    assert_eq!(incoming[0].role, MemberRole::Editor);
+    assert!(
+        bob.enumerate_shared_with_me_node_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    bob.accept_invitation(&incoming[0].invitation_id)
+        .await
+        .unwrap();
+    assert!(bob.list_incoming_invitations().await.unwrap().is_empty());
+    let with_me = bob.enumerate_shared_with_me().await.unwrap();
+    assert_eq!(with_me.len(), 1);
+    assert_eq!(with_me[0].uid, folder);
+
+    // Bob decrypts the folder, its children and the file's content.
+    let node = bob.get_node(&folder).await.unwrap().unwrap();
+    assert_eq!(node.name, "Holiday");
+    let children = bob
+        .enumerate_folder_children_node_uids(&folder)
+        .await
+        .unwrap();
+    assert_eq!(children, std::slice::from_ref(&file));
+    let child = bob.get_node(&file).await.unwrap().unwrap();
+    assert_eq!(child.name, "beach.txt");
+    assert_eq!(bob.download_file(&file).await.unwrap(), b"sand and sea");
+
+    // Nothing outside the shared folder is reachable.
+    assert!(bob.get_node(&private).await.unwrap_or(None).is_none());
+    assert!(bob.download_file(&private).await.is_err());
+
+    let members = alice.list_share_members(&folder).await.unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].email, BOB);
+    assert_eq!(members[0].role, MemberRole::Editor);
+    assert!(
+        alice
+            .list_share_invitations(&folder)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    alice
+        .update_member_role(&members[0], MemberRole::Viewer)
+        .await
+        .unwrap();
+    let members = alice.list_share_members(&folder).await.unwrap();
+    assert_eq!(members[0].role, MemberRole::Viewer);
+}
+
+#[tokio::test]
+async fn members_leave_and_invitations_are_rejected_or_withdrawn() {
+    let (instance, alice, bob) = alice_and_bob().await;
+    instance.create_user("carol", PASSWORD).await;
+    let carol = instance.drive("carol", PASSWORD).await;
+    carol.get_my_files_folder().await.unwrap();
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice.create_folder(&root.uid, "Team", None).await.unwrap();
+
+    let invitations = alice
+        .share_node(
+            &folder,
+            &[
+                (BOB.to_owned(), MemberRole::Viewer),
+                ("carol@conformance.test".to_owned(), MemberRole::Admin),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(invitations.len(), 2);
+
+    // Inviting the same people again is skipped by the SDK.
+    let again = alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Viewer)], None)
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+
+    let carols = carol.list_incoming_invitations().await.unwrap();
+    carol
+        .reject_invitation(&carols[0].invitation_id)
+        .await
+        .unwrap();
+    assert!(
+        carol
+            .enumerate_shared_with_me_node_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+    bob.leave_shared_node(&folder).await.unwrap();
+    assert!(
+        bob.enumerate_shared_with_me_node_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(alice.list_share_members(&folder).await.unwrap().is_empty());
+
+    // A withdrawn invitation disappears for the invitee.
+    let invitations = alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Viewer)], None)
+        .await
+        .unwrap();
+    alice.delete_invitation(&invitations[0]).await.unwrap();
+    assert!(bob.list_incoming_invitations().await.unwrap().is_empty());
+    assert!(
+        alice
+            .enumerate_shared_by_me_node_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn non_admins_cannot_manage_a_share() {
+    let (instance, alice, bob) = alice_and_bob().await;
+    instance.create_user("carol", PASSWORD).await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice.create_folder(&root.uid, "Docs", None).await.unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Editor)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+
+    let refused = bob
+        .share_node(
+            &folder,
+            &[("carol@conformance.test".to_owned(), MemberRole::Viewer)],
+            None,
+        )
+        .await;
+    assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
+}
+
+/// `rename_node` encrypts the new name under a fresh session key, so the
+/// share's `NameKeyPacket` no longer opens it and members lose the name
+/// (upstream reuses the name's session key). The server cannot repair this.
+#[tokio::test]
+#[ignore = "proton-drive-rs renames with a fresh session key; see FINDINGS.md"]
+async fn members_read_a_shared_folder_renamed_by_its_owner() {
+    let (_instance, alice, bob) = alice_and_bob().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice.create_folder(&root.uid, "Old", None).await.unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Viewer)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+    alice.rename_node(&folder, "New", None).await.unwrap();
+    assert_eq!(alice.get_node(&folder).await.unwrap().unwrap().name, "New");
+    assert_eq!(bob.get_node(&folder).await.unwrap().unwrap().name, "New");
+}

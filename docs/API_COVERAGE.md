@@ -192,8 +192,62 @@ Notes:
 
 ## Sharing and public links — M7
 
-See the endpoint list in the project plan; all ⬜. drive-linux calls
-`GET v2/sharedwithme` on every mount, so it comes first.
+| Endpoint | State |
+|---|---|
+| `POST drive/volumes/{vid}/shares` (standard share on a node) | ✅ |
+| `GET drive/shares/{sid}` for members (own `AddressID`, composed `Passphrase`) | ✅ |
+| `GET drive/volumes/{vid}/links/{lid}/context` for members | ✅ |
+| `Sharing` and `Membership` blocks on link details | ✅ |
+| Member reads: link details, children, revisions, blocks, thumbnails, folder size | ✅ |
+| `GET`/`POST drive/v2/shares/{sid}/invitations`, `PUT`/`DELETE …/{iid}` | ✅ |
+| `GET drive/v2/shares/{sid}/members`, `PUT`/`DELETE …/{mid}` | ✅ |
+| `GET`/`POST drive/v2/shares/{sid}/external-invitations`, `DELETE …/{iid}` | ✅ (stored only) |
+| `GET drive/v2/shares/invitations`, `GET …/{iid}`, `POST …/{iid}/accept`, `…/reject` | ✅ |
+| `GET drive/v2/sharedwithme` | ✅ |
+| `GET drive/v2/volumes/{vid}/shares` (shared by me) | ✅ |
+| Member writes (editors uploading, renaming, moving, trashing) | ⬜ |
+| Volume events for members | ⬜ |
+| `DELETE drive/shares/{sid}`, `editors-can-share` | ⬜ (no SDK caller) |
+| Public links: `shares/{sid}/urls`, visitor `urls/{token}/*`, `drive/unauth/*` | ⬜ |
+| Bookmarks: `v2/shared-bookmarks`, `v2/urls/{token}/bookmark` | ⬜ |
+| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, shared albums | ⬜ |
+
+Notes:
+
+- A standard share (type `2`) sits on a node below a volume's root; a node
+  has at most one, and the root folder cannot be shared (`2511`). Creating
+  it appends an update event for the node. Deleting the node for good
+  deletes the share, its members and invitations.
+- The server splices OpenPGP key packets, without any cryptography:
+  - `GET shares/{sid}` for a member answers with the member's `AddressID`
+    and a `Passphrase` of `[first key packet of SharePassphrase, member's
+    KeyPacket, encrypted data]`. The first packet is the one for the shared
+    node's key, which admins need to recover the session key.
+  - A shared node's `NodePassphrase` and `Name` get the share's
+    `PassphraseKeyPacket` / `NameKeyPacket` after their own packets, for
+    everyone, so the share key opens them.
+  - For a member the shared node has `ParentLinkID: null`.
+  - The invitation details' `Share.Passphrase` is `[KeyPacket, data]` and
+    `Link.Name` is `[NameKeyPacket, data]`.
+- A member reaches the shared node and everything below it on the owner's
+  volume, and nothing else: other links are left out of link details or
+  answer `2501`, like another user's volume. Role: viewer `4`, editor `6`,
+  admin `22`; `Membership.Permissions` and `Link.DirectPermissions` carry it
+  on the shared node.
+- Admins (the owner, or members with `22`) invite, change and remove;
+  anyone in the share lists invitations and members; a member may remove
+  their own membership (leave). Grants above the caller's role are `2011`.
+  Invitees must be an enabled address of another user here (`2501`
+  otherwise); inviting someone already invited or a member is `2500`.
+  Signatures are stored as sent; the server cannot check them without the
+  share's session key.
+- External invitations are kept so that admins see them; this server sends
+  no email, and an address with an account here must be invited directly.
+- `v2/sharedwithme` lists memberships whose node is active, oldest first,
+  150 per page after `AnchorID`. Shared by me lists standard shares with a
+  member or pending invitation; an abandoned share stays on the node
+  (`Sharing` remains, as upstream) but leaves the listing.
+- Incoming invitations come in one page.
 
 ## Extensions
 

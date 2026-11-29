@@ -30,7 +30,9 @@ its event stream, files (block and single-request small uploads,
 downloads, revisions, thumbnails, copies, folder sizes, quota), the trash
 and devices. Photos are in progress: each account gets a photos volume,
 and photo uploads, the timeline, related photos, duplicate detection,
-tags, favorites and albums work; shared albums wait for sharing (M7). All pass the conformance suite against the
+tags, favorites and albums work. Sharing is in progress: users share
+nodes with each other, invite, accept, manage members and read what is
+shared with them; member writes and public links come next. All pass the conformance suite against the
 published `proton-sdk` and `proton-drive-rs` crates. proton-drive-linux
 signs in with `pdfs login --server <url>` (or the login page's Advanced
 section) and mounts My Files from a self-hosted instance. See

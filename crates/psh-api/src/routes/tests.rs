@@ -14,6 +14,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
+use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::testing::{client_proofs, test_account};
@@ -42,8 +43,20 @@ async fn app() -> axum::Router {
     );
     router(AppState {
         auth,
-        drive: DriveService::new(store.clone(), store.clone(), Arc::new(SystemClock)),
+        drive: DriveService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            Arc::new(SystemClock),
+        ),
+        sharing: SharingService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            Arc::new(SystemClock),
+        ),
         files: FileService::new(
+            store.clone(),
             store.clone(),
             store.clone(),
             store.clone(),

@@ -16,6 +16,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
+use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::time::SystemClock;
@@ -38,6 +39,7 @@ pub struct Services {
     pub drive: DriveService,
     pub files: FileService,
     pub photos: PhotoService,
+    pub sharing: SharingService,
     pub trash: TrashService,
     pub devices: DeviceService,
     pub admin: AdminService,
@@ -71,7 +73,13 @@ impl Services {
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
         Ok(Self {
-            drive: DriveService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            drive: DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            sharing: SharingService::new(
+                arc.clone(),
+                arc.clone(),
+                arc.clone(),
+                Arc::new(SystemClock),
+            ),
             trash: TrashService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
             photos: PhotoService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
             devices: DeviceService::new(
@@ -81,6 +89,7 @@ impl Services {
                 Arc::new(SystemClock),
             ),
             files: FileService::new(
+                arc.clone(),
                 arc.clone(),
                 arc.clone(),
                 arc.clone(),
@@ -103,6 +112,7 @@ impl Services {
             drive: self.drive.clone(),
             files: self.files.clone(),
             photos: self.photos.clone(),
+            sharing: self.sharing.clone(),
             trash: self.trash.clone(),
             devices: self.devices.clone(),
             public_url: self.public_url.clone(),

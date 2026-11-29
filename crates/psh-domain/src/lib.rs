@@ -16,6 +16,7 @@
 pub mod error;
 pub mod ids;
 pub mod model;
+pub mod pgp;
 pub mod ports;
 pub mod secret;
 pub mod services;

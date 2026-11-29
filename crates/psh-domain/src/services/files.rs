@@ -34,7 +34,8 @@ use crate::model::drive::{
     Block, Copy, LinkType, NewBlock, NewFile, NewRevision, NewThumbnail, PhotoAttributes, Revision,
     RevisionState, Seal, SealedContent, Volume, VolumeState,
 };
-use crate::ports::{AccountStore, BlobStore, DriveStore, FileStore};
+use crate::ports::{AccountStore, BlobStore, DriveStore, FileStore, SharingStore};
+use crate::services::access::VolumeAccess;
 use crate::services::auth::AuthContext;
 use crate::services::drive::{armored, batch_size, email, name_hash};
 use crate::services::photos::checked_attributes;
@@ -67,6 +68,7 @@ const SWEEP_BATCH: usize = 100;
 pub struct FileService {
     accounts: Arc<dyn AccountStore>,
     drive: Arc<dyn DriveStore>,
+    sharing: Arc<dyn SharingStore>,
     files: Arc<dyn FileStore>,
     blobs: Arc<dyn BlobStore>,
     tokens: StorageTokens,
@@ -170,6 +172,7 @@ impl FileService {
     pub fn new(
         accounts: Arc<dyn AccountStore>,
         drive: Arc<dyn DriveStore>,
+        sharing: Arc<dyn SharingStore>,
         files: Arc<dyn FileStore>,
         blobs: Arc<dyn BlobStore>,
         tokens: StorageTokens,
@@ -178,6 +181,7 @@ impl FileService {
         Self {
             accounts,
             drive,
+            sharing,
             files,
             blobs,
             tokens,
@@ -547,7 +551,7 @@ impl FileService {
         page: BlockPage,
     ) -> Result<RevisionView> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let volume = self.readable(ctx, volume, link).await?;
         let revision = self
             .files
             .revision(&volume.id, link, revision)
@@ -579,7 +583,7 @@ impl FileService {
         link: &LinkId,
     ) -> Result<Vec<Revision>> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let volume = self.readable(ctx, volume, link).await?;
         let file = self
             .drive
             .links(&volume.id, std::slice::from_ref(link))
@@ -651,8 +655,22 @@ impl FileService {
                 "between 1 and {MAX_THUMBNAILS_PER_REQUEST} ThumbnailIDs per request"
             )));
         }
-        let volume = self.own_volume(ctx, volume).await?;
-        let found = self.files.thumbnails(&volume.id, ids).await?;
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
+        let mut found = self.files.thumbnails(&access.volume.id, ids).await?;
+        if !access.is_owner() {
+            let mut reachable = Vec::with_capacity(found.len());
+            for thumbnail in found {
+                if access
+                    .check(self.sharing.as_ref(), &thumbnail.link_id)
+                    .await
+                    .is_ok()
+                {
+                    reachable.push(thumbnail);
+                }
+            }
+            found = reachable;
+        }
         let mut grants = Vec::with_capacity(found.len());
         let mut missing = Vec::new();
         for id in ids {
@@ -714,7 +732,7 @@ impl FileService {
         folder: &LinkId,
     ) -> Result<(i64, i64)> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let volume = self.readable(ctx, volume, folder).await?;
         self.drive
             .links(&volume.id, std::slice::from_ref(folder))
             .await?
@@ -752,6 +770,14 @@ impl FileService {
                 Error::PermissionDenied("the storage token is not valid for this block".into()),
             ),
         }
+    }
+
+    /// The volume of `link`, if the caller may read the link.
+    async fn readable(&self, ctx: &AuthContext, id: &VolumeId, link: &LinkId) -> Result<Volume> {
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, id).await?;
+        access.check(self.sharing.as_ref(), link).await?;
+        Ok(access.volume)
     }
 
     async fn own_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {

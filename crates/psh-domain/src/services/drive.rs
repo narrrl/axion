@@ -4,6 +4,7 @@
 //! of another user is reported as missing, never as forbidden, so IDs cannot
 //! be probed.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, UserId, VolumeId};
@@ -11,8 +12,10 @@ use crate::model::drive::{
     EventPage, FolderProperties, HashAvailability, Link, LinkState, LinkType, Move, NewFolder,
     NewVolume, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
 };
+use crate::model::sharing::Member;
 use crate::model::{Address, Scope};
-use crate::ports::{AccountStore, DriveStore};
+use crate::ports::{AccountStore, DriveStore, SharingStore};
+use crate::services::access::{VolumeAccess, share_for_member};
 use crate::services::auth::AuthContext;
 use crate::time::{Clock, UnixTime};
 use crate::{Error, Result};
@@ -33,6 +36,7 @@ const MAX_EMAIL_LEN: usize = 254;
 pub struct DriveService {
     accounts: Arc<dyn AccountStore>,
     drive: Arc<dyn DriveStore>,
+    sharing: Arc<dyn SharingStore>,
     clock: Arc<dyn Clock>,
 }
 
@@ -64,6 +68,11 @@ pub struct ShareView {
 pub struct LinkListing {
     pub owner_email: String,
     pub links: Vec<Link>,
+    /// The standard share on each shared node among the links.
+    pub shares: HashMap<LinkId, ShareId>,
+    /// The caller's membership behind each shared node they reach as a
+    /// member.
+    pub memberships: HashMap<LinkId, Member>,
 }
 
 /// One page of a folder listing.
@@ -79,11 +88,13 @@ impl DriveService {
     pub fn new(
         accounts: Arc<dyn AccountStore>,
         drive: Arc<dyn DriveStore>,
+        sharing: Arc<dyn SharingStore>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             accounts,
             drive,
+            sharing,
             clock,
         }
     }
@@ -165,7 +176,8 @@ impl DriveService {
         self.view(volume).await
     }
 
-    /// `GET shares/{id}`
+    /// `GET shares/{id}`. A member reads a standard share locked to their
+    /// own address.
     pub async fn share(&self, ctx: &AuthContext, id: &ShareId) -> Result<ShareView> {
         ctx.require(Scope::Full)?;
         let share = self
@@ -173,20 +185,40 @@ impl DriveService {
             .share(id)
             .await?
             .ok_or(Error::NotFound("share"))?;
-        let volume = self
-            .own_volume(ctx, &share.volume_id)
+        let access = self
+            .access(ctx, &share.volume_id)
             .await
             .map_err(|_| Error::NotFound("share"))?;
-        let root = self.link(&volume.id, &share.root_link_id).await?;
+        let share = if access.is_owner() {
+            share
+        } else {
+            let member = access.membership(id).ok_or(Error::NotFound("share"))?;
+            let (_, key) = address_key(
+                self.accounts.as_ref(),
+                ctx.user_id(),
+                &member.address_id,
+                None,
+            )
+            .await?;
+            share_for_member(&share, member, key)?
+        };
+        let root = self.link(&access.volume.id, &share.root_link_id).await?;
+        let root = access
+            .present(self.sharing.as_ref(), vec![root])
+            .await?
+            .links
+            .pop()
+            .ok_or(Error::NotFound("share"))?;
         Ok(ShareView {
-            volume,
+            volume: access.volume,
             share,
             root,
         })
     }
 
-    /// `POST v2/volumes/{id}/links`: link details. Links that do not exist
-    /// are left out rather than failing the batch.
+    /// `POST v2/volumes/{id}/links`: link details. Links that do not exist,
+    /// or that the caller cannot reach, are left out rather than failing the
+    /// batch.
     pub async fn links(
         &self,
         ctx: &AuthContext,
@@ -195,11 +227,15 @@ impl DriveService {
     ) -> Result<LinkListing> {
         ctx.require(Scope::Full)?;
         batch_size(ids.len())?;
-        let volume = self.own_volume(ctx, volume).await?;
-        let share = self.root_share(&volume).await?;
+        let access = self.access(ctx, volume).await?;
+        let share = self.root_share(&access.volume).await?;
+        let links = self.drive.links(&access.volume.id, ids).await?;
+        let presented = access.present(self.sharing.as_ref(), links).await?;
         Ok(LinkListing {
             owner_email: share.creator_email,
-            links: self.drive.links(&volume.id, ids).await?,
+            links: presented.links,
+            shares: presented.shares,
+            memberships: presented.memberships,
         })
     }
 
@@ -212,7 +248,9 @@ impl DriveService {
         anchor: Option<&LinkId>,
     ) -> Result<ChildrenPage> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let access = self.access(ctx, volume).await?;
+        access.check(self.sharing.as_ref(), folder).await?;
+        let volume = access.volume;
         self.folder(&volume.id, folder).await?;
         let (link_ids, more) = self
             .drive
@@ -247,7 +285,8 @@ impl DriveService {
     }
 
     /// `GET volumes/{id}/links/{id}/context`: the highest share the link is
-    /// reached through: the volume's root share, or a device's share.
+    /// reached through: the volume's root share or a device's share for the
+    /// owner, the highest shared node above it for a member.
     pub async fn context_share(
         &self,
         ctx: &AuthContext,
@@ -255,7 +294,15 @@ impl DriveService {
         link: &LinkId,
     ) -> Result<ShareId> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let access = self.access(ctx, volume).await?;
+        if !access.is_owner() {
+            let reaching = access.reach(self.sharing.as_ref(), link).await?;
+            return reaching
+                .last()
+                .map(|member| member.share_id.clone())
+                .ok_or(Error::NotFound("link"));
+        }
+        let volume = access.volume;
         self.drive
             .share_of(&volume.id, link)
             .await?
@@ -399,6 +446,10 @@ impl DriveService {
 
     async fn own_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
         own_volume(self.drive.as_ref(), ctx, id).await
+    }
+
+    async fn access(&self, ctx: &AuthContext, id: &VolumeId) -> Result<VolumeAccess> {
+        VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, id).await
     }
 
     async fn writable_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {

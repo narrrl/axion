@@ -406,6 +406,8 @@ pub struct Thumbnail {
     pub id: BlockId,
     /// Where the payload is in the blob store. Copies share blobs.
     pub blob_id: BlockId,
+    /// The file the thumbnail belongs to.
+    pub link_id: LinkId,
     /// Proton's `ThumbnailType`: 1 preview, 2 HD preview, 3 photo.
     pub kind: u8,
     pub size: i64,

@@ -15,6 +15,7 @@ mod drive;
 mod files;
 mod photos;
 mod sessions;
+mod sharing;
 mod trash;
 
 use std::path::Path;

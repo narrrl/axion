@@ -206,6 +206,19 @@ the parentless root to find which share a link belongs to, and the trash
 listing groups by that share. Deleting a device deletes its tree like the
 trash does, then its share (and with it the device row).
 
+## Sharing
+
+A standard share (type `2`) is a share whose root is a node below a
+volume's root, with its own key locked to the owner's address and the
+node's key. Members are users of the instance who accepted an invitation;
+each holds a key packet for the share passphrase addressed to one of their
+addresses. `services::access::VolumeAccess` decides who reads a volume: the
+owner reads everything, a member reads the nodes below the shares they
+belong to (an ancestor walk per link), and everyone else sees nothing.
+The same type shapes what a member reads: key packets spliced into the
+share passphrase and the shared node's passphrase and name
+(`psh_domain::pgp`, framing only), and no parent above the shared node.
+
 ## Observability
 
 - One structured log line per request: method, route template, status,

@@ -5,6 +5,7 @@
 //! and hands them back; it never holds a passphrase.
 
 pub mod drive;
+pub mod sharing;
 
 use crate::ids::{AddressId, AddressKeyId, HandshakeId, SessionUid, UserId, UserKeyId};
 use crate::secret::TokenHash;

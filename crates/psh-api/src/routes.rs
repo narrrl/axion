@@ -7,6 +7,7 @@ mod drive;
 mod ext;
 mod files;
 mod photos;
+mod sharing;
 mod storage;
 mod trash;
 
@@ -28,6 +29,7 @@ pub fn router(state: AppState) -> Router {
         .merge(drive::routes())
         .merge(files::routes())
         .merge(photos::routes())
+        .merge(sharing::routes())
         .merge(trash::routes())
         .merge(devices::routes())
         .merge(ext::routes())

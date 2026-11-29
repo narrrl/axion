@@ -171,6 +171,35 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   `200302`; when every photo lives in the timeline, as here, it is one
   request.
 
+### Sharing (M7)
+
+- **Renaming a shared node breaks its name for members.**
+  `ProtonDriveClient::rename_node` encrypts the new name under a fresh
+  session key (the TS SDK reuses the name's session key). The share's
+  `NameKeyPacket` then no longer opens the name, and a member's `get_node`
+  fails with "Modification Detection Code error". The server cannot repair
+  this; `rename_node` should reuse the session key, at least for shared
+  nodes. Test: `members_read_a_shared_folder_renamed_by_its_owner`
+  (ignored). The same applies to moving a shared node, which re-encrypts
+  its name.
+- `recover_message_session_key` reads only the first key packet of a
+  message. The share passphrase a member reads must therefore keep the
+  packet for the node key first, or admin members cannot re-share.
+- A member resolves a shared node's key through its `v2/sharedwithme`
+  index, not through `Link.Sharing.ShareID`, and re-pages the listing once
+  on a miss.
+- `ShareResponse.AddressID` is not optional in the Rust SDK (TS and C#
+  allow null), so `GET shares/{sid}` must always name an address of the
+  caller.
+- Photos and albums shared with a user do not enter that index, so the
+  Rust SDK cannot decrypt them yet.
+- The SDK never deletes a share or toggles `editors-can-share`; an
+  unshared node keeps its share and `Sharing` block. drive-linux polls
+  events only for its own My Files and photos roots, so members need no
+  event access for it.
+- `invite_external_users` signs as the My Files address, `share_node` as
+  the address of the node's context share.
+
 ## Performance
 
 ### Folder creation costs about 0.4 s in the client

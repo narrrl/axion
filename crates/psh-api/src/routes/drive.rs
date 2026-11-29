@@ -16,6 +16,7 @@ use psh_wire::drive::{
     VolumeResponse, VolumeSummary, VolumesResponse,
 };
 use psh_wire::envelope::Empty;
+use psh_wire::sharing::LinkSharing;
 use psh_wire::{Code, Ok};
 use serde::Deserialize;
 
@@ -326,11 +327,25 @@ pub(super) async fn links(
         .links(&ctx, &VolumeId::new(volume), &link_ids(body.link_ids))
         .await?;
     let owner = listing.owner_email;
+    let mut shares = listing.shares;
+    let mut memberships = listing.memberships;
     reply(LinksResponse {
         links: listing
             .links
             .into_iter()
-            .map(|link| link_wire(link, &owner))
+            .map(|link| {
+                let id = link.id.clone();
+                let mut details = link_wire(link, &owner);
+                details.sharing = shares.remove(&id).map(|share| LinkSharing {
+                    share_id: share.into_string(),
+                    share_url_id: None,
+                });
+                if let Some(member) = memberships.remove(&id) {
+                    details.link.direct_permissions = Some(u32::from(member.role.permissions()));
+                    details.membership = Some(super::sharing::membership_wire(member));
+                }
+                details
+            })
             .collect(),
     })
 }

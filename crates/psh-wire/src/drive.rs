@@ -230,9 +230,9 @@ pub struct LinkDetails {
     #[serde(rename = "Album")]
     pub album: Option<crate::photos::Album>,
     #[serde(rename = "Sharing")]
-    pub sharing: Option<serde_json::Value>,
+    pub sharing: Option<crate::sharing::LinkSharing>,
     #[serde(rename = "Membership")]
-    pub membership: Option<serde_json::Value>,
+    pub membership: Option<crate::sharing::LinkMembership>,
 }
 
 /// Upstream `LinkDto`.

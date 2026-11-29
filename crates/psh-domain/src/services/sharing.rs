@@ -1,0 +1,604 @@
+//! Sharing nodes with other users of the instance: standard shares, their
+//! members, and invitations.
+//!
+//! The owner of a volume shares a node by creating a standard share on it,
+//! then invites users by email. Each invitation carries the share
+//! passphrase's session key encrypted to the invitee's address key; on
+//! accepting, the invitee becomes a member and reads the share through that
+//! key packet (see [`crate::services::access`]). Admins manage invitations
+//! and members; anyone in the share may list them.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
+use crate::ids::{
+    AddressId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, VolumeId,
+};
+use crate::model::Scope;
+use crate::model::drive::{Link, Share, ShareType, Volume};
+use crate::model::sharing::{
+    ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
+};
+use crate::pgp;
+use crate::ports::{AccountStore, DriveStore, SharingStore};
+use crate::services::access::{VolumeAccess, open_to_share_key};
+use crate::services::auth::AuthContext;
+use crate::services::drive::{address_key, armored, email, writable_volume};
+use crate::time::Clock;
+use crate::{Error, Result};
+
+/// Items per page of the shared-with-me and shared-by-me listings.
+pub const SHARED_PAGE_SIZE: usize = 150;
+
+#[derive(Debug, Clone)]
+pub struct SharingService {
+    accounts: Arc<dyn AccountStore>,
+    drive: Arc<dyn DriveStore>,
+    sharing: Arc<dyn SharingStore>,
+    clock: Arc<dyn Clock>,
+}
+
+/// `POST volumes/{id}/shares` (upstream `CreateShareRequestDto`).
+#[derive(Debug, Clone)]
+pub struct ShareRequest {
+    pub root_link_id: LinkId,
+    pub address_id: AddressId,
+    pub share_key: String,
+    pub share_passphrase: String,
+    pub share_passphrase_signature: String,
+    pub passphrase_key_packet: String,
+    pub name_key_packet: String,
+}
+
+/// `POST v2/shares/{id}/invitations` (upstream `InviteProtonUserRequestDto`).
+#[derive(Debug, Clone)]
+pub struct InviteRequest {
+    pub inviter_email: String,
+    pub invitee_email: String,
+    pub role: Role,
+    pub key_packet: String,
+    pub key_packet_signature: String,
+}
+
+/// `POST v2/shares/{id}/external-invitations`.
+#[derive(Debug, Clone)]
+pub struct ExternalInviteRequest {
+    pub inviter_address_id: AddressId,
+    pub invitee_email: String,
+    pub role: Role,
+    pub signature: String,
+}
+
+/// An invitation as its invitee reads it before accepting: the share key
+/// and passphrase readable with the invitation's key packet, and the
+/// shared node with its name readable with the share key.
+#[derive(Debug, Clone)]
+pub struct InvitationDetails {
+    pub invitation: Invitation,
+    pub share: Share,
+    pub link: Link,
+}
+
+/// One page of the shared-with-me listing.
+#[derive(Debug, Clone)]
+pub struct SharedWithMePage {
+    pub members: Vec<Member>,
+    pub anchor: Option<MemberId>,
+    pub more: bool,
+}
+
+/// One page of the shared-by-me listing.
+#[derive(Debug, Clone)]
+pub struct SharedByMePage {
+    pub shares: Vec<OwnShare>,
+    pub anchor: Option<ShareId>,
+    pub more: bool,
+}
+
+/// A standard share and the caller's role in it.
+struct InShare {
+    share: Share,
+    volume: Volume,
+    role: Role,
+    /// The caller's membership; `None` for the owner.
+    member: Option<Member>,
+}
+
+impl SharingService {
+    pub fn new(
+        accounts: Arc<dyn AccountStore>,
+        drive: Arc<dyn DriveStore>,
+        sharing: Arc<dyn SharingStore>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            accounts,
+            drive,
+            sharing,
+            clock,
+        }
+    }
+
+    /// `POST volumes/{id}/shares`: share a node of the caller's volume.
+    pub async fn create_share(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        request: ShareRequest,
+    ) -> Result<ShareId> {
+        ctx.require(Scope::Full)?;
+        for (field, value) in [
+            ("ShareKey", &request.share_key),
+            ("SharePassphrase", &request.share_passphrase),
+            (
+                "SharePassphraseSignature",
+                &request.share_passphrase_signature,
+            ),
+        ] {
+            armored(field, value)?;
+        }
+        pgp::Message::from_armored(&request.share_passphrase)?;
+        pgp::key_packet(&request.passphrase_key_packet)?;
+        pgp::key_packet(&request.name_key_packet)?;
+        let volume = writable_volume(self.drive.as_ref(), ctx, volume).await?;
+        let (address, key) = address_key(
+            self.accounts.as_ref(),
+            ctx.user_id(),
+            &request.address_id,
+            None,
+        )
+        .await?;
+        let id = ShareId::generate();
+        self.sharing
+            .create_share(
+                &NewShare {
+                    id: id.clone(),
+                    volume_id: volume.id,
+                    root_link_id: request.root_link_id,
+                    address_id: address.id,
+                    address_key_id: key,
+                    creator_email: address.email,
+                    armored_key: request.share_key,
+                    passphrase: request.share_passphrase,
+                    passphrase_signature: request.share_passphrase_signature,
+                    key_packets: ShareKeyPackets {
+                        passphrase: request.passphrase_key_packet,
+                        name: request.name_key_packet,
+                    },
+                },
+                self.clock.now(),
+            )
+            .await?;
+        tracing::info!(share = %id, "share created");
+        Ok(id)
+    }
+
+    /// `GET v2/shares/{id}/invitations`
+    pub async fn invitations(&self, ctx: &AuthContext, share: &ShareId) -> Result<Vec<Invitation>> {
+        ctx.require(Scope::Full)?;
+        self.in_share(ctx, share).await?;
+        self.sharing.invitations(share).await
+    }
+
+    /// `POST v2/shares/{id}/invitations`: invite a user of the instance.
+    pub async fn invite(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        request: InviteRequest,
+    ) -> Result<Invitation> {
+        ctx.require(Scope::Full)?;
+        email("InviterEmail", &request.inviter_email)?;
+        email("InviteeEmail", &request.invitee_email)?;
+        pgp::key_packet(&request.key_packet)?;
+        signature("KeyPacketSignature", &request.key_packet_signature)?;
+        let in_share = self.admin(ctx, share).await?;
+        if request.role > in_share.role {
+            return Err(Error::PermissionDenied(
+                "an invitation cannot grant more than the inviter has".into(),
+            ));
+        }
+        let inviter_email = self.own_email(ctx, &request.inviter_email).await?;
+
+        let invitee_email = request.invitee_email.to_lowercase();
+        let invitee = self
+            .accounts
+            .user_by_login(&invitee_email)
+            .await?
+            .ok_or(Error::NotFound("user"))?;
+        let address = self
+            .accounts
+            .addresses(&invitee.id)
+            .await?
+            .into_iter()
+            .find(|a| a.email == invitee_email && a.enabled)
+            .ok_or(Error::NotFound("address"))?;
+        if &invitee.id == ctx.user_id() {
+            return Err(Error::invalid("you cannot invite yourself"));
+        }
+        if invitee.id == in_share.volume.user_id {
+            return Err(Error::AlreadyExists("the owner of the share".into()));
+        }
+        let root = self
+            .drive
+            .links(
+                &in_share.volume.id,
+                std::slice::from_ref(&in_share.share.root_link_id),
+            )
+            .await?
+            .pop()
+            .ok_or(Error::NotFound("link"))?;
+        let invitation = Invitation {
+            id: InvitationId::generate(),
+            share_id: share.clone(),
+            volume_id: in_share.volume.id,
+            root_link_id: in_share.share.root_link_id,
+            root_link_type: root.kind,
+            inviter_email,
+            invitee_email: request.invitee_email,
+            invitee_user_id: invitee.id,
+            invitee_address_id: address.id,
+            role: request.role,
+            key_packet: request.key_packet,
+            key_packet_signature: request.key_packet_signature,
+            created_at: self.clock.now(),
+        };
+        self.sharing.create_invitation(&invitation).await?;
+        tracing::info!(share = %share, invitation = %invitation.id, "user invited");
+        Ok(invitation)
+    }
+
+    /// `PUT v2/shares/{id}/invitations/{id}`
+    pub async fn update_invitation(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        id: &InvitationId,
+        role: Role,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.admin(ctx, share).await?;
+        if role > in_share.role {
+            return Err(Error::PermissionDenied(
+                "an invitation cannot grant more than the inviter has".into(),
+            ));
+        }
+        self.sharing.update_invitation(share, id, role).await
+    }
+
+    /// `DELETE v2/shares/{id}/invitations/{id}`
+    pub async fn delete_invitation(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        id: &InvitationId,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        self.admin(ctx, share).await?;
+        self.sharing.delete_invitation(share, id).await
+    }
+
+    /// `GET v2/shares/{id}/members`: members other than the owner.
+    pub async fn members(&self, ctx: &AuthContext, share: &ShareId) -> Result<Vec<Member>> {
+        ctx.require(Scope::Full)?;
+        self.in_share(ctx, share).await?;
+        self.sharing.members(share).await
+    }
+
+    /// `PUT v2/shares/{id}/members/{id}`
+    pub async fn update_member(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        id: &MemberId,
+        role: Role,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.admin(ctx, share).await?;
+        if role > in_share.role {
+            return Err(Error::PermissionDenied(
+                "a member cannot be given more than the caller has".into(),
+            ));
+        }
+        self.sharing.update_member(share, id, role).await
+    }
+
+    /// `DELETE v2/shares/{id}/members/{id}`: an admin removes a member, or
+    /// a member leaves.
+    pub async fn delete_member(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        id: &MemberId,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.in_share(ctx, share).await?;
+        let leaving = in_share.member.as_ref().is_some_and(|m| &m.id == id);
+        if !leaving && in_share.role != Role::Admin {
+            return Err(Error::PermissionDenied(
+                "only an admin can remove other members".into(),
+            ));
+        }
+        self.sharing.delete_member(share, id).await
+    }
+
+    /// `GET v2/shares/{id}/external-invitations`
+    pub async fn external_invitations(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+    ) -> Result<Vec<ExternalInvitation>> {
+        ctx.require(Scope::Full)?;
+        self.in_share(ctx, share).await?;
+        self.sharing.external_invitations(share).await
+    }
+
+    /// `POST v2/shares/{id}/external-invitations`: invite someone without
+    /// an account here. Stored for an admin to turn into an invitation once
+    /// they have one; this server sends no email.
+    pub async fn invite_external(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        request: ExternalInviteRequest,
+    ) -> Result<ExternalInvitation> {
+        ctx.require(Scope::Full)?;
+        email("InviteeEmail", &request.invitee_email)?;
+        signature("ExternalInvitationSignature", &request.signature)?;
+        let in_share = self.admin(ctx, share).await?;
+        if request.role > in_share.role {
+            return Err(Error::PermissionDenied(
+                "an invitation cannot grant more than the inviter has".into(),
+            ));
+        }
+        let inviter = self
+            .accounts
+            .addresses(ctx.user_id())
+            .await?
+            .into_iter()
+            .find(|a| a.id == request.inviter_address_id && a.enabled)
+            .ok_or(Error::NotFound("address"))?;
+        let invitee_email = request.invitee_email.to_lowercase();
+        if self.accounts.user_by_login(&invitee_email).await?.is_some() {
+            return Err(Error::invalid(
+                "this address has an account here; invite it as a user",
+            ));
+        }
+        let invitation = ExternalInvitation {
+            id: ExternalInvitationId::generate(),
+            share_id: share.clone(),
+            inviter_address_id: inviter.id,
+            inviter_email: inviter.email,
+            invitee_email,
+            role: request.role,
+            signature: request.signature,
+            created_at: self.clock.now(),
+        };
+        self.sharing.create_external_invitation(&invitation).await?;
+        Ok(invitation)
+    }
+
+    /// `DELETE v2/shares/{id}/external-invitations/{id}`
+    pub async fn delete_external_invitation(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        id: &ExternalInvitationId,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        self.admin(ctx, share).await?;
+        self.sharing.delete_external_invitation(share, id).await
+    }
+
+    /// `GET v2/shares/invitations`: invitations waiting for the caller.
+    pub async fn incoming(&self, ctx: &AuthContext) -> Result<Vec<Invitation>> {
+        ctx.require(Scope::Full)?;
+        self.sharing.incoming_invitations(ctx.user_id()).await
+    }
+
+    /// `GET v2/shares/invitations/{id}`
+    pub async fn invitation(
+        &self,
+        ctx: &AuthContext,
+        id: &InvitationId,
+    ) -> Result<InvitationDetails> {
+        ctx.require(Scope::Full)?;
+        let invitation = self.own_invitation(ctx, id).await?;
+        let share = self
+            .drive
+            .share(&invitation.share_id)
+            .await?
+            .ok_or(Error::NotFound("invitation"))?;
+        let packets = self
+            .sharing
+            .key_packets(&share.id)
+            .await?
+            .ok_or(Error::NotFound("invitation"))?;
+        let mut link = self
+            .drive
+            .links(&share.volume_id, std::slice::from_ref(&share.root_link_id))
+            .await?
+            .pop()
+            .ok_or(Error::NotFound("invitation"))?;
+        // The invitee holds neither the shared node's parent key nor the
+        // owner's address key: only the invitation's and the share key's
+        // packets go in front of the encrypted data.
+        let passphrase = pgp::Message::from_armored(&share.passphrase).map_err(|_| {
+            Error::internal(format!("share {} has a malformed passphrase", share.id))
+        })?;
+        let key_packet = pgp::key_packet(&invitation.key_packet)?;
+        let share = Share {
+            passphrase: passphrase.armored_with(&[&key_packet]),
+            ..share
+        };
+        let name_packet = pgp::key_packet(&packets.name)?;
+        match pgp::Message::from_armored(&link.name) {
+            Ok(name) => link.name = name.armored_with(&[&name_packet]),
+            Err(_) => open_to_share_key(&mut link, &packets),
+        }
+        link.parent_id = None;
+        Ok(InvitationDetails {
+            invitation,
+            share,
+            link,
+        })
+    }
+
+    /// `POST v2/shares/invitations/{id}/accept`
+    pub async fn accept(
+        &self,
+        ctx: &AuthContext,
+        id: &InvitationId,
+        session_key_signature: &str,
+    ) -> Result<Member> {
+        ctx.require(Scope::Full)?;
+        signature("SessionKeySignature", session_key_signature)?;
+        self.own_invitation(ctx, id).await?;
+        let member = self
+            .sharing
+            .accept_invitation(
+                id,
+                &MemberId::generate(),
+                session_key_signature,
+                self.clock.now(),
+            )
+            .await?;
+        tracing::info!(share = %member.share_id, member = %member.id, "invitation accepted");
+        Ok(member)
+    }
+
+    /// `POST v2/shares/invitations/{id}/reject`
+    pub async fn reject(&self, ctx: &AuthContext, id: &InvitationId) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let invitation = self.own_invitation(ctx, id).await?;
+        self.sharing
+            .delete_invitation(&invitation.share_id, id)
+            .await
+    }
+
+    /// `GET v2/sharedwithme`
+    pub async fn shared_with_me(
+        &self,
+        ctx: &AuthContext,
+        anchor: Option<&MemberId>,
+    ) -> Result<SharedWithMePage> {
+        ctx.require(Scope::Full)?;
+        let (members, more) = self
+            .sharing
+            .shared_with_me(ctx.user_id(), anchor, SHARED_PAGE_SIZE)
+            .await?;
+        Ok(SharedWithMePage {
+            anchor: more.then(|| members.last().map(|m| m.id.clone())).flatten(),
+            members,
+            more,
+        })
+    }
+
+    /// `GET v2/volumes/{id}/shares`: the caller's shares that someone is in
+    /// or invited to.
+    pub async fn shared_by_me(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        anchor: Option<&ShareId>,
+    ) -> Result<SharedByMePage> {
+        ctx.require(Scope::Full)?;
+        let volume = crate::services::drive::own_volume(self.drive.as_ref(), ctx, volume).await?;
+        let (shares, more) = self
+            .sharing
+            .shared_by_me(&volume.id, anchor, SHARED_PAGE_SIZE)
+            .await?;
+        Ok(SharedByMePage {
+            anchor: more
+                .then(|| shares.last().map(|s| s.share_id.clone()))
+                .flatten(),
+            shares,
+            more,
+        })
+    }
+
+    /// The standard share `id` and the caller's role in it. `NotFound` for
+    /// anyone neither owning nor in it.
+    async fn in_share(&self, ctx: &AuthContext, id: &ShareId) -> Result<InShare> {
+        let share = self
+            .drive
+            .share(id)
+            .await?
+            .filter(|s| s.kind == ShareType::Standard)
+            .ok_or(Error::NotFound("share"))?;
+        let access = VolumeAccess::resolve(
+            self.drive.as_ref(),
+            self.sharing.as_ref(),
+            ctx,
+            &share.volume_id,
+        )
+        .await
+        .map_err(|_| Error::NotFound("share"))?;
+        let (role, member) = if access.is_owner() {
+            (Role::Admin, None)
+        } else {
+            let member = access
+                .membership(id)
+                .ok_or(Error::NotFound("share"))?
+                .clone();
+            (member.role, Some(member))
+        };
+        Ok(InShare {
+            share,
+            volume: access.volume,
+            role,
+            member,
+        })
+    }
+
+    async fn admin(&self, ctx: &AuthContext, id: &ShareId) -> Result<InShare> {
+        let in_share = self.in_share(ctx, id).await?;
+        if in_share.role != Role::Admin {
+            return Err(Error::PermissionDenied(
+                "only an admin of the share can do this".into(),
+            ));
+        }
+        Ok(in_share)
+    }
+
+    /// The pending invitation `id`, if it is addressed to the caller.
+    async fn own_invitation(&self, ctx: &AuthContext, id: &InvitationId) -> Result<Invitation> {
+        self.sharing
+            .invitation(id)
+            .await?
+            .filter(|i| &i.invitee_user_id == ctx.user_id())
+            .ok_or(Error::NotFound("invitation"))
+    }
+
+    /// `email` if it is one of the caller's enabled addresses.
+    async fn own_email(&self, ctx: &AuthContext, email: &str) -> Result<String> {
+        let email = email.to_lowercase();
+        self.accounts
+            .addresses(ctx.user_id())
+            .await?
+            .into_iter()
+            .find(|a| a.email == email && a.enabled)
+            .map(|a| a.email)
+            .ok_or_else(|| {
+                Error::PermissionDenied("the inviter must be one of your addresses".into())
+            })
+    }
+}
+
+/// A base64 signature from a client: not checked cryptographically, only
+/// for shape.
+fn signature(field: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.len() > 16 * 1024 {
+        return Err(Error::invalid(format!("{field} is empty or too long")));
+    }
+    // Clients send binary signatures base64-encoded; some send armor.
+    if value.starts_with("-----BEGIN PGP") {
+        return armored(field, value);
+    }
+    BASE64
+        .decode(value)
+        .map(drop)
+        .map_err(|_| Error::invalid(format!("{field} is not valid base64")))
+}

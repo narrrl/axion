@@ -27,7 +27,7 @@ const REVISION_COLUMNS: &str = "revisions.id, revisions.link_id, revisions.state
      revisions.signature_email, revisions.xattr";
 
 const THUMBNAIL_COLUMNS: &str = "blocks.id, blocks.blob_id, blocks.revision_id, blocks.thumbnail_type, blocks.size, \
-     blocks.hash, blocks.stored";
+     blocks.hash, blocks.stored, revisions.link_id";
 
 fn revision_state(raw: i64) -> Result<RevisionState> {
     match raw {
@@ -58,6 +58,7 @@ fn thumbnail_from_row(row: &SqliteRow) -> Result<Thumbnail> {
     Ok(Thumbnail {
         id: BlockId::new(row.get::<String, _>("id")),
         blob_id: BlockId::new(row.get::<String, _>("blob_id")),
+        link_id: LinkId::new(row.get::<String, _>("link_id")),
         kind: u8::try_from(kind).map_err(|_| corrupt("thumbnail type", kind))?,
         size: row.get("size"),
         hash: row.get("hash"),
@@ -87,8 +88,10 @@ where
         return Ok(());
     }
     let sql = format!(
-        "SELECT {THUMBNAIL_COLUMNS} FROM blocks WHERE thumbnail_type IS NOT NULL \
-         AND revision_id IN ({}) ORDER BY thumbnail_type",
+        "SELECT {THUMBNAIL_COLUMNS} FROM blocks \
+         JOIN revisions ON revisions.id = blocks.revision_id \
+         WHERE blocks.thumbnail_type IS NOT NULL \
+         AND blocks.revision_id IN ({}) ORDER BY blocks.thumbnail_type",
         placeholders(revisions.len())
     );
     let mut query = sqlx::query(&sql);

@@ -6,6 +6,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
+use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 
 /// Static facts about this server, for `x/v1/capabilities` and logs.
@@ -37,6 +38,7 @@ pub struct AppState {
     pub drive: DriveService,
     pub files: FileService,
     pub photos: PhotoService,
+    pub sharing: SharingService,
     pub trash: TrashService,
     pub devices: DeviceService,
     /// The base URL clients reach this server at, e.g.

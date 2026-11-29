@@ -65,7 +65,7 @@ fn share_type(raw: i64) -> Result<ShareType> {
     }
 }
 
-fn link_type(raw: i64) -> Result<LinkType> {
+pub(crate) fn link_type(raw: i64) -> Result<LinkType> {
     match raw {
         1 => Ok(LinkType::Folder),
         2 => Ok(LinkType::File),

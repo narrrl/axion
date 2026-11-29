@@ -80,6 +80,18 @@ entity_id!(
     /// A computer registered for backups (`DeviceID` on the wire).
     DeviceId
 );
+entity_id!(
+    /// A user's membership of a standard share (`MemberID`, `MembershipID`).
+    MemberId
+);
+entity_id!(
+    /// An invitation to join a share (`InvitationID`).
+    InvitationId
+);
+entity_id!(
+    /// An invitation for someone without an account (`ExternalInvitationID`).
+    ExternalInvitationId
+);
 
 /// A session's `UID`: 32 lowercase hex characters, as Proton's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

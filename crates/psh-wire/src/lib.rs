@@ -19,6 +19,7 @@ pub mod envelope;
 pub mod extensions;
 pub mod files;
 pub mod photos;
+pub mod sharing;
 pub mod trash;
 
 pub use code::Code;
