@@ -211,11 +211,12 @@ async fn non_admins_cannot_manage_a_share() {
     assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
 }
 
-/// `rename_node` encrypts the new name under a fresh session key, so the
-/// share's `NameKeyPacket` no longer opens it and members lose the name
-/// (upstream reuses the name's session key). The server cannot repair this.
+/// proton-drive-rs 0.12.11 encrypts a renamed or moved node's name under a
+/// fresh session key, so the share's `NameKeyPacket` no longer opens it and
+/// members lose the name (upstream reuses the name's session key). The server
+/// cannot repair this; the SDK fix makes this test pass.
 #[tokio::test]
-#[ignore = "proton-drive-rs renames with a fresh session key; see FINDINGS.md"]
+#[ignore = "needs proton-drive-rs after 0.12.11, which keeps the name's session key; see FINDINGS.md"]
 async fn members_read_a_shared_folder_renamed_by_its_owner() {
     let (_instance, alice, bob) = alice_and_bob().await;
     let root = alice.get_my_files_folder().await.unwrap();
@@ -228,6 +229,14 @@ async fn members_read_a_shared_folder_renamed_by_its_owner() {
     bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
     alice.rename_node(&folder, "New", None).await.unwrap();
     assert_eq!(alice.get_node(&folder).await.unwrap().unwrap().name, "New");
+    assert_eq!(bob.get_node(&folder).await.unwrap().unwrap().name, "New");
+
+    // Moving it re-encrypts the name to the new parent, under the same key.
+    let archive = alice
+        .create_folder(&root.uid, "Archive", None)
+        .await
+        .unwrap();
+    alice.move_node(&folder, &archive).await.unwrap();
     assert_eq!(bob.get_node(&folder).await.unwrap().unwrap().name, "New");
 }
 

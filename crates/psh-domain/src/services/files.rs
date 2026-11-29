@@ -725,34 +725,10 @@ impl FileService {
         ctx: &AuthContext,
         volume: &VolumeId,
         target_volume: &VolumeId,
-        mut change: Copy,
+        change: Copy,
     ) -> Result<LinkId> {
         ctx.require(Scope::Full)?;
-        change.name_hash = name_hash(&change.name_hash)?;
-        armored("Name", &change.name)?;
-        armored("NodePassphrase", &change.node_passphrase)?;
-        email("NameSignatureEmail", &change.name_signature_email)?;
-        if let Some(signature) = &change.node_passphrase_signature {
-            armored("NodePassphraseSignature", signature)?;
-        }
-        if let Some(address) = &change.signature_email {
-            email("SignatureEmail", address)?;
-        }
-        if change.node_passphrase_signature.is_some() != change.signature_email.is_some() {
-            return Err(Error::invalid(
-                "NodePassphraseSignature and SignatureEmail go together",
-            ));
-        }
-        if let Some(photo) = change.photo.as_mut() {
-            batch_size(photo.related.len())?;
-            photo.content_hash = content_hash(&photo.content_hash)?;
-            for related in &mut photo.related {
-                related.name_hash = name_hash(&related.name_hash)?;
-                related.content_hash = content_hash(&related.content_hash)?;
-                armored("Name", &related.name)?;
-                armored("NodePassphrase", &related.node_passphrase)?;
-            }
-        }
+        let change = validated_copy(change)?;
         let source = self.readable(ctx, volume, &change.link_id).await?;
         let target = self
             .writable_at(ctx, target_volume, &change.target_parent_id)
@@ -969,15 +945,88 @@ fn intended_size(size: Option<i64>) -> Result<()> {
     }
 }
 
+/// Check a copy request's fields and normalise its hashes.
+fn validated_copy(mut change: Copy) -> Result<Copy> {
+    change.name_hash = name_hash(&change.name_hash)?;
+    armored("Name", &change.name)?;
+    armored("NodePassphrase", &change.node_passphrase)?;
+    email("NameSignatureEmail", &change.name_signature_email)?;
+    if let Some(signature) = &change.node_passphrase_signature {
+        armored("NodePassphraseSignature", signature)?;
+    }
+    if let Some(address) = &change.signature_email {
+        email("SignatureEmail", address)?;
+    }
+    if change.node_passphrase_signature.is_some() != change.signature_email.is_some() {
+        return Err(Error::invalid(
+            "NodePassphraseSignature and SignatureEmail go together",
+        ));
+    }
+    if let Some(photo) = change.photo.as_mut() {
+        // Most photos stand alone, so an empty related list is the norm;
+        // only the upper bound applies.
+        if !photo.related.is_empty() {
+            batch_size(photo.related.len())?;
+        }
+        photo.content_hash = content_hash(&photo.content_hash)?;
+        for related in &mut photo.related {
+            related.name_hash = name_hash(&related.name_hash)?;
+            related.content_hash = content_hash(&related.content_hash)?;
+            armored("Name", &related.name)?;
+            armored("NodePassphrase", &related.node_passphrase)?;
+        }
+    }
+    Ok(change)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::drive::{PhotoCopy, RelatedPhotoCopy};
+    use crate::services::drive::MAX_LINKS_PER_REQUEST;
 
     #[test]
     fn the_verification_code_is_the_packet_tail() {
         let packet: Vec<u8> = (0..40).collect();
         let code = verification_code(&BASE64.encode(&packet)).unwrap();
         assert_eq!(code, (8..40).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_photo_copies_with_or_without_related_photos() {
+        const ARMORED: &str = "-----BEGIN PGP MESSAGE-----";
+        let related = || RelatedPhotoCopy {
+            link_id: LinkId::generate(),
+            name: ARMORED.into(),
+            name_hash: "CD".repeat(32),
+            node_passphrase: ARMORED.into(),
+            content_hash: "EF".repeat(32),
+        };
+        let copy = |related: Vec<RelatedPhotoCopy>| Copy {
+            link_id: LinkId::generate(),
+            target_parent_id: LinkId::generate(),
+            name: ARMORED.into(),
+            name_hash: "AB".repeat(32),
+            node_passphrase: ARMORED.into(),
+            node_passphrase_signature: None,
+            signature_email: None,
+            name_signature_email: "bob@example.test".into(),
+            photo: Some(PhotoCopy {
+                content_hash: "01".repeat(32),
+                related,
+            }),
+        };
+
+        // A photo that stands alone sends an empty list.
+        assert!(validated_copy(copy(Vec::new())).is_ok());
+
+        let checked = validated_copy(copy(vec![related()])).unwrap();
+        let photo = checked.photo.unwrap();
+        assert_eq!(photo.related[0].name_hash, "cd".repeat(32));
+        assert_eq!(photo.related[0].content_hash, "ef".repeat(32));
+
+        let too_many = (0..=MAX_LINKS_PER_REQUEST).map(|_| related()).collect();
+        assert!(validated_copy(copy(too_many)).is_err());
     }
 
     #[test]

@@ -141,7 +141,7 @@ server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 | `POST`/`DELETE drive/photos/volumes/{vid}/links/{lid}/tags` | ✅ |
 | `GET drive/photos/albums/shared-with-me` | ✅ |
 | `POST drive/recently-accessed-items`, `POST drive/photos/recently-accessed-items` | ✅ |
-| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | 🟡 store tests; SDK cannot open shared albums yet |
+| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | 🟡 store tests; SDK conformance test passes against the unreleased SDK fix (ignored until released) |
 
 Notes:
 
@@ -231,7 +231,7 @@ Notes:
 | Visitor writes (editable public links) | ⬜ (no SDK caller) |
 | `GET drive/v2/shared-bookmarks`, `POST`/`DELETE drive/v2/urls/{token}/bookmark` | ✅ |
 | Shared albums: listing, album children for members | ✅ |
-| Saving photos from a shared album (copy, `transfer-multiple`) | 🟡 store tests; SDK cannot open shared albums yet |
+| Saving photos from a shared album (copy, `transfer-multiple`) | 🟡 store tests; SDK conformance test passes against the unreleased SDK fix (ignored until released) |
 
 Notes:
 

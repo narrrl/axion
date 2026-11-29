@@ -1,11 +1,11 @@
 //! Shared albums through `ProtonPhotosClient`: an owner shares an album and
 //! a member lists it and its photos.
 //!
-//! The published SDK cannot decrypt an album another user shares (see
+//! proton-drive-rs 0.12.11 cannot decrypt an album another user shares (see
 //! FINDINGS.md), so saving its photos — the cross-volume copy, then
 //! `transfer-multiple` and the album delete that names photos living only
-//! in the album — is covered by store tests, and by the ignored test below
-//! once the SDK can open such albums.
+//! in the album — runs in the ignored test below, which passes against the
+//! SDK fix; the canary fails once the pinned SDK carries it.
 
 use proton_drive_rs::proton_sdk::error::ProtonError;
 use proton_drive_rs::proton_sdk::ids::NodeUid;
@@ -139,30 +139,17 @@ async fn a_member_lists_a_shared_album_and_its_photos() {
 }
 
 #[tokio::test]
-#[ignore = "proton-drive-rs cannot decrypt an album another user shares; see FINDINGS.md"]
+#[ignore = "needs proton-drive-rs after 0.12.11, which opens albums another user shares; see FINDINGS.md"]
 async fn a_member_saves_photos_from_a_shared_album() {
     let instance = Instance::start().await;
-    let (_alice, bob, album, beach) = shared_album(&instance).await;
+    let (_alice, bob, _album, beach) = shared_album(&instance).await;
     assert_eq!(
         bob.download_photo(&beach).await.unwrap(),
         content(10_000, 1)
     );
 
-    // Saving to the timeline copies the photo onto Bob's own volume.
-    for (_, outcome) in bob
-        .save_photos_to_timeline(std::slice::from_ref(&beach))
-        .await
-        .unwrap()
-    {
-        outcome.unwrap();
-    }
-    let timeline = bob.enumerate_timeline().await.unwrap();
-    assert_eq!(timeline.len(), 1);
-    assert_ne!(timeline[0].uid, beach);
-
-    // Adding it to an own album copies it into that album, outside the
-    // timeline; deleting the album then moves it into the timeline first
-    // (`transfer-multiple`).
+    // Adding the photo to an own album copies it into that album, outside
+    // the timeline.
     let own = bob.create_album("Copied").await.unwrap();
     for (_, outcome) in bob
         .add_photos_to_album(&own, std::slice::from_ref(&beach))
@@ -171,10 +158,29 @@ async fn a_member_saves_photos_from_a_shared_album() {
     {
         outcome.unwrap();
     }
-    assert_eq!(bob.enumerate_timeline().await.unwrap().len(), 1);
+    assert!(bob.enumerate_timeline().await.unwrap().is_empty());
+    assert_eq!(bob.enumerate_album(&own).await.unwrap().len(), 1);
+
+    // Deleting that album refuses with 200302 until the SDK moves the copy
+    // into the timeline (`transfer-multiple`), then deletes it.
     bob.delete_album_saving_photos(&own).await.unwrap();
-    assert_eq!(bob.enumerate_timeline().await.unwrap().len(), 2);
-    let _ = album;
+    let timeline = bob.enumerate_timeline().await.unwrap();
+    assert_eq!(timeline.len(), 1);
+    assert_ne!(timeline[0].uid, beach);
+    assert_eq!(
+        bob.download_photo(&timeline[0].uid).await.unwrap(),
+        content(10_000, 1)
+    );
+
+    // Saving the same photo to the timeline again copies it onto Bob's own
+    // volume under the same name, which is now taken.
+    let outcomes = bob
+        .save_photos_to_timeline(std::slice::from_ref(&beach))
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].1.is_err());
+    assert_eq!(bob.enumerate_timeline().await.unwrap().len(), 1);
 }
 
 /// What the SDK answers when Bob opens a photo of Alice's shared album.

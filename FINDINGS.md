@@ -33,8 +33,10 @@ derivation functions.
 
 ### Public-link URLs hard-code `drive.proton.me`
 
-`proton-drive-rs` builds public share URLs with a fixed host. This must become
-configurable before sharing works against a self-hosted instance (M7).
+`proton-drive-rs` 0.12.11 builds bookmark URLs with a fixed host; links it
+creates take the server's `PublicUrl`. The SDK branch
+`fix/selfhosted-findings` adds `ProtonDriveClient::with_public_link_base`
+(see Sharing below).
 
 ### Apps have nowhere to store the server
 
@@ -173,15 +175,17 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
 
 ### Sharing (M7)
 
-- **Renaming a shared node breaks its name for members.**
-  `ProtonDriveClient::rename_node` encrypts the new name under a fresh
-  session key (the TS SDK reuses the name's session key). The share's
+- **Renaming a shared node breaks its name for members** (fixed on the SDK
+  branch `fix/selfhosted-findings`, not yet released).
+  `ProtonDriveClient::rename_node` in 0.12.11 encrypts the new name under a
+  fresh session key (the TS SDK reuses the name's session key). The share's
   `NameKeyPacket` then no longer opens the name, and a member's `get_node`
-  fails with "Modification Detection Code error". The server cannot repair
-  this; `rename_node` should reuse the session key, at least for shared
-  nodes. Test: `members_read_a_shared_folder_renamed_by_its_owner`
-  (ignored). The same applies to moving a shared node, which re-encrypts
-  its name.
+  fails with "Modification Detection Code error". Moving a shared node
+  re-encrypts its name the same way. The server cannot repair this. The
+  fix encrypts the new name under the session key recovered from the
+  current name, for renames and moves alike; it matters on Proton too.
+  Test: `members_read_a_shared_folder_renamed_by_its_owner`, ignored until
+  the SDK release, passes against the branch.
 - `rename_node` refuses, client-side, to rename a node without a parent
   ("cannot rename the root node"), which is how a member sees the shared
   node. Members therefore never rename it; the server refuses anyway.
@@ -192,9 +196,12 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   and sends everything to its configured base URL, so links made here open
   through any client pointed at this server, whatever `PublicUrl` says.
   `list_bookmarks`, though, rebuilds each URL as
-  `https://drive.proton.me/urls/{token}` (`client.rs`), so bookmarks listed
-  from a self-hosted server show Proton's host; the SDK should take the
-  host from its configuration or from the server.
+  `https://drive.proton.me/urls/{token}` (`client.rs`), because the
+  bookmarks answer carries only the token (upstream
+  `BookmarkShareURLInfoResponseDto` has no URL). Bookmarks listed from a
+  self-hosted server therefore show Proton's host. The SDK branch adds
+  `ProtonDriveClient::with_public_link_base`; apps pointed at a
+  self-hosted server should set it to that server's public origin.
 - `create_public_link` decrypts nothing on the server's side and sends the
   SRP verifier over the modulus from `auth/v4/modulus`; this server serves
   Proton's signed modulus there, so its links use the same group as
@@ -208,20 +215,24 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
 - `ShareResponse.AddressID` is not optional in the Rust SDK (TS and C#
   allow null), so `GET shares/{sid}` must always name an address of the
   caller.
-- Photos and albums shared with a user do not enter that index, so the
-  Rust SDK cannot decrypt them yet. On the photos path a parentless node is
+- Photos and albums shared with a user do not enter that index in 0.12.11,
+  so that SDK cannot decrypt them. On the photos path a parentless node is
   opened with the caller's own photos share key (`resolve_parent_key_walk`
   with `for_photos`), and the drive path keeps only folder and file targets
   (`drive_items`), so a member of another user's album gets
   `failed to decrypt: missing key` on any photo in it. Listing works:
-  `photos/albums/shared-with-me` and the album's children need no key. The
-  fix belongs in `root_link_share_key`'s photos counterpart: look the album
-  up in `photos/albums/shared-with-me` (this server also sends `ShareID`
-  there) or in `v2/sharedwithme` without the drive filter, and open it with
-  that share's key. Until then saving photos from a shared album
-  (cross-volume copy, then `transfer-multiple`) cannot be driven through the
-  SDK; `shared_albums.rs` keeps an ignored test for it and a canary that
-  fails once the SDK opens such albums.
+  `photos/albums/shared-with-me` and the album's children need no key.
+  The SDK branch `fix/selfhosted-findings` indexes albums and photos from
+  `v2/sharedwithme` as well and, on the photos path, opens a parentless
+  node other than the own photos root with its membership share. This
+  matters on Proton too, where shared albums fail the same way. Against
+  the branch, saving photos from a shared album passes end to end
+  (`a_member_saves_photos_from_a_shared_album`, ignored until the SDK
+  release; the canary next to it fails once the pinned SDK has the fix).
+- Saving a photo from a shared album sends `Photos.RelatedPhotos: []` for
+  a photo with no related photos. The server first refused that as an
+  empty batch; an empty list is the normal case and only the upper bound
+  applies.
 - The SDK never deletes a share or toggles `editors-can-share`; an
   unshared node keeps its share and `Sharing` block. drive-linux polls
   events only for its own My Files and photos roots, so members need no
