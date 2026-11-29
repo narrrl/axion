@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, VolumeId};
+use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, UserId, VolumeId};
 use crate::model::drive::{
     EventPage, FolderProperties, HashAvailability, Link, LinkState, LinkType, Move, NewFolder,
     NewVolume, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
@@ -14,7 +14,7 @@ use crate::model::drive::{
 use crate::model::{Address, Scope};
 use crate::ports::{AccountStore, DriveStore};
 use crate::services::auth::AuthContext;
-use crate::time::Clock;
+use crate::time::{Clock, UnixTime};
 use crate::{Error, Result};
 
 /// Most links one request may name (Proton's batch limit).
@@ -88,92 +88,38 @@ impl DriveService {
         }
     }
 
-    /// `POST volumes`
+    /// `POST volumes`: My Files.
     pub async fn create_volume(&self, ctx: &AuthContext, request: VolumeRequest) -> Result<Volume> {
+        self.create_volume_of(ctx, VolumeType::Regular, request)
+            .await
+    }
+
+    /// `POST photos/volumes`: the photos volume.
+    pub async fn create_photos_volume(
+        &self,
+        ctx: &AuthContext,
+        request: VolumeRequest,
+    ) -> Result<Volume> {
+        self.create_volume_of(ctx, VolumeType::Photos, request)
+            .await
+    }
+
+    async fn create_volume_of(
+        &self,
+        ctx: &AuthContext,
+        kind: VolumeType,
+        request: VolumeRequest,
+    ) -> Result<Volume> {
         ctx.require(Scope::Full)?;
-        for (field, value) in [
-            ("ShareKey", &request.share_key),
-            ("SharePassphrase", &request.share_passphrase),
-            (
-                "SharePassphraseSignature",
-                &request.share_passphrase_signature,
-            ),
-            ("FolderName", &request.folder_name),
-            ("FolderKey", &request.folder_key),
-            ("FolderPassphrase", &request.folder_passphrase),
-            (
-                "FolderPassphraseSignature",
-                &request.folder_passphrase_signature,
-            ),
-            ("FolderHashKey", &request.folder_hash_key),
-        ] {
-            armored(field, value)?;
-        }
-
-        let (address, key) = address_key(
+        create_volume(
             self.accounts.as_ref(),
-            ctx,
-            &request.address_id,
-            request.address_key_id.as_ref(),
+            self.drive.as_ref(),
+            ctx.user_id(),
+            kind,
+            request,
+            self.clock.now(),
         )
-        .await?;
-
-        let now = self.clock.now();
-        let volume_id = VolumeId::generate();
-        let share_id = ShareId::generate();
-        let root_id = LinkId::generate();
-        let volume = Volume {
-            id: volume_id.clone(),
-            user_id: ctx.user_id().clone(),
-            kind: VolumeType::Regular,
-            state: VolumeState::Active,
-            created_at: now,
-            modified_at: now,
-            used_space: 0,
-            share_id: share_id.clone(),
-            root_link_id: root_id.clone(),
-        };
-        let new = NewVolume {
-            share: Share {
-                id: share_id,
-                volume_id: volume_id.clone(),
-                kind: ShareType::Main,
-                root_link_id: root_id.clone(),
-                creator_email: address.email.clone(),
-                address_id: address.id.clone(),
-                address_key_id: key,
-                armored_key: request.share_key,
-                passphrase: request.share_passphrase,
-                passphrase_signature: request.share_passphrase_signature,
-                created_at: now,
-                modified_at: now,
-            },
-            root: Link {
-                id: root_id,
-                volume_id,
-                parent_id: None,
-                kind: LinkType::Folder,
-                state: LinkState::Active,
-                created_at: now,
-                modified_at: now,
-                trashed_at: None,
-                name: request.folder_name,
-                name_hash: None,
-                node_key: request.folder_key,
-                node_passphrase: request.folder_passphrase,
-                node_passphrase_signature: request.folder_passphrase_signature,
-                signature_email: Some(address.email.clone()),
-                name_signature_email: Some(address.email),
-                folder: Some(FolderProperties {
-                    node_hash_key: request.folder_hash_key,
-                    xattr: None,
-                }),
-                file: None,
-            },
-            volume: volume.clone(),
-        };
-        self.drive.create_volume(&new).await?;
-        Ok(volume)
+        .await
     }
 
     /// `GET volumes`
@@ -193,6 +139,14 @@ impl DriveService {
     pub async fn my_files(&self, ctx: &AuthContext) -> Result<ShareView> {
         ctx.require(Scope::Full)?;
         let volume = regular_volume(self.drive.as_ref(), ctx).await?;
+        self.view(volume).await
+    }
+
+    /// `GET v2/shares/photos`: the active photos volume's root share.
+    /// `NotFound` when the account has none.
+    pub async fn photos(&self, ctx: &AuthContext) -> Result<ShareView> {
+        ctx.require(Scope::Full)?;
+        let volume = active_volume(self.drive.as_ref(), ctx.user_id(), VolumeType::Photos).await?;
         self.view(volume).await
     }
 
@@ -505,24 +459,130 @@ pub(crate) async fn writable_volume(
 
 /// The caller's active regular volume, which holds My Files and devices.
 pub(crate) async fn regular_volume(drive: &dyn DriveStore, ctx: &AuthContext) -> Result<Volume> {
+    active_volume(drive, ctx.user_id(), VolumeType::Regular).await
+}
+
+/// The user's active volume of type `kind`.
+pub(crate) async fn active_volume(
+    drive: &dyn DriveStore,
+    user: &UserId,
+    kind: VolumeType,
+) -> Result<Volume> {
     drive
-        .volumes(ctx.user_id())
+        .volumes(user)
         .await?
         .into_iter()
-        .find(|v| v.kind == VolumeType::Regular && v.state == VolumeState::Active)
+        .find(|v| v.kind == kind && v.state == VolumeState::Active)
         .ok_or(Error::NotFound("volume"))
 }
 
-/// One of the caller's enabled addresses and an active key of it (the
-/// primary one unless `key` names another), for locking a new share to.
+/// Create `user`'s volume of type `kind` from the keys a client (or the
+/// provisioning tool) made. `AlreadyExists` when one is active.
+pub(crate) async fn create_volume(
+    accounts: &dyn AccountStore,
+    drive: &dyn DriveStore,
+    user: &UserId,
+    kind: VolumeType,
+    request: VolumeRequest,
+    now: UnixTime,
+) -> Result<Volume> {
+    for (field, value) in [
+        ("ShareKey", &request.share_key),
+        ("SharePassphrase", &request.share_passphrase),
+        (
+            "SharePassphraseSignature",
+            &request.share_passphrase_signature,
+        ),
+        ("FolderName", &request.folder_name),
+        ("FolderKey", &request.folder_key),
+        ("FolderPassphrase", &request.folder_passphrase),
+        (
+            "FolderPassphraseSignature",
+            &request.folder_passphrase_signature,
+        ),
+        ("FolderHashKey", &request.folder_hash_key),
+    ] {
+        armored(field, value)?;
+    }
+
+    let (address, key) = address_key(
+        accounts,
+        user,
+        &request.address_id,
+        request.address_key_id.as_ref(),
+    )
+    .await?;
+
+    let volume_id = VolumeId::generate();
+    let share_id = ShareId::generate();
+    let root_id = LinkId::generate();
+    let volume = Volume {
+        id: volume_id.clone(),
+        user_id: user.clone(),
+        kind,
+        state: VolumeState::Active,
+        created_at: now,
+        modified_at: now,
+        used_space: 0,
+        share_id: share_id.clone(),
+        root_link_id: root_id.clone(),
+    };
+    let new = NewVolume {
+        share: Share {
+            id: share_id,
+            volume_id: volume_id.clone(),
+            kind: match kind {
+                VolumeType::Regular => ShareType::Main,
+                VolumeType::Photos => ShareType::Photos,
+            },
+            root_link_id: root_id.clone(),
+            creator_email: address.email.clone(),
+            address_id: address.id.clone(),
+            address_key_id: key,
+            armored_key: request.share_key,
+            passphrase: request.share_passphrase,
+            passphrase_signature: request.share_passphrase_signature,
+            created_at: now,
+            modified_at: now,
+        },
+        root: Link {
+            id: root_id,
+            volume_id,
+            parent_id: None,
+            kind: LinkType::Folder,
+            state: LinkState::Active,
+            created_at: now,
+            modified_at: now,
+            trashed_at: None,
+            name: request.folder_name,
+            name_hash: None,
+            node_key: request.folder_key,
+            node_passphrase: request.folder_passphrase,
+            node_passphrase_signature: request.folder_passphrase_signature,
+            signature_email: Some(address.email.clone()),
+            name_signature_email: Some(address.email),
+            folder: Some(FolderProperties {
+                node_hash_key: request.folder_hash_key,
+                xattr: None,
+            }),
+            file: None,
+        },
+        volume: volume.clone(),
+    };
+    drive.create_volume(&new).await?;
+    Ok(volume)
+}
+
+/// One of `user`'s enabled addresses and an active key of it (the primary
+/// one unless `key` names another), for locking a new share to.
 pub(crate) async fn address_key(
     accounts: &dyn AccountStore,
-    ctx: &AuthContext,
+    user: &UserId,
     address: &AddressId,
     key: Option<&AddressKeyId>,
 ) -> Result<(Address, AddressKeyId)> {
     let address = accounts
-        .addresses(ctx.user_id())
+        .addresses(user)
         .await?
         .into_iter()
         .find(|a| &a.id == address && a.enabled)

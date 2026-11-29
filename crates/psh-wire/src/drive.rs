@@ -222,6 +222,11 @@ pub struct LinkDetails {
     pub folder: Option<Folder>,
     #[serde(rename = "File")]
     pub file: Option<crate::files::File>,
+    /// Set for files with photo properties, alongside `File`: the photos
+    /// links endpoint sends only `Photo` upstream, and the SDK reads `File`
+    /// first, so sending both serves either endpoint.
+    #[serde(rename = "Photo", skip_serializing_if = "Option::is_none")]
+    pub photo: Option<crate::photos::PhotoFile>,
     #[serde(rename = "Album")]
     pub album: Option<serde_json::Value>,
     #[serde(rename = "Sharing")]
@@ -568,6 +573,7 @@ mod tests {
                 xattr: None,
             }),
             file: None,
+            photo: None,
             album: None,
             sharing: None,
             membership: None,

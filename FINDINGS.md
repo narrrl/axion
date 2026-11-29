@@ -53,6 +53,20 @@ For a new account, `v2/shares/my-files` answers 2501. The SDK then builds all
 key material and calls `POST volumes`, and reads `my-files` again. The server
 never creates the volume on its own.
 
+### The SDK cannot create a photos volume
+
+`ProtonPhotosClient::get_photos_root` is read-only: on `2501` from
+`v2/shares/photos` it reports "no photos volume", and nothing in
+`proton-drive-rs` calls `POST photos/volumes` (C#
+`GetOrCreatePhotosFolderAsync` is not ported). On Proton the web client
+creates the volume; against this server nothing would. So `psh user
+create` builds the photos volume's keys with the same SDK function that
+makes My Files (`crypto::build_volume_creation_material`), and `psh user
+photos` does it for older accounts with their password.
+
+Possible SDK change: port photos volume creation, so a fresh Proton account
+used only from the apps gets one too.
+
 ### Error codes the SDK reacts to
 
 - `2500` with `Details.ConflictLinkID`: name taken. `get_available_name`
@@ -114,8 +128,8 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
 - A fresh account's first `GET v2/shares/my-files` answers 2501; the SDK
   then creates the volume. That is the intended path, not an error.
 - The mount reads `v2/shares/photos` and `v2/sharedwithme` on start.
-  Until M6 and M7 the photos root retries in the background and "Shared
-  with me" fails with EIO; the rest of the mount is unaffected.
+  Before M6 the photos root retried in the background; until M7 "Shared
+  with me" fails with EIO. The rest of the mount is unaffected.
 - The local-first queue folds a create, rename and move made before the
   upload drains into one upload, and drops a file deleted before it was
   sent, so few rename or move requests reach the server in a quick test.
@@ -125,6 +139,24 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   path (over the 108-byte `sun_path` limit) makes `pdfs mount` fail with
   "path must be shorter than SUN_LEN". This is unrelated to the server,
   but anyone isolating a test instance in a deep temp directory hits it.
+
+### Photos (M6)
+
+- `upload_photo` uses the ordinary file endpoints (`v2/volumes/{vid}/files`
+  and the block path, or `files/small`) on the photos volume; only the seal
+  differs, with a `Photo` block. The content hash is
+  `HMAC(root hash key, hex(SHA-1(plaintext)))`, so the server can find
+  exact duplicates without seeing content.
+- `find_duplicates` matches on name hash and content hash and ignores
+  drafts and trashed links on its own; the server may send them.
+- The SDK caches "no photos volume" per client. After `psh user photos`,
+  apps see the new volume only with a new client (a fresh sign-in or
+  restart).
+- The SDK never sends `Desc`, `Tag` or `MinimumCaptureTime` on the
+  timeline and pages on 500. It routes link details of photos through
+  `photos/volumes/{vid}/links`.
+- drive-linux reads the photos root and the album list on every mount, so
+  albums (next) are needed before its Photos folder is complete.
 
 ## Performance
 

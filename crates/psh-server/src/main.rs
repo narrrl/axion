@@ -52,6 +52,14 @@ enum UserCommand {
         #[arg(long)]
         password_stdin: bool,
     },
+    /// Give an account made before photos volumes were provisioned a photos
+    /// volume. Needs the account's password to unlock its keys.
+    Photos {
+        username: String,
+        /// Read the password from standard input instead of prompting.
+        #[arg(long)]
+        password_stdin: bool,
+    },
     /// List accounts.
     List,
     /// Delete an account and everything it owns.
@@ -159,17 +167,40 @@ async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
                 password,
                 max_space,
             };
-            let account = tokio::task::spawn_blocking(move || {
+            let provisioned = tokio::task::spawn_blocking(move || {
                 psh_provision::build_account(&spec, SystemClock.now())
             })
             .await??;
-            let user = admin.create_account(account).await?;
+            let user = admin.create_account(provisioned.account).await?;
             println!(
                 "created {} <{}> ({})",
                 user.username,
                 user.email,
                 size::format(user.max_space)
             );
+            admin
+                .create_photos_volume(&user.id, provisioned.photos_volume)
+                .await
+                .context("the account exists, but its photos volume could not be created; retry with `psh user photos`")?;
+        }
+        UserCommand::Photos {
+            username,
+            password_stdin,
+        } => {
+            let user = admin.find(&username).await?;
+            let (keys, addresses) = admin.locked_keys(&user.id).await?;
+            let password = read_password_once(password_stdin)?;
+            let request = tokio::task::spawn_blocking(move || {
+                psh_provision::build_photos_volume(&keys, &addresses, password.as_bytes())
+            })
+            .await??;
+            match admin.create_photos_volume(&user.id, request).await {
+                Ok(_) => println!("created a photos volume for {}", user.username),
+                Err(psh_domain::Error::AlreadyExists(_)) => {
+                    bail!("{} already has a photos volume", user.username)
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         UserCommand::List => {
             let users = admin.users().await?;
@@ -242,6 +273,14 @@ fn read_password(from_stdin: bool) -> anyhow::Result<Zeroizing<String>> {
         bail!("password must not be empty");
     }
     Ok(first)
+}
+
+/// An existing password: asked once, since a typo only fails to unlock.
+fn read_password_once(from_stdin: bool) -> anyhow::Result<Zeroizing<String>> {
+    if from_stdin || !std::io::stdin().is_terminal() {
+        return read_password(true);
+    }
+    Ok(Zeroizing::new(rpassword::prompt_password("Password: ")?))
 }
 
 fn confirm(question: &str) -> anyhow::Result<bool> {

@@ -18,6 +18,7 @@ pub mod drive;
 pub mod envelope;
 pub mod extensions;
 pub mod files;
+pub mod photos;
 pub mod trash;
 
 pub use code::Code;

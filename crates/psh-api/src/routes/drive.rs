@@ -70,7 +70,7 @@ const BLOCK_SIZE: u32 = 4 << 20;
 
 // ---- Mapping --------------------------------------------------------------
 
-fn volume_wire(volume: model::Volume) -> Volume {
+pub(super) fn volume_wire(volume: model::Volume) -> Volume {
     let id = volume.id.into_string();
     Volume {
         volume_id: id.clone(),
@@ -92,7 +92,12 @@ fn volume_wire(volume: model::Volume) -> Volume {
     }
 }
 
-fn link_wire(link: model::Link, owner_email: &str) -> LinkDetails {
+fn link_wire(mut link: model::Link, owner_email: &str) -> LinkDetails {
+    let photo = link.file.as_mut().and_then(|file| file.photo.take());
+    let file = link.file.map(super::files::file_wire);
+    let photo = photo
+        .zip(file.clone())
+        .map(|(photo, file)| super::photos::photo_wire(file, photo));
     LinkDetails {
         folder: link.folder.map(|folder| Folder {
             node_hash_key: folder.node_hash_key,
@@ -119,7 +124,8 @@ fn link_wire(link: model::Link, owner_email: &str) -> LinkDetails {
             },
             direct_permissions: None,
         },
-        file: link.file.map(super::files::file_wire),
+        file,
+        photo,
         album: None,
         sharing: None,
         membership: None,
@@ -197,13 +203,19 @@ async fn volume(
 }
 
 async fn my_files(State(state): State<AppState>, Authed(ctx): Authed) -> Reply<MyFilesResponse> {
+    reply(root_share_wire(state.drive.my_files(&ctx).await?))
+}
+
+/// A volume's root share as `v2/shares/my-files` and `v2/shares/photos`
+/// answer it.
+pub(super) fn root_share_wire(view: ShareView) -> MyFilesResponse {
     let ShareView {
         volume,
         share,
         root,
-    } = state.drive.my_files(&ctx).await?;
+    } = view;
     let link = link_wire(root, &share.creator_email);
-    reply(MyFilesResponse {
+    MyFilesResponse {
         volume: VolumeSummary {
             volume_id: volume.id.into_string(),
             used_space: volume.used_space,
@@ -217,7 +229,7 @@ async fn my_files(State(state): State<AppState>, Authed(ctx): Authed) -> Reply<M
             address_id: share.address_id.into_string(),
         },
         link,
-    })
+    }
 }
 
 async fn share(
@@ -276,7 +288,9 @@ async fn context_share(
 
 // ---- Links and folders ----------------------------------------------------
 
-async fn links(
+/// `POST v2/volumes/{id}/links`, and `POST photos/volumes/{id}/links` for
+/// photos: the same details, since a photo's carry both `File` and `Photo`.
+pub(super) async fn links(
     State(state): State<AppState>,
     Authed(ctx): Authed,
     Path(volume): Path<String>,

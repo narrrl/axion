@@ -3,13 +3,19 @@
 
 use std::sync::Arc;
 
-use crate::model::{NewAccount, User};
-use crate::ports::Store;
+use crate::ids::UserId;
+use crate::model::drive::{Volume, VolumeType};
+use crate::model::{Address, NewAccount, User, UserKey};
+use crate::ports::{DriveStore, Store};
+use crate::services::drive::{VolumeRequest, create_volume};
+use crate::time::Clock;
 use crate::{Error, Result, totp};
 
 #[derive(Debug, Clone)]
 pub struct AdminService {
     store: Arc<dyn Store>,
+    drive: Arc<dyn DriveStore>,
+    clock: Arc<dyn Clock>,
 }
 
 /// A freshly enabled second factor.
@@ -20,8 +26,12 @@ pub struct TotpEnrollment {
 }
 
 impl AdminService {
-    pub fn new(store: Arc<dyn Store>) -> Self {
-        Self { store }
+    pub fn new(store: Arc<dyn Store>, drive: Arc<dyn DriveStore>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            store,
+            drive,
+            clock,
+        }
     }
 
     pub async fn create_account(&self, account: NewAccount) -> Result<User> {
@@ -29,6 +39,37 @@ impl AdminService {
         self.store.create_account(&account).await?;
         tracing::info!(user = %account.user.id, username = %account.user.username, "account created");
         Ok(account.user)
+    }
+
+    /// Give `user` a photos volume made by the provisioning tool, which
+    /// holds the account's keys while it runs. Clients cannot make one:
+    /// the SDK only reads photos volumes. `AlreadyExists` when the user has
+    /// one.
+    pub async fn create_photos_volume(
+        &self,
+        user: &UserId,
+        request: VolumeRequest,
+    ) -> Result<Volume> {
+        let volume = create_volume(
+            self.store.as_ref(),
+            self.drive.as_ref(),
+            user,
+            VolumeType::Photos,
+            request,
+            self.clock.now(),
+        )
+        .await?;
+        tracing::info!(user = %user, volume = %volume.id, "photos volume created");
+        Ok(volume)
+    }
+
+    /// A user's locked keys and addresses, for provisioning tools that
+    /// unlock them with the user's password.
+    pub async fn locked_keys(&self, user: &UserId) -> Result<(Vec<UserKey>, Vec<Address>)> {
+        Ok((
+            self.store.user_keys(user).await?,
+            self.store.addresses(user).await?,
+        ))
     }
 
     pub async fn users(&self) -> Result<Vec<User>> {

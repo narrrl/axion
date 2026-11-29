@@ -15,8 +15,9 @@ use crate::ids::{
 };
 use crate::model::drive::{
     Block, BlockUpload, Copy, Device, DeviceUpdate, Event, HashAvailability, Link, Move, NewBlock,
-    NewDevice, NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, Rename, Revision, Seal,
-    SealedContent, Share, Thumbnail, TrashedLink, Volume,
+    NewDevice, NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, Rename,
+    Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto, TimelineQuery, TrashedLink,
+    Volume,
 };
 use crate::model::{Address, AddressKey, Handshake, NewAccount, Session, User, UserKey};
 use crate::secret::TokenHash;
@@ -267,7 +268,10 @@ pub trait FileStore: Send + Sync {
     async fn mark_stored(&self, id: &BlockId) -> Result<bool>;
 
     /// Seal a draft revision: it becomes the active one, the previous active
-    /// revision becomes obsolete, and a draft file becomes active.
+    /// revision becomes obsolete, and a draft file becomes active. Photo
+    /// attributes in the seal replace the file's capture time, content hash
+    /// and main photo, and add their tags; a main photo must be another
+    /// file of the volume that is not itself a related photo.
     async fn seal_revision(
         &self,
         volume: &VolumeId,
@@ -435,5 +439,33 @@ impl std::fmt::Debug for dyn TrashStore {
 impl std::fmt::Debug for dyn DeviceStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("dyn DeviceStore")
+    }
+}
+
+/// What the server knows about photos: capture times, content hashes and
+/// tags, recorded when a photo's revision is sealed (see
+/// [`FileStore::seal_revision`]).
+#[async_trait]
+pub trait PhotoStore: Send + Sync {
+    /// One page of a photos volume's timeline: active main photos (not
+    /// related ones), ordered by capture time, then by upload order.
+    async fn timeline(
+        &self,
+        volume: &VolumeId,
+        query: &TimelineQuery,
+    ) -> Result<Vec<TimelinePhoto>>;
+
+    /// Files of `volume` holding any of `name_hashes`, whether drafts,
+    /// active or trashed.
+    async fn duplicates(
+        &self,
+        volume: &VolumeId,
+        name_hashes: &[String],
+    ) -> Result<Vec<PhotoDuplicate>>;
+}
+
+impl std::fmt::Debug for dyn PhotoStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn PhotoStore")
     }
 }

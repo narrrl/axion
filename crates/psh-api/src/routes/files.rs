@@ -138,6 +138,7 @@ fn small_upload(
         xattr: content.xattr,
         block,
         thumbnails,
+        photo: super::photos::photo_attributes(content.photo)?,
     })
 }
 
@@ -471,6 +472,7 @@ async fn commit_revision(
                 manifest_signature: body.manifest_signature,
                 signature_email: body.signature_address,
                 xattr: body.xattr,
+                photo: super::photos::photo_attributes(body.photo)?,
             },
         )
         .await?;

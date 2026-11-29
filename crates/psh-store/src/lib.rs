@@ -12,6 +12,7 @@ mod accounts;
 mod devices;
 mod drive;
 mod files;
+mod photos;
 mod sessions;
 mod trash;
 

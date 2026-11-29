@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 // ---- Link details ---------------------------------------------------------
 
 /// Upstream `FileDto`; SDK `FileDto`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct File {
     #[serde(rename = "MediaType")]
     pub media_type: String,
@@ -27,7 +27,7 @@ pub struct File {
 }
 
 /// Upstream `ActiveRevisionDto`; SDK `ActiveRevisionDto`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ActiveRevision {
     #[serde(rename = "RevisionID")]
     pub revision_id: String,
@@ -50,7 +50,7 @@ pub struct ActiveRevision {
 }
 
 /// Upstream `ThumbnailResponseDto`; SDK `ThumbnailDto`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Thumbnail {
     #[serde(rename = "ThumbnailID")]
     pub thumbnail_id: String,
@@ -199,9 +199,9 @@ pub struct SmallContentMetadata {
     pub content_block_enc_signature: Option<String>,
     #[serde(rename = "ContentBlockVerificationToken", default)]
     pub content_block_verification_token: Option<String>,
-    /// Photo attributes; accepted and ignored until photos are supported.
+    /// Recorded for files on a photos volume, ignored elsewhere.
     #[serde(rename = "Photo", default)]
-    pub photo: Option<serde_json::Value>,
+    pub photo: Option<crate::photos::PhotoAttributes>,
 }
 
 /// SDK `SmallUploadResponse`.
@@ -300,9 +300,9 @@ pub struct CommitRevisionRequest {
     pub checksum_verified: bool,
     #[serde(rename = "XAttr", default)]
     pub xattr: Option<String>,
-    /// Photo attributes; accepted and ignored until photos are supported.
+    /// Recorded for files on a photos volume, ignored elsewhere.
     #[serde(rename = "Photo", default)]
-    pub photo: Option<serde_json::Value>,
+    pub photo: Option<crate::photos::PhotoAttributes>,
 }
 
 /// `GET .../revisions/{id}` query.

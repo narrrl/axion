@@ -122,14 +122,47 @@ No new endpoints. proton-drive-linux names a server with `pdfs login
 --server <url>` or the login page's Advanced section, stores it with the
 session and resumes there. An end-to-end run (sign-in, mount, uploads,
 revisions, rename, trash, cold remount, logout) passes against this
-server. The mount's photos root and "Shared with me" stay unavailable
-until M6 and M7; see `FINDINGS.md`.
+server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 
-## Photos — M6, Sharing and public links — M7
+## Photos — M6
+
+| Endpoint | State |
+|---|---|
+| `POST drive/photos/volumes`, `GET drive/v2/shares/photos` | ✅ |
+| `POST drive/photos/volumes/{vid}/links` (photo details) | ✅ |
+| `Photo` attributes on seals and small uploads | ✅ |
+| `GET drive/volumes/{vid}/photos` (timeline) | ✅ |
+| `POST drive/volumes/{vid}/photos/duplicates` | ✅ |
+| Albums: `photos/volumes/{vid}/albums` CRUD, children, add/remove, transfer | ⬜ |
+| Favorites and tags: `…/links/{lid}/favorite`, `…/links/{lid}/tags` | ⬜ |
+| `photos/albums/shared-with-me`, `photos/recently-accessed-items` | ⬜ |
+
+Notes:
+
+- The SDK reads photos volumes but cannot create one, so `psh user create`
+  makes it with the account (the provisioning tool holds the keys while it
+  runs). `psh user photos <name>` does the same later for an account made
+  before, given its password. `POST photos/volumes` takes the same keys
+  over the API; a second one is `2500`.
+- A photo is a file in the photos root. Sealing a revision with a `Photo`
+  block records `CaptureTime`, `ContentHash`, `MainPhotoLinkID` and adds
+  its `Tags`; a later revision replaces the first three and adds tags. On
+  a regular volume the block is ignored. A main photo must be a sealed
+  photo of the volume that is not itself related (`2501` or `2511`).
+- Link details of a photo carry both `File` and `Photo`, on either links
+  endpoint: upstream sends only `Photo` on the photos one, and the SDK reads
+  `File` first.
+- The timeline lists active main photos by `CaptureTime`, then upload
+  order, newest first unless `Desc=0`; pages of `PageSize` (at most 500)
+  continue after `PreviousPageLastLinkID`. `MinimumCaptureTime` and `Tag`
+  filter. Related photos come with their main photo in `RelatedPhotos`.
+- Duplicates are looked up by name hash among drafts and active files of
+  the photos root, at most 150 per request.
+
+## Sharing and public links — M7
 
 See the endpoint list in the project plan; all ⬜. drive-linux calls
-`GET v2/shares/photos` and `GET v2/sharedwithme` on every mount, so these
-two come first.
+`GET v2/sharedwithme` on every mount, so it comes first.
 
 ## Extensions
 

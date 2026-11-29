@@ -11,6 +11,12 @@
 //! 3. an address key, locked with a random passphrase that is encrypted to
 //!    and signed by the user key (`Token`, `Signature`).
 //!
+//! 4. a photos volume: its share and root folder keys, locked to the address
+//!    key. The SDK reads photos volumes but cannot create one, and the
+//!    server never holds an unlocked key, so this is the only place one can
+//!    be made. [`build_photos_volume`] does the same later for an existing
+//!    account, given its password.
+//!
 //! Only the verifier, salts and locked keys are kept; the password and the
 //! passphrases are zeroised when this returns. The account is a
 //! single-password account (`PasswordMode = 1`).
@@ -24,6 +30,7 @@ use pgp::types::{KeyDetails, KeyVersion, Timestamp};
 use proton_sdk::crypto::{self, PrivateKey};
 use psh_domain::ids::{AddressId, AddressKeyId, UserId, UserKeyId, random_bytes};
 use psh_domain::model::{Address, AddressKey, NewAccount, SrpCredential, User, UserKey};
+use psh_domain::services::drive::VolumeRequest;
 use psh_domain::time::UnixTime;
 use zeroize::Zeroizing;
 
@@ -38,6 +45,13 @@ pub struct AccountSpec {
     pub max_space: i64,
 }
 
+/// A new account and the photos volume to give it once it exists.
+#[derive(Debug, Clone)]
+pub struct Provisioned {
+    pub account: NewAccount,
+    pub photos_volume: VolumeRequest,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProvisionError {
     #[error("crypto: {0}")]
@@ -46,11 +60,13 @@ pub enum ProvisionError {
     Pgp(String),
     #[error("{0}")]
     Invalid(&'static str),
+    #[error("the password does not unlock the account's keys")]
+    WrongPassword,
 }
 
 /// Build everything a new account needs. Slow on purpose (bcrypt, key
 /// generation): a few hundred milliseconds.
-pub fn build_account(spec: &AccountSpec, now: UnixTime) -> Result<NewAccount, ProvisionError> {
+pub fn build_account(spec: &AccountSpec, now: UnixTime) -> Result<Provisioned, ProvisionError> {
     let username = spec.username.trim().to_lowercase();
     let email = spec.email.trim().to_lowercase();
     if spec.password.is_empty() {
@@ -86,7 +102,10 @@ pub fn build_account(spec: &AccountSpec, now: UnixTime) -> Result<NewAccount, Pr
         .map_err(|e| ProvisionError::Pgp(e.to_string()))?;
 
     let address_id = AddressId::generate();
-    Ok(NewAccount {
+    let address_key_id = AddressKeyId::generate();
+    let address_key = PrivateKey::from_armored(&address_armored, &address_passphrase)?;
+    let photos_volume = photos_volume(&address_id, &address_key_id, &address_key)?;
+    let account = NewAccount {
         user: User {
             id: user_id.clone(),
             username,
@@ -116,7 +135,7 @@ pub fn build_account(spec: &AccountSpec, now: UnixTime) -> Result<NewAccount, Pr
             order: 1,
             enabled: true,
             keys: vec![AddressKey {
-                id: AddressKeyId::generate(),
+                id: address_key_id,
                 address_id,
                 armored_private_key: address_armored,
                 armored_public_key: address_public,
@@ -127,6 +146,79 @@ pub fn build_account(spec: &AccountSpec, now: UnixTime) -> Result<NewAccount, Pr
                 active: true,
             }],
         }],
+    };
+    Ok(Provisioned {
+        account,
+        photos_volume,
+    })
+}
+
+/// A photos volume for an existing account: unlock the primary key of its
+/// first address with `password` the way clients do, then build the keys as
+/// [`build_account`] does. Slow on purpose, like signing in.
+pub fn build_photos_volume(
+    user_keys: &[UserKey],
+    addresses: &[Address],
+    password: &[u8],
+) -> Result<VolumeRequest, ProvisionError> {
+    let user_key =
+        user_keys
+            .iter()
+            .find(|k| k.primary && k.active)
+            .ok_or(ProvisionError::Invalid(
+                "the account has no active user key",
+            ))?;
+    let address = addresses
+        .iter()
+        .filter(|a| a.enabled)
+        .min_by_key(|a| a.order)
+        .ok_or(ProvisionError::Invalid(
+            "the account has no enabled address",
+        ))?;
+    let address_key =
+        address
+            .keys
+            .iter()
+            .find(|k| k.primary && k.active)
+            .ok_or(ProvisionError::Invalid(
+                "the address has no active primary key",
+            ))?;
+
+    let passphrase = crypto::derive_key_passphrase(password, &user_key.key_salt)?;
+    let user_key = PrivateKey::from_armored(&user_key.armored_private_key, &passphrase)
+        .map_err(|_| ProvisionError::WrongPassword)?;
+    let token = address_key
+        .token
+        .as_deref()
+        .ok_or(ProvisionError::Invalid("the address key has no token"))?;
+    let address_passphrase = Zeroizing::new(
+        crypto::decrypt_armored_with_keys(token, std::slice::from_ref(&user_key))
+            .map_err(|_| ProvisionError::WrongPassword)?,
+    );
+    let unlocked = PrivateKey::from_armored(&address_key.armored_private_key, &address_passphrase)
+        .map_err(|_| ProvisionError::WrongPassword)?;
+    photos_volume(&address.id, &address_key.id, &unlocked)
+}
+
+/// The keys of a photos volume locked to `key`, made by the same SDK
+/// function that makes My Files volumes (`POST volumes`).
+fn photos_volume(
+    address: &AddressId,
+    key_id: &AddressKeyId,
+    key: &PrivateKey,
+) -> Result<VolumeRequest, ProvisionError> {
+    let material = crypto::build_volume_creation_material(key, "root")?;
+    Ok(VolumeRequest {
+        address_id: address.clone(),
+        address_key_id: Some(key_id.clone()),
+        share_key: material.share_key_armored,
+        share_passphrase: material.share_passphrase,
+        share_passphrase_signature: material.share_passphrase_signature,
+        folder_name: material.folder_name,
+        folder_key: material.folder_key_armored,
+        folder_passphrase: material.folder_passphrase,
+        folder_passphrase_signature: material.folder_passphrase_signature,
+        folder_hash_key: material.folder_hash_key,
     })
 }
 
@@ -200,7 +292,9 @@ mod tests {
     /// then open the address key with the decrypted token.
     #[test]
     fn sdk_unlocks_the_generated_key_chain() {
-        let account = build_account(&spec("hunter2"), UnixTime(1)).unwrap();
+        let account = build_account(&spec("hunter2"), UnixTime(1))
+            .unwrap()
+            .account;
         assert_eq!(account.user.username, "alice");
         assert_eq!(account.addresses[0].email, "alice@example.test");
 
@@ -228,10 +322,36 @@ mod tests {
 
     #[test]
     fn wrong_password_does_not_open_the_user_key() {
-        let account = build_account(&spec("hunter2"), UnixTime(1)).unwrap();
+        let account = build_account(&spec("hunter2"), UnixTime(1))
+            .unwrap()
+            .account;
         let user_key = &account.keys[0];
         let passphrase = crypto::derive_key_passphrase(b"hunter3", &user_key.key_salt).unwrap();
         assert!(PrivateKey::from_armored(&user_key.armored_private_key, &passphrase).is_err());
+    }
+
+    #[test]
+    fn photos_volumes_are_locked_to_the_address_key() {
+        let provisioned = build_account(&spec("hunter2"), UnixTime(1)).unwrap();
+        let account = &provisioned.account;
+        let volume = &provisioned.photos_volume;
+        assert_eq!(volume.address_id, account.addresses[0].id);
+        assert_eq!(
+            volume.address_key_id.as_ref(),
+            Some(&account.addresses[0].keys[0].id)
+        );
+        assert!(
+            volume
+                .share_key
+                .starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----")
+        );
+
+        let later = build_photos_volume(&account.keys, &account.addresses, b"hunter2").unwrap();
+        assert_eq!(later.address_id, account.addresses[0].id);
+        assert!(matches!(
+            build_photos_volume(&account.keys, &account.addresses, b"hunter3"),
+            Err(ProvisionError::WrongPassword)
+        ));
     }
 
     #[test]

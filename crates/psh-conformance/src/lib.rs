@@ -72,22 +72,27 @@ impl Instance {
     /// As [`create_user`](Self::create_user), with `max_space` bytes of
     /// storage.
     pub async fn create_user_with_quota(&self, username: &str, password: &str, max_space: i64) {
-        let spec = AccountSpec {
-            username: username.into(),
-            email: format!("{username}@conformance.test"),
-            display_name: username.into(),
-            password: Zeroizing::new(password.into()),
-            max_space,
-        };
-        let account = tokio::task::spawn_blocking(move || {
-            psh_provision::build_account(&spec, SystemClock.now())
-        })
-        .await
-        .unwrap()
-        .expect("provision");
+        let provisioned = provision(username, password, max_space).await;
+        let user = self
+            .services
+            .admin
+            .create_account(provisioned.account)
+            .await
+            .expect("create account");
         self.services
             .admin
-            .create_account(account)
+            .create_photos_volume(&user.id, provisioned.photos_volume)
+            .await
+            .expect("create photos volume");
+    }
+
+    /// An account as `psh user create` made them before photos volumes were
+    /// provisioned: no photos volume.
+    pub async fn create_user_without_photos(&self, username: &str, password: &str) {
+        let provisioned = provision(username, password, 5 << 30).await;
+        self.services
+            .admin
+            .create_account(provisioned.account)
             .await
             .expect("create account");
     }
@@ -108,4 +113,18 @@ impl Instance {
         let unlocked = self.sign_in(username, password).await;
         ProtonDriveClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases)
     }
+}
+
+async fn provision(username: &str, password: &str, max_space: i64) -> psh_provision::Provisioned {
+    let spec = AccountSpec {
+        username: username.into(),
+        email: format!("{username}@conformance.test"),
+        display_name: username.into(),
+        password: Zeroizing::new(password.into()),
+        max_space,
+    };
+    tokio::task::spawn_blocking(move || psh_provision::build_account(&spec, SystemClock.now()))
+        .await
+        .unwrap()
+        .expect("provision")
 }

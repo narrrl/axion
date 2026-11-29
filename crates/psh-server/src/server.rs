@@ -15,6 +15,7 @@ use psh_domain::services::auth::{AuthConfig, AuthService};
 use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
+use psh_domain::services::photos::PhotoService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::time::SystemClock;
@@ -36,6 +37,7 @@ pub struct Services {
     pub accounts: AccountService,
     pub drive: DriveService,
     pub files: FileService,
+    pub photos: PhotoService,
     pub trash: TrashService,
     pub devices: DeviceService,
     pub admin: AdminService,
@@ -71,6 +73,7 @@ impl Services {
         Ok(Self {
             drive: DriveService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
             trash: TrashService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            photos: PhotoService::new(arc.clone(), arc.clone()),
             devices: DeviceService::new(
                 arc.clone(),
                 arc.clone(),
@@ -80,7 +83,7 @@ impl Services {
             files: FileService::new(
                 arc.clone(),
                 arc.clone(),
-                arc,
+                arc.clone(),
                 blobs,
                 StorageTokens::new(storage_key),
                 Arc::new(SystemClock),
@@ -88,7 +91,7 @@ impl Services {
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),
-            admin: AdminService::new(shared),
+            admin: AdminService::new(shared, arc, Arc::new(SystemClock)),
             store,
         })
     }
@@ -99,6 +102,7 @@ impl Services {
             accounts: self.accounts.clone(),
             drive: self.drive.clone(),
             files: self.files.clone(),
+            photos: self.photos.clone(),
             trash: self.trash.clone(),
             devices: self.devices.clone(),
             public_url: self.public_url.clone(),

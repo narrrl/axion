@@ -2752,6 +2752,7 @@ dependencies = [
  "psh-provision",
  "psh-server",
  "psh-store",
+ "serde_json",
  "tempfile",
  "tokio",
  "zeroize",

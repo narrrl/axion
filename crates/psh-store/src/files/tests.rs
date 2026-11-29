@@ -128,11 +128,12 @@ fn new_revision(id: RevisionId, current: RevisionId, client: Option<&str>) -> Ne
     }
 }
 
-fn seal() -> Seal {
+pub(crate) fn seal() -> Seal {
     Seal {
         manifest_signature: "manifest".into(),
         signature_email: "alice@example.test".into(),
         xattr: Some("xattr".into()),
+        photo: None,
     }
 }
 
@@ -155,6 +156,19 @@ impl Fixture {
 
     /// Prepare, store and seal blocks of `sizes` on a draft revision.
     pub(crate) async fn upload(&self, link: &LinkId, revision: &RevisionId, sizes: &[i64]) {
+        self.upload_sealed(link, revision, sizes, &seal())
+            .await
+            .unwrap();
+    }
+
+    /// As [`upload`](Self::upload), sealing with `seal`.
+    pub(crate) async fn upload_sealed(
+        &self,
+        link: &LinkId,
+        revision: &RevisionId,
+        sizes: &[i64],
+        seal: &Seal,
+    ) -> psh_domain::Result<()> {
         let blocks: Vec<_> = sizes
             .iter()
             .enumerate()
@@ -169,9 +183,8 @@ impl Fixture {
             assert!(self.store.mark_stored(id).await.unwrap());
         }
         self.store
-            .seal_revision(&self.volume, link, revision, &seal(), T0)
+            .seal_revision(&self.volume, link, revision, seal, T0)
             .await
-            .unwrap();
     }
 
     pub(crate) async fn used_space(&self) -> (i64, i64) {

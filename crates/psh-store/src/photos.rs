@@ -1,0 +1,351 @@
+//! [`PhotoStore`] over SQLite, and the photo half of sealing.
+
+use std::collections::HashMap;
+
+use async_trait::async_trait;
+use psh_domain::ids::{LinkId, RevisionId, VolumeId};
+use psh_domain::model::drive::{
+    Link, LinkType, PhotoAttributes, PhotoDuplicate, PhotoProperties, PhotoTag, RelatedPhoto,
+    TimelinePhoto, TimelineQuery,
+};
+use psh_domain::ports::PhotoStore;
+use psh_domain::time::UnixTime;
+use psh_domain::{Error, Result};
+use sqlx::{Row, SqlitePool};
+
+use crate::drive::{Tx, corrupt, link_in, link_state, placeholders};
+use crate::{SqliteStore, db_error};
+
+fn tag(raw: i64) -> Result<PhotoTag> {
+    PhotoTag::new(raw).ok_or_else(|| corrupt("photo tag", raw))
+}
+
+/// Record a photo's attributes as part of sealing one of its revisions.
+pub(crate) async fn record_photo(
+    tx: &mut Tx,
+    volume: &VolumeId,
+    link: &LinkId,
+    photo: &PhotoAttributes,
+) -> Result<()> {
+    if let Some(main) = &photo.main_photo_link_id {
+        if main == link {
+            return Err(Error::invalid("a photo cannot be its own main photo"));
+        }
+        let main_link = link_in(tx, volume, main)
+            .await?
+            .filter(|l| l.kind == LinkType::File)
+            .ok_or(Error::NotFound("main photo"))?;
+        let main_of_main: Option<Option<String>> =
+            sqlx::query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+                .bind(main_link.id.as_str())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db_error)?;
+        match main_of_main {
+            None => return Err(Error::NotFound("main photo")),
+            Some(Some(_)) => {
+                return Err(Error::IncompatibleState(
+                    "the main photo is itself a related photo".into(),
+                ));
+            }
+            Some(None) => {}
+        }
+        let has_related: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM photos WHERE main_photo_link_id = ?)")
+                .bind(link.as_str())
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db_error)?;
+        if has_related {
+            return Err(Error::IncompatibleState(
+                "a photo with related photos cannot become a related photo".into(),
+            ));
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO photos (link_id, volume_id, capture_time, content_hash, main_photo_link_id) \
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT (link_id) DO UPDATE SET \
+         capture_time = excluded.capture_time, content_hash = excluded.content_hash, \
+         main_photo_link_id = excluded.main_photo_link_id",
+    )
+    .bind(link.as_str())
+    .bind(volume.as_str())
+    .bind(photo.capture_time.0)
+    .bind(&photo.content_hash)
+    .bind(photo.main_photo_link_id.as_ref().map(LinkId::as_str))
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    for tag in &photo.tags {
+        sqlx::query("INSERT OR IGNORE INTO photo_tags (link_id, tag) VALUES (?, ?)")
+            .bind(link.as_str())
+            .bind(i64::from(tag.get()))
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+/// Tags of each of `ids`, ascending.
+async fn tags_of(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, Vec<PhotoTag>>> {
+    let mut tags: HashMap<String, Vec<PhotoTag>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(tags);
+    }
+    let sql = format!(
+        "SELECT link_id, tag FROM photo_tags WHERE link_id IN ({}) ORDER BY link_id, tag",
+        placeholders(ids.len())
+    );
+    let mut query = sqlx::query(&sql);
+    for id in ids {
+        query = query.bind(*id);
+    }
+    for row in query.fetch_all(pool).await.map_err(db_error)? {
+        tags.entry(row.get("link_id"))
+            .or_default()
+            .push(tag(row.get("tag"))?);
+    }
+    Ok(tags)
+}
+
+/// Active related photos of each of `mains`, in upload order.
+async fn related_of(
+    pool: &SqlitePool,
+    mains: &[&str],
+) -> Result<HashMap<String, Vec<RelatedPhoto>>> {
+    let mut related: HashMap<String, Vec<RelatedPhoto>> = HashMap::new();
+    if mains.is_empty() {
+        return Ok(related);
+    }
+    let sql = format!(
+        "SELECT photos.link_id, photos.main_photo_link_id, photos.capture_time, \
+         photos.content_hash, links.name_hash FROM photos \
+         JOIN links ON links.id = photos.link_id \
+         WHERE links.state = 1 AND photos.main_photo_link_id IN ({}) ORDER BY links.seq",
+        placeholders(mains.len())
+    );
+    let mut query = sqlx::query(&sql);
+    for id in mains {
+        query = query.bind(*id);
+    }
+    for row in query.fetch_all(pool).await.map_err(db_error)? {
+        related
+            .entry(row.get("main_photo_link_id"))
+            .or_default()
+            .push(RelatedPhoto {
+                link_id: LinkId::new(row.get::<String, _>("link_id")),
+                capture_time: UnixTime(row.get("capture_time")),
+                name_hash: row
+                    .get::<Option<String>, _>("name_hash")
+                    .unwrap_or_default(),
+                content_hash: row.get("content_hash"),
+            });
+    }
+    Ok(related)
+}
+
+/// Fill in the photo properties of the files among `links`.
+pub(crate) async fn attach_photo_state(pool: &SqlitePool, links: &mut [Link]) -> Result<()> {
+    let files: Vec<&str> = links
+        .iter()
+        .filter(|link| link.kind == LinkType::File)
+        .map(|link| link.id.as_str())
+        .collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let sql = format!(
+        "SELECT link_id, capture_time, content_hash, main_photo_link_id FROM photos \
+         WHERE link_id IN ({})",
+        placeholders(files.len())
+    );
+    let mut query = sqlx::query(&sql);
+    for id in &files {
+        query = query.bind(*id);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let photo_ids: Vec<&str> = rows.iter().map(|row| row.get("link_id")).collect();
+    let mut tags = tags_of(pool, &photo_ids).await?;
+    let mut related = related_of(pool, &photo_ids).await?;
+
+    let mut photos: HashMap<String, PhotoProperties> = HashMap::new();
+    for row in &rows {
+        let id: String = row.get("link_id");
+        let properties = PhotoProperties {
+            capture_time: UnixTime(row.get("capture_time")),
+            content_hash: row.get("content_hash"),
+            main_photo_link_id: row
+                .get::<Option<String>, _>("main_photo_link_id")
+                .map(LinkId::new),
+            related_photo_link_ids: related
+                .remove(&id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.link_id)
+                .collect(),
+            tags: tags.remove(&id).unwrap_or_default(),
+        };
+        photos.insert(id, properties);
+    }
+    for link in links.iter_mut() {
+        if let Some(file) = link.file.as_mut() {
+            file.photo = photos.remove(link.id.as_str());
+        }
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl PhotoStore for SqliteStore {
+    async fn timeline(
+        &self,
+        volume: &VolumeId,
+        query: &TimelineQuery,
+    ) -> Result<Vec<TimelinePhoto>> {
+        // Position of the anchor: (capture time, upload order). Trashed
+        // photos keep their row, so an anchor trashed between two pages
+        // still works.
+        let anchor = match &query.after {
+            None => None,
+            Some(after) => {
+                let row = sqlx::query(
+                    "SELECT photos.capture_time, links.seq FROM photos \
+                     JOIN links ON links.id = photos.link_id \
+                     WHERE photos.link_id = ? AND photos.volume_id = ?",
+                )
+                .bind(after.as_str())
+                .bind(volume.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_error)?
+                .ok_or(Error::NotFound("photo"))?;
+                Some((row.get::<i64, _>("capture_time"), row.get::<i64, _>("seq")))
+            }
+        };
+
+        let (order, compare) = if query.descending {
+            ("DESC", "<")
+        } else {
+            ("ASC", ">")
+        };
+        let mut sql = String::from(
+            "SELECT photos.link_id, photos.capture_time, photos.content_hash, links.name_hash \
+             FROM photos JOIN links ON links.id = photos.link_id \
+             WHERE photos.volume_id = ? AND links.state = 1 \
+             AND photos.main_photo_link_id IS NULL",
+        );
+        if query.min_capture_time.is_some() {
+            sql.push_str(" AND photos.capture_time >= ?");
+        }
+        if query.tag.is_some() {
+            sql.push_str(
+                " AND EXISTS (SELECT 1 FROM photo_tags \
+                 WHERE photo_tags.link_id = photos.link_id AND photo_tags.tag = ?)",
+            );
+        }
+        if anchor.is_some() {
+            sql.push_str(&format!(
+                " AND (photos.capture_time, links.seq) {compare} (?, ?)"
+            ));
+        }
+        sql.push_str(&format!(
+            " ORDER BY photos.capture_time {order}, links.seq {order} LIMIT ?"
+        ));
+
+        let mut q = sqlx::query(&sql).bind(volume.as_str());
+        if let Some(min) = query.min_capture_time {
+            q = q.bind(min.0);
+        }
+        if let Some(tag) = query.tag {
+            q = q.bind(i64::from(tag.get()));
+        }
+        if let Some((time, seq)) = anchor {
+            q = q.bind(time).bind(seq);
+        }
+        let rows = q
+            .bind(i64::try_from(query.limit).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+
+        let ids: Vec<&str> = rows.iter().map(|row| row.get("link_id")).collect();
+        let mut tags = tags_of(&self.pool, &ids).await?;
+        let mut related = related_of(&self.pool, &ids).await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let id: String = row.get("link_id");
+                TimelinePhoto {
+                    capture_time: UnixTime(row.get("capture_time")),
+                    name_hash: row
+                        .get::<Option<String>, _>("name_hash")
+                        .unwrap_or_default(),
+                    content_hash: row.get("content_hash"),
+                    tags: tags.remove(&id).unwrap_or_default(),
+                    related: related.remove(&id).unwrap_or_default(),
+                    link_id: LinkId::new(id),
+                }
+            })
+            .collect())
+    }
+
+    async fn duplicates(
+        &self,
+        volume: &VolumeId,
+        name_hashes: &[String],
+    ) -> Result<Vec<PhotoDuplicate>> {
+        if name_hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Photos all live in the volume's root folder, where names are
+        // unique among drafts and active links: at most one match each.
+        let sql = format!(
+            "SELECT links.id, links.name_hash, links.state, photos.content_hash, \
+             (SELECT id FROM revisions WHERE link_id = links.id AND state = 0) AS draft_id, \
+             (SELECT client_uid FROM revisions WHERE link_id = links.id AND state = 0) \
+               AS draft_client_uid, \
+             (SELECT id FROM revisions WHERE link_id = links.id AND state = 1) AS active_id \
+             FROM links LEFT JOIN photos ON photos.link_id = links.id \
+             WHERE links.parent_id = (SELECT root_link_id FROM volumes WHERE id = ?) \
+             AND links.state IN (0, 1) AND links.type = 2 AND links.name_hash IN ({}) \
+             ORDER BY links.seq",
+            placeholders(name_hashes.len())
+        );
+        let mut query = sqlx::query(&sql).bind(volume.as_str());
+        for hash in name_hashes {
+            query = query.bind(hash);
+        }
+        query
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?
+            .iter()
+            .map(|row| {
+                let draft: Option<String> = row.get("draft_id");
+                let active: Option<String> = row.get("active_id");
+                Ok(PhotoDuplicate {
+                    link_id: LinkId::new(row.get::<String, _>("id")),
+                    name_hash: row
+                        .get::<Option<String>, _>("name_hash")
+                        .unwrap_or_default(),
+                    content_hash: row.get("content_hash"),
+                    state: link_state(row.get("state"))?,
+                    client_uid: if draft.is_some() {
+                        row.get("draft_client_uid")
+                    } else {
+                        None
+                    },
+                    revision_id: draft.or(active).map(RevisionId::new),
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

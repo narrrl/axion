@@ -143,6 +143,102 @@ pub struct FileProperties {
     pub active_revision: Option<Revision>,
     /// Encrypted bytes of all sealed revisions.
     pub total_encrypted_size: i64,
+    /// Set for a file on a photos volume once a revision was sealed with
+    /// photo attributes.
+    pub photo: Option<PhotoProperties>,
+}
+
+/// Proton's `TagType`. Clients send tags as their numbers; the server only
+/// stores and filters on them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PhotoTag(u8);
+
+impl PhotoTag {
+    pub const FAVORITE: Self = Self(0);
+    /// Highest tag Proton defines (`9`, RAW).
+    const MAX: u8 = 9;
+
+    pub fn new(raw: i64) -> Option<Self> {
+        u8::try_from(raw)
+            .ok()
+            .filter(|tag| *tag <= Self::MAX)
+            .map(Self)
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// What a client records about a photo when it seals a revision of it
+/// (upstream `PhotosAttributesDto`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoAttributes {
+    pub capture_time: UnixTime,
+    /// Lowercase hex HMAC-SHA256 of the plaintext SHA-1 under the photos
+    /// root's hash key.
+    pub content_hash: String,
+    /// The main photo, when this one is a related photo.
+    pub main_photo_link_id: Option<LinkId>,
+    pub tags: Vec<PhotoTag>,
+}
+
+/// A photo's properties as clients read them (upstream `PhotoFileDto`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoProperties {
+    pub capture_time: UnixTime,
+    pub content_hash: String,
+    pub main_photo_link_id: Option<LinkId>,
+    /// Active photos whose main photo this is.
+    pub related_photo_link_ids: Vec<LinkId>,
+    pub tags: Vec<PhotoTag>,
+}
+
+/// A page request of the photos timeline.
+#[derive(Debug, Clone)]
+pub struct TimelineQuery {
+    /// Newest first when `true`.
+    pub descending: bool,
+    pub limit: usize,
+    /// Continue after this photo, the last of the previous page.
+    pub after: Option<LinkId>,
+    pub min_capture_time: Option<UnixTime>,
+    pub tag: Option<PhotoTag>,
+}
+
+/// One entry of the photos timeline (upstream `PhotoListingItemResponse`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelinePhoto {
+    pub link_id: LinkId,
+    pub capture_time: UnixTime,
+    pub name_hash: String,
+    pub content_hash: String,
+    pub tags: Vec<PhotoTag>,
+    pub related: Vec<RelatedPhoto>,
+}
+
+/// A related photo listed with its main photo (upstream
+/// `PhotoListingRelatedItemResponse`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelatedPhoto {
+    pub link_id: LinkId,
+    pub capture_time: UnixTime,
+    pub name_hash: String,
+    pub content_hash: String,
+}
+
+/// A file on a photos volume whose name hash was asked about (upstream
+/// `FoundDuplicate`). `content_hash` is `None` until the photo is sealed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoDuplicate {
+    pub link_id: LinkId,
+    pub name_hash: String,
+    pub content_hash: Option<String>,
+    pub state: LinkState,
+    /// The draft's or else the active revision.
+    pub revision_id: Option<RevisionId>,
+    /// The session that opened the draft, for a draft.
+    pub client_uid: Option<String>,
 }
 
 /// Proton's `RevisionState`.
@@ -274,6 +370,8 @@ pub struct Seal {
     pub manifest_signature: String,
     pub signature_email: String,
     pub xattr: Option<String>,
+    /// Recorded only for files on a photos volume.
+    pub photo: Option<PhotoAttributes>,
 }
 
 /// A whole revision's content at once, payloads already stored: the

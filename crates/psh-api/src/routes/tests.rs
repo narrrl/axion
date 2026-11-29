@@ -13,6 +13,7 @@ use psh_domain::services::auth::{AuthConfig, AuthService};
 use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
+use psh_domain::services::photos::PhotoService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::testing::{client_proofs, test_account};
@@ -51,6 +52,7 @@ async fn app() -> axum::Router {
             Arc::new(SystemClock),
         ),
         trash: TrashService::new(store.clone(), store.clone(), Arc::new(SystemClock)),
+        photos: PhotoService::new(store.clone(), store.clone()),
         devices: DeviceService::new(
             store.clone(),
             store.clone(),

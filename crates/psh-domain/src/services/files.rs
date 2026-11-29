@@ -31,12 +31,13 @@ use subtle::ConstantTimeEq;
 use crate::ids::{AddressId, BlockId, LinkId, RevisionId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::{
-    Block, Copy, LinkType, NewBlock, NewFile, NewRevision, NewThumbnail, Revision, RevisionState,
-    Seal, SealedContent, Volume, VolumeState,
+    Block, Copy, LinkType, NewBlock, NewFile, NewRevision, NewThumbnail, PhotoAttributes, Revision,
+    RevisionState, Seal, SealedContent, Volume, VolumeState,
 };
 use crate::ports::{AccountStore, BlobStore, DriveStore, FileStore};
 use crate::services::auth::AuthContext;
 use crate::services::drive::{armored, batch_size, email, name_hash};
+use crate::services::photos::checked_attributes;
 use crate::storage_token::{StorageOp, StorageTokens, TokenRejection};
 use crate::time::Clock;
 use crate::{Error, Result};
@@ -135,6 +136,7 @@ pub struct SmallUpload {
     /// `None` for an empty file.
     pub block: Option<SmallBlock>,
     pub thumbnails: Vec<(u8, Bytes)>,
+    pub photo: Option<PhotoAttributes>,
 }
 
 /// The single content block of a small upload.
@@ -241,7 +243,7 @@ impl FileService {
             return Err(Error::invalid("MIMEType is missing or too long"));
         }
         let volume = self.writable_volume(ctx, volume).await?;
-        let (content, payloads) = small_content(&file.content_key_packet, upload)?;
+        let (content, payloads) = small_content(&volume, &file.content_key_packet, upload)?;
         let link = LinkId::generate();
         let revision = RevisionId::generate();
         self.store_payloads(&payloads).await?;
@@ -279,7 +281,7 @@ impl FileService {
             .pop()
             .and_then(|link| link.file)
             .ok_or(Error::NotFound("file"))?;
-        let (content, payloads) = small_content(&file.content_key_packet, upload)?;
+        let (content, payloads) = small_content(&volume, &file.content_key_packet, upload)?;
         let revision = RevisionId::generate();
         self.store_payloads(&payloads).await?;
         let created = self
@@ -519,7 +521,7 @@ impl FileService {
         volume: &VolumeId,
         link: &LinkId,
         revision: &RevisionId,
-        seal: Seal,
+        mut seal: Seal,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
         armored("ManifestSignature", &seal.manifest_signature)?;
@@ -528,6 +530,7 @@ impl FileService {
             armored("XAttr", xattr)?;
         }
         let volume = self.writable_volume(ctx, volume).await?;
+        seal.photo = checked_attributes(&volume, seal.photo)?;
         self.files
             .seal_revision(&volume.id, link, revision, &seal, self.clock.now())
             .await
@@ -771,9 +774,11 @@ impl FileService {
 /// Check a small upload and turn it into sealed content plus the payloads
 /// to store.
 fn small_content(
+    volume: &Volume,
     content_key_packet: &str,
     upload: SmallUpload,
 ) -> Result<(SealedContent, Vec<(BlockId, Bytes)>)> {
+    let photo = checked_attributes(volume, upload.photo)?;
     armored("ManifestSignature", &upload.manifest_signature)?;
     email("SignatureEmail", &upload.signature_email)?;
     armored("XAttr", &upload.xattr)?;
@@ -839,6 +844,7 @@ fn small_content(
                 manifest_signature: upload.manifest_signature,
                 signature_email: upload.signature_email,
                 xattr: Some(upload.xattr),
+                photo,
             },
         },
         payloads,

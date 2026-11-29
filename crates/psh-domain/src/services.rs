@@ -6,4 +6,5 @@ pub mod auth;
 pub mod devices;
 pub mod drive;
 pub mod files;
+pub mod photos;
 pub mod trash;

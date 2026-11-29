@@ -92,7 +92,7 @@ impl DeviceService {
         let volume = regular_volume(self.drive.as_ref(), ctx).await?;
         let (address, key) = address_key(
             self.accounts.as_ref(),
-            ctx,
+            ctx.user_id(),
             &request.address_id,
             request.address_key_id.as_ref(),
         )

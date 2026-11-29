@@ -264,6 +264,7 @@ async fn create_file_tx(
             content_key_packet_signature: file.content_key_packet_signature.clone(),
             active_revision: None,
             total_encrypted_size: 0,
+            photo: None,
         }),
     };
     insert_link(tx, &new).await?;
@@ -384,6 +385,9 @@ async fn seal_tx(
         .await
         .map_err(db_error)?;
     add_used_space(tx, volume, size).await?;
+    if let Some(photo) = &seal.photo {
+        crate::photos::record_photo(tx, volume, link, photo).await?;
+    }
 
     let kind = if file.state == LinkState::Draft {
         EventType::Create

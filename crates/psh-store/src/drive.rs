@@ -73,7 +73,7 @@ fn link_type(raw: i64) -> Result<LinkType> {
     }
 }
 
-fn link_state(raw: i64) -> Result<LinkState> {
+pub(crate) fn link_state(raw: i64) -> Result<LinkState> {
     match raw {
         0 => Ok(LinkState::Draft),
         1 => Ok(LinkState::Active),
@@ -148,6 +148,8 @@ fn link_from_row(row: &SqliteRow) -> Result<Link> {
             // Filled in by `files::attach_file_state` where needed.
             active_revision: None,
             total_encrypted_size: 0,
+            // Filled in by `photos::attach_photo_state` where needed.
+            photo: None,
         }),
         LinkType::Folder => None,
     };
@@ -492,6 +494,7 @@ impl DriveStore for SqliteStore {
             }
         }
         crate::files::attach_file_state(&self.pool, &mut ordered).await?;
+        crate::photos::attach_photo_state(&self.pool, &mut ordered).await?;
         Ok(ordered)
     }
 

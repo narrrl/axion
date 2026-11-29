@@ -89,7 +89,11 @@ which generates locally:
 - a user key locked with `bcrypt(password, key_salt)`, the derivation clients
   use (`proton_sdk::crypto::derive_key_passphrase`);
 - an address key locked with a random passphrase, encrypted to and signed by
-  the user key (`Token`, `Signature`).
+  the user key (`Token`, `Signature`);
+- a photos volume: share and root folder keys locked to the address key.
+  Clients cannot create one (the SDK only reads photos volumes), so the
+  tool makes it while it holds the unlocked address key. `psh user photos`
+  unlocks an existing account's keys with its password to do the same.
 
 The password is zeroised afterwards. Accounts are single-password
 (`PasswordMode = 1`).
