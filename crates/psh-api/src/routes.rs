@@ -4,6 +4,8 @@ mod auth;
 mod core;
 mod drive;
 mod ext;
+mod files;
+mod storage;
 
 use axum::Router;
 use axum::extract::Request;
@@ -21,6 +23,7 @@ pub fn router(state: AppState) -> Router {
         .merge(auth::routes())
         .merge(core::routes())
         .merge(drive::routes())
+        .merge(files::routes())
         .merge(ext::routes())
         .fallback(not_implemented)
         .method_not_allowed_fallback(not_implemented)
@@ -28,6 +31,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .merge(ext::health_routes())
+        .merge(storage::routes())
         .merge(api)
         .layer(middleware::from_fn(log_requests))
         .with_state(state)

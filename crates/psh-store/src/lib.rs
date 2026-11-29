@@ -10,6 +10,7 @@
 
 mod accounts;
 mod drive;
+mod files;
 mod sessions;
 
 use std::path::Path;

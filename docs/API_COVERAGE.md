@@ -55,14 +55,37 @@ Notes:
 
 | Endpoint | State |
 |---|---|
-| `POST drive/v2/volumes/{vid}/files`, `…/files/small` (multipart) | ⬜ |
-| `GET/POST …/files/{lid}/revisions`, `…/revisions/small` | ⬜ |
-| `GET/PUT/DELETE …/revisions/{rid}`, `POST …/revisions/{rid}/restore` | ⬜ |
-| `GET …/revisions/{rid}/verification` | ⬜ |
-| `POST drive/blocks`, storage `BareURL` upload/download (`pm-storage-token`) | ⬜ |
-| `POST drive/volumes/{vid}/links/{lid}/copy` | ⬜ |
-| `POST drive/volumes/{vid}/thumbnails` | ⬜ |
-| `GET drive/volumes/{vid}/folders/{lid}/calculate-descendents-size` | ⬜ |
+| `POST drive/v2/volumes/{vid}/files`, `…/files/small` (multipart) | ✅ |
+| `GET/POST …/files/{lid}/revisions`, `…/revisions/small` (multipart) | ✅ |
+| `GET/PUT/DELETE …/revisions/{rid}`, `POST …/revisions/{rid}/restore` | ✅ |
+| `GET …/links/{lid}/revisions/{rid}/verification` | ✅ |
+| `POST drive/blocks`, storage `BareURL` upload/download (`pm-storage-token`) | ✅ |
+| `POST drive/v2/volumes/{vid}/delete_multiple` (drafts) | ✅ |
+| `POST drive/volumes/{vid}/links/{lid}/copy` | ✅ |
+| `POST drive/volumes/{vid}/thumbnails` | ✅ |
+| `GET drive/volumes/{vid}/folders/{lid}/calculate-descendents-size` | ✅ |
+
+Notes:
+
+- A new file is a draft (link state `0`) until its first revision is
+  sealed; drafts hold their name but appear in no listing and no event.
+  A name held by a draft answers `2500` with `ConflictDraftRevisionID` and
+  `ConflictDraftClientUID`, which lets the SDK delete its own stale draft
+  and retry. A second draft revision on a file is the same `2500`.
+- Storage URLs are `<base>/storage/blocks/{id}`, outside `drive/` and
+  without session or app version. Grants last an hour. An expired grant
+  or unknown block is HTTP 404 / `2501`, which makes the SDK fetch a fresh
+  one; a forged one is 403 / `2011`.
+- Uploads are checked against what `POST blocks` declared: size, SHA-256
+  and the verifier token (`code XOR ciphertext prefix`, code = last 32
+  bytes of the content key packet).
+- Sealing requires every block stored, with indices contiguous from 1.
+- Quota: sealed content plus all draft blocks must fit `MaxSpace`;
+  otherwise `200001`.
+- Restoring a revision is immediate and answers `1000` (Proton answers
+  `202`; the SDK accepts both).
+- Copies share block payloads with the original; used space still grows by
+  the copied size, as on Proton.
 
 ## Trash and devices — M4
 
@@ -70,7 +93,6 @@ Notes:
 |---|---|
 | `POST drive/v2/volumes/{vid}/trash_multiple`, `PUT …/trash/restore_multiple`, `POST …/trash/delete_multiple` | ⬜ |
 | `GET drive/volumes/{vid}/trash`, `DELETE drive/volumes/{vid}/trash` | ⬜ |
-| `POST drive/v2/volumes/{vid}/delete_multiple` | ⬜ |
 | `GET/POST drive/devices`, `PUT/DELETE drive/devices/{id}` | ⬜ |
 
 ## Photos — M6, Sharing and public links — M7

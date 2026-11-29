@@ -5,6 +5,7 @@ members = [
     "crates/psh-srp",
     "crates/psh-domain",
     "crates/psh-store",
+    "crates/psh-blobs",
     "crates/psh-provision",
     "crates/psh-api",
     "crates/psh-server",
@@ -27,6 +28,7 @@ psh-wire = { path = "crates/psh-wire" }
 psh-srp = { path = "crates/psh-srp" }
 psh-domain = { path = "crates/psh-domain" }
 psh-store = { path = "crates/psh-store" }
+psh-blobs = { path = "crates/psh-blobs" }
 psh-provision = { path = "crates/psh-provision" }
 psh-api = { path = "crates/psh-api" }
 psh-server = { path = "crates/psh-server" }
@@ -41,6 +43,7 @@ anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
+bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 figment = { version = "0.10", features = ["toml", "env"] }
 getrandom = "0.3"

@@ -13,6 +13,8 @@ use psh_domain::services::account::AccountService;
 use psh_domain::services::admin::AdminService;
 use psh_domain::services::auth::{AuthConfig, AuthService};
 use psh_domain::services::drive::DriveService;
+use psh_domain::services::files::FileService;
+use psh_domain::storage_token::StorageTokens;
 use psh_domain::time::SystemClock;
 use psh_store::SqliteStore;
 use tokio::net::TcpListener;
@@ -21,6 +23,8 @@ use crate::config::Config;
 
 /// How often expired sessions and handshakes are deleted.
 const PURGE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// How often payloads of deleted blocks are removed from the blob store.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Services over one store.
 #[derive(Debug, Clone)]
@@ -29,7 +33,9 @@ pub struct Services {
     pub auth: AuthService,
     pub accounts: AccountService,
     pub drive: DriveService,
+    pub files: FileService,
     pub admin: AdminService,
+    public_url: Option<Arc<str>>,
 }
 
 impl Services {
@@ -49,10 +55,26 @@ impl Services {
         auth_config.access_token_ttl = config.auth.access_token_ttl;
         auth_config.refresh_token_ttl = config.auth.refresh_token_ttl;
 
+        let storage_key: [u8; 32] = store
+            .instance_secret("storage_token_key", || random_bytes(32))
+            .await?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("instance_meta.storage_token_key is corrupt"))?;
+        let blobs = Arc::new(psh_blobs::FsBlobs::open(config.blocks_path()).await?);
+
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
         Ok(Self {
-            drive: DriveService::new(arc.clone(), arc, Arc::new(SystemClock)),
+            drive: DriveService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            files: FileService::new(
+                arc.clone(),
+                arc.clone(),
+                arc,
+                blobs,
+                StorageTokens::new(storage_key),
+                Arc::new(SystemClock),
+            ),
+            public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),
             admin: AdminService::new(shared),
@@ -65,6 +87,8 @@ impl Services {
             auth: self.auth.clone(),
             accounts: self.accounts.clone(),
             drive: self.drive.clone(),
+            files: self.files.clone(),
+            public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
         })
@@ -117,6 +141,27 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
                     Err(error) => tracing::warn!(%error, "purging expired sessions failed"),
                 },
                 _ = purge_stopped.changed() => break,
+            }
+        }
+    });
+
+    let sweeper = services.files.clone();
+    let mut sweep_stopped = stopped.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => loop {
+                    match sweeper.sweep_orphans().await {
+                        Ok(0) => break,
+                        Ok(n) => tracing::debug!(blocks = n, "deleted orphaned block payloads"),
+                        Err(error) => {
+                            tracing::warn!(%error, "deleting orphaned block payloads failed");
+                            break;
+                        }
+                    }
+                },
+                _ = sweep_stopped.changed() => break,
             }
         }
     });

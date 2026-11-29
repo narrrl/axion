@@ -59,9 +59,9 @@ pub fn routes() -> Router<AppState> {
         .route("/drive/v2/volumes/{volume}/events/{event}", get(events))
 }
 
-type Reply<T> = ApiResult<Json<Ok<T>>>;
+pub(super) type Reply<T> = ApiResult<Json<Ok<T>>>;
 
-fn reply<T>(body: T) -> Reply<T> {
+pub(super) fn reply<T>(body: T) -> Reply<T> {
     Result::Ok(Json(Ok::new(body)))
 }
 
@@ -119,14 +119,32 @@ fn link_wire(link: model::Link, owner_email: &str) -> LinkDetails {
             },
             direct_permissions: None,
         },
-        file: None,
+        file: link.file.map(super::files::file_wire),
         album: None,
         sharing: None,
         membership: None,
     }
 }
 
-fn link_ids(ids: Vec<String>) -> Vec<LinkId> {
+/// A `1001` envelope with one response per link.
+pub(super) fn per_link(outcomes: Vec<(LinkId, psh_domain::Result<()>)>) -> Ok<LinkResponses> {
+    let responses = outcomes
+        .into_iter()
+        .map(|(link, outcome)| LinkResponse {
+            link_id: link.into_string(),
+            response: match outcome {
+                Result::Ok(()) => serde_json::json!({ "Code": Code::SUCCESS }),
+                Err(error) => {
+                    let (_, body) = ApiError::Domain(error).into_parts();
+                    serde_json::to_value(body).unwrap_or_default()
+                }
+            },
+        })
+        .collect();
+    Ok::with_code(Code::MULTIPLE_RESPONSES, LinkResponses { responses })
+}
+
+pub(super) fn link_ids(ids: Vec<String>) -> Vec<LinkId> {
     ids.into_iter().map(LinkId::new).collect()
 }
 
@@ -454,23 +472,7 @@ async fn move_multiple(
         .drive
         .move_many(&ctx, &VolumeId::new(volume), changes)
         .await?;
-    let responses = outcomes
-        .into_iter()
-        .map(|(link, outcome)| LinkResponse {
-            link_id: link.into_string(),
-            response: match outcome {
-                Result::Ok(()) => serde_json::json!({ "Code": Code::SUCCESS }),
-                Err(error) => {
-                    let (_, body) = ApiError::Domain(error).into_parts();
-                    serde_json::to_value(body).unwrap_or_default()
-                }
-            },
-        })
-        .collect();
-    Result::Ok(Json(Ok::with_code(
-        Code::MULTIPLE_RESPONSES,
-        LinkResponses { responses },
-    )))
+    Result::Ok(Json(per_link(outcomes)))
 }
 
 // ---- Events ---------------------------------------------------------------

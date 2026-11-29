@@ -67,10 +67,23 @@ impl ApiError {
                     Code::ALREADY_EXISTS,
                     format!("{what} already exists"),
                 ),
-                Error::NameConflict { .. } => (
+                Error::NameConflict(_) => (
                     S::UNPROCESSABLE_ENTITY,
                     Code::ALREADY_EXISTS,
                     "A file or folder with that name already exists".into(),
+                ),
+                Error::DraftExists(_) => (
+                    S::UNPROCESSABLE_ENTITY,
+                    Code::ALREADY_EXISTS,
+                    "A draft revision already exists for this file".into(),
+                ),
+                Error::PermissionDenied(message) => {
+                    (S::FORBIDDEN, Code::NOT_ENOUGH_PERMISSIONS, message.clone())
+                }
+                Error::QuotaExceeded => (
+                    S::UNPROCESSABLE_ENTITY,
+                    Code::INSUFFICIENT_QUOTA,
+                    "Not enough storage space".into(),
                 ),
                 Error::StaleState(message) => (
                     S::UNPROCESSABLE_ENTITY,
@@ -106,12 +119,15 @@ impl ApiError {
     }
     fn details(&self) -> Option<serde_json::Value> {
         match self {
-            ApiError::Domain(Error::NameConflict { existing }) => {
+            ApiError::Domain(Error::NameConflict(conflict) | Error::DraftExists(conflict)) => {
                 serde_json::to_value(ConflictDetails {
-                    conflict_link_id: existing.to_string(),
-                    conflict_revision_id: None,
-                    conflict_draft_revision_id: None,
-                    conflict_draft_client_uid: None,
+                    conflict_link_id: conflict.link_id.to_string(),
+                    conflict_revision_id: conflict.active_revision.as_ref().map(|r| r.to_string()),
+                    conflict_draft_revision_id: conflict
+                        .draft_revision
+                        .as_ref()
+                        .map(|r| r.to_string()),
+                    conflict_draft_client_uid: conflict.draft_client_uid.clone(),
                 })
                 .ok()
             }

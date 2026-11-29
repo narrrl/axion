@@ -8,10 +8,17 @@
 # accept certificates from public CAs only (webpki roots); self-signed
 # certificates do not work. Plain HTTP is fine on localhost for development.
 listen = "127.0.0.1:8080"
+# The URL clients reach this server at. Block upload and download URLs are
+# built from it. Unset, they follow each request's Host and X-Forwarded-Proto
+# headers, which is right behind a single reverse proxy.
+# public_url = "https://drive.example.org/"
 shutdown_grace = "10s"
 
 [storage]
-# Holds psh.sqlite. Back it up with `sqlite3 psh.sqlite ".backup psh.bak"`.
+# Holds psh.sqlite (metadata) and blocks/ (encrypted file contents). Back up
+# both: the database with `sqlite3 psh.sqlite ".backup psh.bak"` first, then
+# blocks/. A block missing from blocks/ makes its file unreadable; an extra
+# one is harmless.
 data_dir = "./data"
 
 [instance]

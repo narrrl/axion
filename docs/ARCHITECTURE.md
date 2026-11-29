@@ -23,9 +23,10 @@ point their base URL at it and work unchanged.
 ```
 psh-wire ─────────────┐
 psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
-               ▲   ▲                       │
-               │   └── psh-store ◄─────────┤
-               └────── psh-provision ◄─────┘
+             ▲  ▲  ▲                       │
+             │  │  └── psh-store ◄─────────┤
+             │  └───── psh-blobs ◄─────────┤
+             └──────── psh-provision ◄─────┘
                                  psh-conformance (tests only)
 ```
 
@@ -35,6 +36,7 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
 | `psh-srp` | Server side of Proton's SRP-6a variant, and the signed modulus. | num-bigint, sha2 |
 | `psh-domain` | Entities, **ports** (storage and clock traits) and **services** (use cases). Knows nothing about HTTP or SQL. | psh-srp |
 | `psh-store` | SQLite adapter for the ports (sqlx, WAL, migrations in `migrations/`). | psh-domain |
+| `psh-blobs` | Block payload storage: files on disk (one per block, atomic rename), or memory for tests. | psh-domain |
 | `psh-provision` | Generates a new account's key material locally with rPGP and the SDK's own derivation functions. | proton-sdk |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
@@ -121,6 +123,61 @@ the order. `GET v2/volumes/{vid}/events/{cursor}` returns up to 150 events
 after the cursor with `More`; an unknown cursor returns `Refresh: true` and
 the latest ID, which clients answer with a full resync. Retention and
 pruning come later; until then every event is kept.
+
+## Files
+
+A file link is a draft (state `0`) until its first revision is sealed.
+Drafts hold their name but appear in no listing and make no event, so other
+clients never see half-uploaded files. Revisions are `0` draft, `1` active,
+`2` obsolete; partial unique indexes allow one draft and one active
+revision per file.
+
+An upload is a conversation:
+
+```
+POST v2/volumes/{vid}/files           draft link + draft revision
+GET  …/revisions/{rid}/verification   the code for verifier tokens
+POST blocks                           declare each block: size, SHA-256,
+                                      verifier token → one grant per block
+POST <BareURL> (pm-storage-token)     payload, checked against the declaration
+PUT  …/files/{lid}/revisions/{rid}    seal: all blocks stored, indices 1..n
+```
+
+Small files (about 119 KiB with thumbnails) skip all that:
+`files/small` and `revisions/small` carry metadata and payloads in one
+multipart request; payloads are written first, and the database
+transaction then creates, records and seals at once.
+
+The server cannot decrypt anything, but it checks integrity: each payload
+matches its declared size and SHA-256, and a content block's first bytes
+XOR the verification code (the last 32 bytes of the content key packet)
+must equal its verifier token, proving the uploader encrypted it with that
+file's content key.
+
+### Block storage
+
+Metadata lives in SQLite (`blocks`); payloads live in the blob store under
+`blob_id`, in `<data_dir>/blocks/<aa>/<sha256(id)>`. An uploaded block's
+blob is its own ID; a copied file's blocks share the original's blobs.
+
+Storage URLs are `<base>/storage/blocks/{id}`, served outside `drive/`
+with no session: the `pm-storage-token` is an HMAC grant
+(`expires.mac(op, id, expires)`) bound to one block and one operation for
+an hour, checked without a database lookup. Expired grants answer HTTP
+404, the signal the SDK uses to fetch fresh ones. `server.public_url` sets
+the base; unset, it follows `Host` and `X-Forwarded-Proto`.
+
+Payloads are deleted asynchronously. A trigger on `blocks` queues a blob in
+`orphan_blobs` when its last block row goes, whichever way it went (revision,
+link or user deleted), and a background task deletes queued payloads every
+minute. Blob IDs are never reused, so a queued blob cannot come back.
+
+### Quota
+
+`users.used_space` and `volumes.used_space` move with sealed content, in
+the same transaction as the seal, revision delete or copy. `POST blocks`
+and small uploads fail with `200001` when sealed content plus all of the
+user's draft blocks would exceed `max_space`.
 
 ## Observability
 

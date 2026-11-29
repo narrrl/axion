@@ -7,7 +7,9 @@
 //! name's HMAC (`name_hash`), which is what makes sibling names unique
 //! without revealing them.
 
-use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, UserId, VolumeId};
+use crate::ids::{
+    AddressId, AddressKeyId, BlockId, EventId, LinkId, RevisionId, ShareId, UserId, VolumeId,
+};
 use crate::time::UnixTime;
 
 /// Proton's `VolumeType`.
@@ -116,6 +118,8 @@ pub struct Link {
     pub name_signature_email: Option<String>,
     /// Folder-only properties; `Some` exactly when `kind` is `Folder`.
     pub folder: Option<FolderProperties>,
+    /// File-only properties; `Some` exactly when `kind` is `File`.
+    pub file: Option<FileProperties>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +129,180 @@ pub struct FolderProperties {
     pub node_hash_key: String,
     /// Encrypted extended attributes (modification time).
     pub xattr: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileProperties {
+    pub media_type: String,
+    /// Base64 PKESK of the content key, addressed to the node key.
+    pub content_key_packet: String,
+    /// The node key's detached signature over the content key.
+    pub content_key_packet_signature: String,
+    /// `None` while the file is a draft.
+    pub active_revision: Option<Revision>,
+    /// Encrypted bytes of all sealed revisions.
+    pub total_encrypted_size: i64,
+}
+
+/// Proton's `RevisionState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionState {
+    /// Being uploaded; blocks can be added.
+    Draft = 0,
+    Active = 1,
+    /// Superseded by a later revision; can be restored.
+    Obsolete = 2,
+}
+
+/// One version of a file's content.
+#[derive(Debug, Clone)]
+pub struct Revision {
+    pub id: RevisionId,
+    pub link_id: LinkId,
+    pub state: RevisionState,
+    pub created_at: UnixTime,
+    /// Encrypted bytes of the blocks and thumbnails; 0 until sealed.
+    pub size: i64,
+    /// The client session that opened the draft.
+    pub client_uid: Option<String>,
+    /// Signature over the manifest (thumbnail then block digests).
+    pub manifest_signature: Option<String>,
+    pub signature_email: Option<String>,
+    /// Encrypted extended attributes: size, block sizes, SHA-1, mtime.
+    pub xattr: Option<String>,
+    pub thumbnails: Vec<Thumbnail>,
+}
+
+/// An encrypted content block of a revision.
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub id: BlockId,
+    /// Where the payload is in the blob store. Copies share blobs.
+    pub blob_id: BlockId,
+    /// 1-based position in the file.
+    pub index: u32,
+    pub size: i64,
+    /// Base64 SHA-256 of the encrypted payload.
+    pub hash: String,
+    /// The block's signature, encrypted to the node key.
+    pub enc_signature: Option<String>,
+    pub stored: bool,
+}
+
+/// An encrypted thumbnail of a revision.
+#[derive(Debug, Clone)]
+pub struct Thumbnail {
+    pub id: BlockId,
+    /// Where the payload is in the blob store. Copies share blobs.
+    pub blob_id: BlockId,
+    /// Proton's `ThumbnailType`: 1 preview, 2 HD preview, 3 photo.
+    pub kind: u8,
+    pub size: i64,
+    /// Base64 SHA-256 of the encrypted payload.
+    pub hash: String,
+    pub stored: bool,
+}
+
+/// A file to create, as a draft with an empty draft revision.
+#[derive(Debug, Clone)]
+pub struct NewFile {
+    pub parent_id: LinkId,
+    pub name: String,
+    pub name_hash: String,
+    pub node_key: String,
+    pub node_passphrase: String,
+    pub node_passphrase_signature: String,
+    pub signature_email: String,
+    pub media_type: String,
+    pub content_key_packet: String,
+    pub content_key_packet_signature: String,
+    pub client_uid: Option<String>,
+    pub intended_size: Option<i64>,
+}
+
+/// A draft revision to open on an active file.
+#[derive(Debug, Clone)]
+pub struct NewRevision {
+    pub id: RevisionId,
+    /// The revision the client believes is active.
+    pub current: RevisionId,
+    pub client_uid: Option<String>,
+    pub intended_size: Option<i64>,
+}
+
+/// A content block a client is about to upload.
+#[derive(Debug, Clone)]
+pub struct NewBlock {
+    pub id: BlockId,
+    pub index: u32,
+    pub size: i64,
+    pub hash: String,
+    pub enc_signature: String,
+    /// `verification code XOR ciphertext prefix`, checked on upload.
+    pub verifier_token: Vec<u8>,
+}
+
+/// A thumbnail a client is about to upload.
+#[derive(Debug, Clone)]
+pub struct NewThumbnail {
+    pub id: BlockId,
+    pub kind: u8,
+    pub size: i64,
+    pub hash: String,
+}
+
+/// What the storage endpoint needs to accept a payload.
+#[derive(Debug, Clone)]
+pub struct BlockUpload {
+    /// Where to store the payload.
+    pub blob_id: BlockId,
+    pub size: i64,
+    pub hash: String,
+    /// `Some` for content blocks.
+    pub verifier_token: Option<Vec<u8>>,
+    /// The file's content key packet, from which the verification code is
+    /// derived.
+    pub content_key_packet: String,
+    /// Payloads are accepted only while the revision is a draft.
+    pub revision_state: RevisionState,
+}
+
+/// What sealing a revision records.
+#[derive(Debug, Clone)]
+pub struct Seal {
+    pub manifest_signature: String,
+    pub signature_email: String,
+    pub xattr: Option<String>,
+}
+
+/// A whole revision's content at once, payloads already stored: the
+/// small-upload path, where one request creates and seals.
+#[derive(Debug, Clone)]
+pub struct SealedContent {
+    pub blocks: Vec<NewBlock>,
+    pub thumbnails: Vec<NewThumbnail>,
+    pub seal: Seal,
+}
+
+/// Whose name or draft is in the way of a create. Sent back to clients so
+/// they can resolve it, e.g. delete their own abandoned draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub link_id: LinkId,
+    pub active_revision: Option<RevisionId>,
+    pub draft_revision: Option<RevisionId>,
+    pub draft_client_uid: Option<String>,
+}
+
+impl Conflict {
+    pub fn link(link_id: LinkId) -> Self {
+        Self {
+            link_id,
+            active_revision: None,
+            draft_revision: None,
+            draft_client_uid: None,
+        }
+    }
 }
 
 /// A volume with its root share and root folder, created together.
@@ -213,11 +391,29 @@ pub struct Move {
     pub name_signature_email: Option<String>,
 }
 
+/// A copy of a link, with its content or subtree, under a new parent. As
+/// for a move, the passphrase is rewrapped and the name re-encrypted to the
+/// new parent; the node keys stay the same.
+#[derive(Debug, Clone)]
+pub struct Copy {
+    pub link_id: LinkId,
+    pub target_parent_id: LinkId,
+    pub name: String,
+    pub name_hash: String,
+    pub node_passphrase: String,
+    /// Only for links signed anonymously, which the copier signs afresh.
+    pub node_passphrase_signature: Option<String>,
+    pub signature_email: Option<String>,
+    pub name_signature_email: String,
+}
+
 /// A name hash held by a draft in a folder.
 #[derive(Debug, Clone)]
 pub struct PendingHash {
     pub name_hash: String,
     pub link_id: LinkId,
+    pub revision_id: Option<RevisionId>,
+    pub client_uid: Option<String>,
 }
 
 /// The result of asking which names are free in a folder.

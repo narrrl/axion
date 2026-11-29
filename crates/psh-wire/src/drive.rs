@@ -221,7 +221,7 @@ pub struct LinkDetails {
     #[serde(rename = "Folder")]
     pub folder: Option<Folder>,
     #[serde(rename = "File")]
-    pub file: Option<serde_json::Value>,
+    pub file: Option<crate::files::File>,
     #[serde(rename = "Album")]
     pub album: Option<serde_json::Value>,
     #[serde(rename = "Sharing")]

@@ -65,6 +65,14 @@ entity_id!(
     LinkId
 );
 entity_id!(
+    /// One revision of a file's content (`RevisionID` on the wire).
+    RevisionId
+);
+entity_id!(
+    /// An encrypted content or thumbnail block. Also the blob store key.
+    BlockId
+);
+entity_id!(
     /// A position in a volume's event stream (`EventID` on the wire).
     EventId
 );

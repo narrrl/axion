@@ -24,12 +24,13 @@ Why:
 
 ## Status
 
-Milestones 1 and 2 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
-(SRP, TOTP, refresh, logout), account endpoints, and the drive folder tree
-with its event stream (volumes, shares, folders, rename, move, name
-conflicts). Both pass the conformance suite against the published
-`proton-sdk` and `proton-drive-rs` crates. Files and blocks are next, then
-trash and devices. See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
+Milestones 1 to 3 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
+(SRP, TOTP, refresh, logout), account endpoints, the drive folder tree with
+its event stream, and files: uploads (block and single-request small
+uploads), downloads, revisions, thumbnails, copies, folder sizes and quota.
+All pass the conformance suite against the published `proton-sdk` and
+`proton-drive-rs` crates. Trash and devices are next. See
+[docs/API_COVERAGE.md](docs/API_COVERAGE.md).
 
 ## Quick start
 

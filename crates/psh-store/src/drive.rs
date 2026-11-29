@@ -5,10 +5,12 @@
 //! write that depends on it cannot interleave with another writer.
 
 use async_trait::async_trait;
+use psh_domain::ids::RevisionId;
 use psh_domain::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, UserId, VolumeId};
 use psh_domain::model::drive::{
-    Event, EventType, FolderProperties, HashAvailability, Link, LinkState, LinkType, Move,
-    NewFolder, NewVolume, PendingHash, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
+    Conflict, Event, EventType, FileProperties, FolderProperties, HashAvailability, Link,
+    LinkState, LinkType, Move, NewFolder, NewVolume, PendingHash, Rename, Share, ShareType, Volume,
+    VolumeState, VolumeType,
 };
 use psh_domain::ports::DriveStore;
 use psh_domain::time::UnixTime;
@@ -18,7 +20,7 @@ use sqlx::{Row, Sqlite, Transaction};
 
 use crate::{SqliteStore, db_error};
 
-type Tx = Transaction<'static, Sqlite>;
+pub(crate) type Tx = Transaction<'static, Sqlite>;
 
 const VOLUME_COLUMNS: &str =
     "id, user_id, type, state, created_at, modified_at, used_space, share_id, root_link_id";
@@ -28,11 +30,12 @@ const SHARE_COLUMNS: &str = "id, volume_id, type, root_link_id, creator_email, a
 
 const LINK_COLUMNS: &str = "id, volume_id, parent_id, type, state, created_at, modified_at, \
      trashed_at, name, name_hash, node_key, node_passphrase, node_passphrase_signature, \
-     signature_email, name_signature_email, node_hash_key, xattr";
+     signature_email, name_signature_email, node_hash_key, xattr, media_type, \
+     content_key_packet, content_key_packet_signature";
 
 const EVENT_COLUMNS: &str = "id, type, link_id, parent_id, is_trashed, is_shared, created_at";
 
-fn corrupt(what: &str, value: i64) -> Error {
+pub(crate) fn corrupt(what: &str, value: i64) -> Error {
     Error::internal(format!("stored {what} {value} is not known"))
 }
 
@@ -131,6 +134,23 @@ fn link_from_row(row: &SqliteRow) -> Result<Link> {
         }),
         LinkType::File => None,
     };
+    let file = match kind {
+        LinkType::File => Some(FileProperties {
+            media_type: row
+                .get::<Option<String>, _>("media_type")
+                .unwrap_or_default(),
+            content_key_packet: row
+                .get::<Option<String>, _>("content_key_packet")
+                .ok_or_else(|| Error::internal("a stored file has no content key packet"))?,
+            content_key_packet_signature: row
+                .get::<Option<String>, _>("content_key_packet_signature")
+                .unwrap_or_default(),
+            // Filled in by `files::attach_file_state` where needed.
+            active_revision: None,
+            total_encrypted_size: 0,
+        }),
+        LinkType::Folder => None,
+    };
     Ok(Link {
         id: LinkId::new(row.get::<String, _>("id")),
         volume_id: VolumeId::new(row.get::<String, _>("volume_id")),
@@ -148,6 +168,7 @@ fn link_from_row(row: &SqliteRow) -> Result<Link> {
         signature_email: row.get("signature_email"),
         name_signature_email: row.get("name_signature_email"),
         folder,
+        file,
     })
 }
 
@@ -164,15 +185,16 @@ fn event_from_row(row: &SqliteRow) -> Result<Event> {
 }
 
 /// `?, ?, …` for `n` values.
-fn placeholders(n: usize) -> String {
+pub(crate) fn placeholders(n: usize) -> String {
     vec!["?"; n].join(", ")
 }
 
-async fn insert_link(tx: &mut Tx, link: &Link) -> Result<()> {
+pub(crate) async fn insert_link(tx: &mut Tx, link: &Link) -> Result<()> {
     let folder = link.folder.as_ref();
+    let file = link.file.as_ref();
     sqlx::query(&format!(
         "INSERT INTO links ({LINK_COLUMNS}) VALUES ({})",
-        placeholders(17)
+        placeholders(20)
     ))
     .bind(link.id.as_str())
     .bind(link.volume_id.as_str())
@@ -191,13 +213,16 @@ async fn insert_link(tx: &mut Tx, link: &Link) -> Result<()> {
     .bind(&link.name_signature_email)
     .bind(folder.map(|f| f.node_hash_key.as_str()))
     .bind(folder.and_then(|f| f.xattr.as_deref()))
+    .bind(file.map(|f| f.media_type.as_str()))
+    .bind(file.map(|f| f.content_key_packet.as_str()))
+    .bind(file.map(|f| f.content_key_packet_signature.as_str()))
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
     Ok(())
 }
 
-async fn link_in(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Option<Link>> {
+pub(crate) async fn link_in(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Option<Link>> {
     sqlx::query(&format!(
         "SELECT {LINK_COLUMNS} FROM links WHERE id = ? AND volume_id = ?"
     ))
@@ -213,7 +238,7 @@ async fn link_in(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Option<L
 
 /// The parent a link is about to be placed under: an active folder of the
 /// volume.
-async fn target_folder(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Link> {
+pub(crate) async fn target_folder(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Link> {
     let parent = link_in(tx, volume, id)
         .await?
         .ok_or(Error::NotFound("parent folder"))?;
@@ -230,9 +255,32 @@ async fn target_folder(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Li
     Ok(parent)
 }
 
+/// What stands in `link`'s way: the link and, for a file, its active and
+/// draft revisions.
+pub(crate) async fn conflict_with(tx: &mut Tx, link: LinkId) -> Result<Conflict> {
+    let rows = sqlx::query(
+        "SELECT id, state, client_uid FROM revisions WHERE link_id = ? AND state IN (0, 1)",
+    )
+    .bind(link.as_str())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    let mut conflict = Conflict::link(link);
+    for row in rows {
+        let id = RevisionId::new(row.get::<String, _>("id"));
+        if row.get::<i64, _>("state") == 0 {
+            conflict.draft_revision = Some(id);
+            conflict.draft_client_uid = row.get("client_uid");
+        } else {
+            conflict.active_revision = Some(id);
+        }
+    }
+    Ok(conflict)
+}
+
 /// Fail with [`Error::NameConflict`] if a link other than `except` holds
 /// `name_hash` in `parent`.
-async fn ensure_name_free(
+pub(crate) async fn ensure_name_free(
     tx: &mut Tx,
     parent: &LinkId,
     name_hash: &str,
@@ -249,15 +297,15 @@ async fn ensure_name_free(
     .await
     .map_err(db_error)?;
     match existing {
-        Some(id) => Err(Error::NameConflict {
-            existing: LinkId::new(id),
-        }),
+        Some(id) => Err(Error::NameConflict(Box::new(
+            conflict_with(tx, LinkId::new(id)).await?,
+        ))),
         None => Ok(()),
     }
 }
 
 /// Append an event describing `link` as it is now.
-async fn record_event(
+pub(crate) async fn record_event(
     tx: &mut Tx,
     volume: &VolumeId,
     kind: EventType,
@@ -292,7 +340,7 @@ fn check_original_hash(link: &Link, original: Option<&str>) -> Result<()> {
 }
 
 impl SqliteStore {
-    async fn write(&self) -> Result<Tx> {
+    pub(crate) async fn write(&self) -> Result<Tx> {
         self.pool
             .begin_with("BEGIN IMMEDIATE")
             .await
@@ -422,6 +470,7 @@ impl DriveStore for SqliteStore {
                 ordered.push(found.swap_remove(index));
             }
         }
+        crate::files::attach_file_state(&self.pool, &mut ordered).await?;
         Ok(ordered)
     }
 
@@ -471,8 +520,11 @@ impl DriveStore for SqliteStore {
             return Ok(HashAvailability::default());
         }
         let sql = format!(
-            "SELECT id, name_hash, state FROM links WHERE parent_id = ? AND volume_id = ? \
-             AND state IN (0, 1) AND name_hash IN ({})",
+            "SELECT links.id, links.name_hash, links.state, revisions.id AS revision_id, \
+             revisions.client_uid FROM links \
+             LEFT JOIN revisions ON revisions.link_id = links.id AND revisions.state = 0 \
+             WHERE links.parent_id = ? AND links.volume_id = ? \
+             AND links.state IN (0, 1) AND links.name_hash IN ({})",
             placeholders(hashes.len())
         );
         let mut query = sqlx::query(&sql)
@@ -499,6 +551,10 @@ impl DriveStore for SqliteStore {
                     result.pending.push(PendingHash {
                         name_hash: hash.clone(),
                         link_id: LinkId::new(row.get::<String, _>("id")),
+                        revision_id: row
+                            .get::<Option<String>, _>("revision_id")
+                            .map(RevisionId::new),
+                        client_uid: row.get("client_uid"),
                     });
                 }
                 Some(_) => {}
@@ -537,6 +593,7 @@ impl DriveStore for SqliteStore {
                 node_hash_key: folder.node_hash_key.clone(),
                 xattr: folder.xattr.clone(),
             }),
+            file: None,
         };
         insert_link(&mut tx, &link).await?;
         record_event(&mut tx, volume, EventType::Create, id, now).await?;

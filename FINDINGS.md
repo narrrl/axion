@@ -59,6 +59,27 @@ never creates the volume on its own.
   so IDs cannot be probed.
 - `move-multiple` answers `Code: 1001` with one `Response` per link.
 
+### Upload and download protocol details (M3)
+
+- The SDK derives the verification code two ways: the block path asks
+  `…/verification`, the small-upload path takes the last 32 bytes of the
+  content key packet itself (`client.rs` `small_upload_body`). A server must
+  make both agree; this one serves the packet tail from `verification`.
+- An expired upload grant is only re-requested on HTTP 404 or code 2501
+  (`is_expired_upload_token`). A 401 or 403 from storage ends the upload.
+  Downloads accept 401, 403 and 404 as "expired" (`is_expired_block_url`).
+- Small uploads are off by default (`with_small_file_upload`).
+  proton-drive-linux and proton-stream turn them on, so a server for those
+  apps needs `files/small` and `revisions/small`.
+- The SDK recovers a stuck draft only when the conflict's `Details` carry
+  `ConflictDraftRevisionID` and `ConflictDraftClientUID`, and only its own
+  (matching client UID) unless told to override. Without those fields, an
+  interrupted upload blocks its name until someone deletes the draft.
+- Revision restore: the SDK treats both `1000` and HTTP `202` as success.
+- `GET …/revisions/{rid}?NoBlockUrls=true` must not carry non-null fields the
+  SDK's `BlockDto` requires; the SDK reads it with a block-less DTO for that
+  reason. Listing pages are 50 blocks, fetched up to 6 at a time.
+
 ## Performance
 
 ### Folder creation costs about 0.4 s in the client
@@ -70,6 +91,14 @@ generation.
 
 Worth profiling in `proton-drive-rs`, in release as well as debug, before
 blaming the network for slow bulk folder creation in the apps.
+
+### A small file costs five round trips on the block path
+
+Seen in M3. The block path costs, per file: draft create, verification,
+one `POST blocks` per batch of ready blocks, one storage POST per block,
+and the seal: at least 5 round trips even for a tiny file. The
+small-upload path is one request. For apps syncing many small files,
+enabling small uploads is the single largest latency win.
 
 ## Robustness
 

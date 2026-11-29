@@ -13,8 +13,9 @@ publish.workspace = true
 psh-domain.workspace = true
 psh-srp.workspace = true
 psh-wire.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["multipart"] }
 base64.workspace = true
+bytes.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +24,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 psh-store.workspace = true
+psh-blobs.workspace = true
 psh-domain = { workspace = true, features = ["testing"] }
 tokio.workspace = true
 

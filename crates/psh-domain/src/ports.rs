@@ -7,9 +7,15 @@
 use async_trait::async_trait;
 
 use crate::Result;
-use crate::ids::{EventId, HandshakeId, LinkId, SessionUid, ShareId, UserId, VolumeId};
+use bytes::Bytes;
+
+use crate::ids::{
+    BlockId, EventId, HandshakeId, LinkId, RevisionId, SessionUid, ShareId, UserId, VolumeId,
+};
 use crate::model::drive::{
-    Event, HashAvailability, Link, Move, NewFolder, NewVolume, Rename, Share, Volume,
+    Block, BlockUpload, Copy, Event, HashAvailability, Link, Move, NewBlock, NewFile, NewFolder,
+    NewRevision, NewThumbnail, NewVolume, Rename, Revision, Seal, SealedContent, Share, Thumbnail,
+    Volume,
 };
 use crate::model::{Address, AddressKey, Handshake, NewAccount, Session, User, UserKey};
 use crate::secret::TokenHash;
@@ -149,6 +155,199 @@ pub trait DriveStore: Send + Sync {
         cursor: &EventId,
         limit: usize,
     ) -> Result<Option<(Vec<Event>, bool)>>;
+}
+
+/// Files, revisions and block metadata.
+///
+/// Like [`DriveStore`], every mutation that clients can observe appends its
+/// volume event in the same transaction. Rules that need that transaction
+/// live here: a file has at most one draft and one active revision, blocks
+/// are only added to drafts, a revision is sealed only once all its blocks
+/// are stored, and used space moves with sealed content.
+#[async_trait]
+pub trait FileStore: Send + Sync {
+    /// Create a draft file with an empty draft revision under an active
+    /// folder. [`Error::NameConflict`] names the link in the way.
+    ///
+    /// [`Error::NameConflict`]: crate::Error::NameConflict
+    async fn create_file(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        file: &NewFile,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Open a draft revision on an active file. `revision.current` must be
+    /// the active revision ([`Error::StaleState`] otherwise); an open draft is
+    /// [`Error::DraftExists`].
+    ///
+    /// [`Error::StaleState`]: crate::Error::StaleState
+    /// [`Error::DraftExists`]: crate::Error::DraftExists
+    async fn create_revision(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &NewRevision,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Create a file and seal its first revision with `content`, whose
+    /// payloads are already stored.
+    async fn create_sealed_file(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        file: &NewFile,
+        content: &SealedContent,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Add a revision to an active file and seal it with `content`, as
+    /// [`create_revision`](Self::create_revision) then
+    /// [`seal_revision`](Self::seal_revision) in one step.
+    async fn create_sealed_revision(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        current: &RevisionId,
+        content: &SealedContent,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// A revision of a file, with its thumbnails.
+    async fn revision(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+    ) -> Result<Option<Revision>>;
+
+    /// All revisions of a file, newest first.
+    async fn revisions(&self, volume: &VolumeId, link: &LinkId) -> Result<Vec<Revision>>;
+
+    /// Content blocks of a revision from `from_index` on, in index order.
+    async fn blocks(
+        &self,
+        revision: &RevisionId,
+        from_index: u32,
+        limit: usize,
+    ) -> Result<Vec<Block>>;
+
+    /// Record blocks and thumbnails a client is about to upload to a draft
+    /// revision of `link`. A block index or thumbnail type given again
+    /// replaces the earlier entry and keeps its ID, so the IDs returned (in
+    /// request order) may differ from those passed in. Fails with
+    /// [`Error::QuotaExceeded`] when the user's sealed content plus all their
+    /// draft blocks would exceed their quota.
+    ///
+    /// [`Error::QuotaExceeded`]: crate::Error::QuotaExceeded
+    async fn prepare_blocks(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        blocks: &[NewBlock],
+        thumbnails: &[NewThumbnail],
+    ) -> Result<(Vec<BlockId>, Vec<BlockId>)>;
+
+    /// What is needed to accept the payload of block `id`.
+    async fn block_upload(&self, id: &BlockId) -> Result<Option<BlockUpload>>;
+
+    /// Mark a block's payload as stored. `false` when the block no longer
+    /// exists, in which case the caller deletes the payload it just wrote.
+    async fn mark_stored(&self, id: &BlockId) -> Result<bool>;
+
+    /// Seal a draft revision: it becomes the active one, the previous active
+    /// revision becomes obsolete, and a draft file becomes active.
+    async fn seal_revision(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        seal: &Seal,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Delete a draft or obsolete revision. The active one cannot be deleted.
+    async fn delete_revision(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+    ) -> Result<()>;
+
+    /// Make an obsolete revision the active one again.
+    async fn restore_revision(
+        &self,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Copy an active link from `source` into `target` (both volumes of the
+    /// same user) as `new_id`. A file's copy gets its active revision,
+    /// sharing the block payloads; a folder's copy gets its active subtree.
+    /// The target parent must be an active folder, outside the copied
+    /// subtree, with the name free. Used space grows by the copied content.
+    async fn copy_link(
+        &self,
+        source: &VolumeId,
+        target: &VolumeId,
+        change: &Copy,
+        new_id: &LinkId,
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Delete a draft file and everything in it.
+    async fn delete_draft(&self, volume: &VolumeId, link: &LinkId) -> Result<()>;
+
+    /// Thumbnails of sealed revisions in `volume` among `ids`, in request
+    /// order. Unknown IDs and draft thumbnails are left out.
+    async fn thumbnails(&self, volume: &VolumeId, ids: &[BlockId]) -> Result<Vec<Thumbnail>>;
+
+    /// Encrypted size of the active revisions of all files below `folder`,
+    /// and how many active links are below it.
+    async fn descendants_size(&self, volume: &VolumeId, folder: &LinkId) -> Result<(i64, i64)>;
+
+    /// Up to `limit` payloads whose metadata is gone.
+    async fn orphan_blobs(&self, limit: usize) -> Result<Vec<BlockId>>;
+
+    /// Forget orphans whose payloads have been deleted.
+    async fn forget_orphans(&self, ids: &[BlockId]) -> Result<()>;
+}
+
+impl std::fmt::Debug for dyn FileStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn FileStore")
+    }
+}
+
+/// Encrypted block payloads, keyed by block ID.
+///
+/// The bytes are opaque: clients encrypt and sign every block, so the store
+/// never interprets them. Metadata (which revision a block belongs to, its
+/// hash and size) lives in the drive store; this port only holds payloads.
+/// `put` must be atomic: a reader sees the whole payload or none of it.
+#[async_trait]
+pub trait BlobStore: Send + Sync {
+    /// Store `data` under `id`, replacing any earlier payload.
+    async fn put(&self, id: &BlockId, data: Bytes) -> Result<()>;
+
+    async fn get(&self, id: &BlockId) -> Result<Option<Bytes>>;
+
+    /// Remove a payload. Returns whether one existed.
+    async fn delete(&self, id: &BlockId) -> Result<bool>;
+}
+
+impl std::fmt::Debug for dyn BlobStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn BlobStore")
+    }
 }
 
 /// The account and session ports, as one object.

@@ -1,0 +1,25 @@
+[package]
+name = "psh-blobs"
+description = "Block payload storage for proton-drive-selfhosted"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+psh-domain.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+hex.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

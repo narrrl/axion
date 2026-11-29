@@ -11,6 +11,8 @@ use psh_domain::ports::AccountStore;
 use psh_domain::services::account::AccountService;
 use psh_domain::services::auth::{AuthConfig, AuthService};
 use psh_domain::services::drive::DriveService;
+use psh_domain::services::files::FileService;
+use psh_domain::storage_token::StorageTokens;
 use psh_domain::testing::{client_proofs, test_account};
 use psh_domain::time::SystemClock;
 use serde_json::{Value, json};
@@ -38,7 +40,16 @@ async fn app() -> axum::Router {
     router(AppState {
         auth,
         drive: DriveService::new(store.clone(), store.clone(), Arc::new(SystemClock)),
+        files: FileService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            Arc::new(psh_blobs::MemoryBlobs::new()),
+            StorageTokens::new([2; 32]),
+            Arc::new(SystemClock),
+        ),
         accounts: AccountService::new(store),
+        public_url: None,
         info: ServerInfo::default(),
         health: None,
     })
@@ -460,4 +471,106 @@ async fn events_page_from_a_cursor() {
         .await;
     assert_eq!(lost["Refresh"], true);
     assert_eq!(lost["EventID"], page["EventID"]);
+}
+
+impl Signed {
+    /// Create a draft file; returns `(link, revision)`.
+    async fn draft(&self, volume: &str, parent: &str, client: &str) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/drive/v2/volumes/{volume}/files"),
+            Some(json!({
+                "ParentLinkID": parent, "Name": ARMORED, "Hash": "f".repeat(64),
+                "NodeKey": ARMORED, "NodePassphrase": ARMORED,
+                "NodePassphraseSignature": ARMORED, "MIMEType": "text/plain",
+                "ContentKeyPacket": BASE64.encode([7u8; 64]),
+                "ContentKeyPacketSignature": ARMORED,
+                "SignatureAddress": "alice@example.test", "ClientUID": client,
+                "IntendedUploadSize": 10,
+            })),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_draft_in_the_way_names_its_revision_and_client() {
+    let s = Signed::new().await;
+    let (volume, root) = s.volume().await;
+    let (status, created) = s.draft(&volume, &root, "client-1").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let link = created["File"]["ID"].as_str().unwrap();
+    let revision = created["File"]["RevisionID"].as_str().unwrap();
+
+    let (status, clash) = s.draft(&volume, &root, "client-2").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(clash["Code"], 2500);
+    let details = &clash["Details"];
+    assert_eq!(details["ConflictLinkID"], link);
+    assert_eq!(details["ConflictRevisionID"], Value::Null);
+    assert_eq!(details["ConflictDraftRevisionID"], revision);
+    assert_eq!(details["ConflictDraftClientUID"], "client-1");
+
+    // The verification code is the content key packet's last 32 bytes.
+    let (status, verification) = s
+        .call(
+            "GET",
+            &format!("/drive/v2/volumes/{volume}/links/{link}/revisions/{revision}/verification"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verification}");
+    assert_eq!(verification["VerificationCode"], BASE64.encode([7u8; 32]));
+}
+
+#[tokio::test]
+async fn upload_links_point_at_this_server() {
+    let s = Signed::new().await;
+    let (volume, root) = s.volume().await;
+    let (_, created) = s.draft(&volume, &root, "client-1").await;
+    let (_, addresses) = s.call("GET", "/core/v4/addresses", None).await;
+    let (status, links) = s
+        .call(
+            "POST",
+            "/drive/blocks",
+            Some(json!({
+                "AddressID": addresses["Addresses"][0]["ID"], "VolumeID": volume,
+                "LinkID": created["File"]["ID"], "RevisionID": created["File"]["RevisionID"],
+                "BlockList": [{"Index": 1, "Size": 10, "EncSignature": ARMORED,
+                    "Hash": BASE64.encode([0u8; 32]),
+                    "Verifier": {"Token": BASE64.encode([0u8; 32])}}],
+                "ThumbnailList": [{"Size": 5, "Type": 1, "Hash": BASE64.encode([1u8; 32])}],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{links}");
+    let upload = &links["UploadLinks"][0];
+    assert_eq!(upload["Index"], 1);
+    assert!(
+        upload["BareURL"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://localhost/storage/blocks/")
+    );
+    assert_eq!(links["ThumbnailLinks"][0]["ThumbnailType"], 1);
+}
+
+#[tokio::test]
+async fn storage_rejects_bad_tokens_without_a_session() {
+    let app = app().await;
+    let block = "unknown-block";
+    // No app version and no session: storage requests carry neither.
+    let (status, _, body) = Call::new("GET", &format!("/storage/blocks/{block}"))
+        .without_app_version()
+        .send(&app)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let mut forged = Call::new("GET", &format!("/storage/blocks/{block}")).without_app_version();
+    forged
+        .headers
+        .push(("pm-storage-token", "9999999999.AAAA".into()));
+    let (status, _, body) = forged.send(&app).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["Code"], 2011);
 }

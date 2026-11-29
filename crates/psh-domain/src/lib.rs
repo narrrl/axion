@@ -19,6 +19,7 @@ pub mod model;
 pub mod ports;
 pub mod secret;
 pub mod services;
+pub mod storage_token;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod time;

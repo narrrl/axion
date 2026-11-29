@@ -23,6 +23,11 @@ pub struct Config {
 #[serde(deny_unknown_fields, default)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
+    /// The URL clients use to reach this server, e.g.
+    /// `https://drive.example.org/`. Block storage URLs handed to clients are
+    /// built from it. Unset, they follow each request's `Host` and
+    /// `X-Forwarded-Proto` headers, which suits a single reverse proxy.
+    pub public_url: Option<String>,
     /// How long in-flight requests get to finish on shutdown.
     #[serde(with = "humantime_serde")]
     pub shutdown_grace: Duration,
@@ -31,7 +36,7 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StorageConfig {
-    /// Holds `psh.sqlite` and, later, block data.
+    /// Holds `psh.sqlite` and `blocks/`, the encrypted block payloads.
     pub data_dir: PathBuf,
 }
 
@@ -73,6 +78,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            public_url: None,
             shutdown_grace: Duration::from_secs(10),
         }
     }
@@ -128,6 +134,10 @@ impl Config {
 
     pub fn database_path(&self) -> PathBuf {
         self.storage.data_dir.join("psh.sqlite")
+    }
+
+    pub fn blocks_path(&self) -> PathBuf {
+        self.storage.data_dir.join("blocks")
     }
 }
 

@@ -73,6 +73,7 @@ fn new_volume(user: &UserId, address: &psh_domain::model::Address) -> NewVolume 
                 node_hash_key: "root hash key".into(),
                 xattr: None,
             }),
+            file: None,
         },
     }
 }
@@ -181,7 +182,7 @@ async fn sibling_names_are_unique() {
             T0,
         )
         .await;
-    assert!(matches!(clash, Err(Error::NameConflict { existing }) if existing == first));
+    assert!(matches!(clash, Err(Error::NameConflict(c)) if c.link_id == first));
 
     // The same name is fine in another folder.
     f.mkdir(&first, 1).await;
@@ -264,7 +265,7 @@ async fn rename_checks_the_original_hash_and_conflicts() {
         .store
         .rename(&f.volume, &a, &rename(hash(2), Some(hash(1))), T0)
         .await;
-    assert!(matches!(clash, Err(Error::NameConflict { .. })));
+    assert!(matches!(clash, Err(Error::NameConflict(_))));
 
     f.store
         .rename(&f.volume, &a, &rename(hash(3), Some(hash(1))), T0)
@@ -307,7 +308,7 @@ async fn moves_keep_the_tree_acyclic() {
         .store
         .move_link(&f.volume, &f.move_to(&b, &f.root, 3), T0)
         .await;
-    assert!(matches!(clash, Err(Error::NameConflict { existing }) if existing == c));
+    assert!(matches!(clash, Err(Error::NameConflict(conflict)) if conflict.link_id == c));
 }
 
 #[tokio::test]

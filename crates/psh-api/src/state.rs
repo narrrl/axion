@@ -3,6 +3,7 @@ use std::sync::Arc;
 use psh_domain::services::account::AccountService;
 use psh_domain::services::auth::AuthService;
 use psh_domain::services::drive::DriveService;
+use psh_domain::services::files::FileService;
 
 /// Static facts about this server, for `x/v1/capabilities` and logs.
 #[derive(Debug, Clone)]
@@ -31,6 +32,12 @@ pub struct AppState {
     pub auth: AuthService,
     pub accounts: AccountService,
     pub drive: DriveService,
+    pub files: FileService,
+    /// The base URL clients reach this server at, e.g.
+    /// `https://drive.example.org/`. Storage URLs are built from it. When
+    /// unset, it is derived from each request's `Host` and
+    /// `X-Forwarded-Proto` headers.
+    pub public_url: Option<Arc<str>>,
     pub info: ServerInfo,
     pub health: Option<Arc<dyn Health>>,
 }

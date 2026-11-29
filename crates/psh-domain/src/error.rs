@@ -1,7 +1,7 @@
 //! Domain errors. `psh-api` maps each variant to an HTTP status and a Proton
 //! response code; nothing else should need to.
 
-use crate::ids::LinkId;
+use crate::model::drive::Conflict;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -24,10 +24,19 @@ pub enum Error {
     NotFound(&'static str),
     #[error("{0} already exists")]
     AlreadyExists(String),
-    /// A sibling already holds the name. Carries the sibling so clients can
-    /// resolve the conflict.
+    /// A sibling already holds the name. Carries the sibling (and its
+    /// revisions, for files) so clients can resolve the conflict.
     #[error("a node with this name already exists")]
-    NameConflict { existing: LinkId },
+    NameConflict(Box<Conflict>),
+    /// The file already has a draft revision open.
+    #[error("a draft revision already exists")]
+    DraftExists(Box<Conflict>),
+    /// The caller may not do this, e.g. a storage token for another block.
+    #[error("{0}")]
+    PermissionDenied(String),
+    /// The account's storage quota does not fit the upload.
+    #[error("not enough storage space")]
+    QuotaExceeded,
     /// The client acted on state that changed under it (e.g. a stale
     /// `OriginalHash`); it should refetch and retry.
     #[error("{0}")]

@@ -173,6 +173,7 @@ impl DriveService {
                     node_hash_key: request.folder_hash_key,
                     xattr: None,
                 }),
+                file: None,
             },
             volume: volume.clone(),
         };
@@ -513,7 +514,7 @@ fn validate_move(mut change: Move) -> Result<Move> {
     Ok(change)
 }
 
-fn batch_size(len: usize) -> Result<()> {
+pub(crate) fn batch_size(len: usize) -> Result<()> {
     if len == 0 {
         return Err(Error::invalid("the batch is empty"));
     }
@@ -537,7 +538,7 @@ pub fn name_hash(value: &str) -> Result<String> {
 
 /// An ASCII-armored OpenPGP value of reasonable size. The server cannot
 /// check more than the shape: the contents are encrypted.
-fn armored(field: &str, value: &str) -> Result<()> {
+pub(crate) fn armored(field: &str, value: &str) -> Result<()> {
     if !value.trim_start().starts_with("-----BEGIN PGP ") {
         return Err(Error::invalid(format!(
             "{field} must be ASCII-armored OpenPGP"
@@ -549,7 +550,7 @@ fn armored(field: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn email(field: &str, value: &str) -> Result<()> {
+pub(crate) fn email(field: &str, value: &str) -> Result<()> {
     if value.is_empty() || value.len() > MAX_EMAIL_LEN || !value.contains('@') {
         return Err(Error::invalid(format!("{field} is not an email address")));
     }

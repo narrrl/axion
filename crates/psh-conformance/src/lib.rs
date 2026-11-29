@@ -65,12 +65,19 @@ impl Instance {
 
     /// Provision `username` with `password`.
     pub async fn create_user(&self, username: &str, password: &str) {
+        self.create_user_with_quota(username, password, 5 << 30)
+            .await;
+    }
+
+    /// As [`create_user`](Self::create_user), with `max_space` bytes of
+    /// storage.
+    pub async fn create_user_with_quota(&self, username: &str, password: &str, max_space: i64) {
         let spec = AccountSpec {
             username: username.into(),
             email: format!("{username}@conformance.test"),
             display_name: username.into(),
             password: Zeroizing::new(password.into()),
-            max_space: 5 << 30,
+            max_space,
         };
         let account = tokio::task::spawn_blocking(move || {
             psh_provision::build_account(&spec, SystemClock.now())
