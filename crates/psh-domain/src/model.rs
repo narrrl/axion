@@ -5,6 +5,7 @@
 //! and hands them back; it never holds a passphrase.
 
 pub mod drive;
+pub mod extensions;
 pub mod public_links;
 pub mod sharing;
 

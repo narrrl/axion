@@ -20,6 +20,7 @@ use crate::model::drive::{
     PhotoTransfer, Rename, Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto,
     TimelineQuery, TrashedLink, Volume,
 };
+use crate::model::extensions::{SearchIndex, SearchIndexWrite};
 use crate::model::public_links::{
     Bookmark, PublicHandshake, PublicSession, ShareUrl, ShareUrlSettings,
 };
@@ -435,6 +436,43 @@ pub trait DeviceStore: Send + Sync {
 
     /// Delete a device, its share and everything under its top folder.
     async fn delete_device(&self, id: &DeviceId, now: UnixTime) -> Result<()>;
+}
+
+/// Search indexes clients sync through `x/v1/search-indexes`.
+#[async_trait]
+pub trait SearchIndexStore: Send + Sync {
+    /// The user's indexes, by name.
+    async fn search_indexes(&self, user: &UserId) -> Result<Vec<SearchIndex>>;
+
+    async fn search_index(&self, user: &UserId, name: &str) -> Result<Option<SearchIndex>>;
+
+    /// Record a new revision of an index, creating it at revision 1. Fails
+    /// with [`Error::StaleState`](crate::Error::StaleState) when the index is
+    /// not at `expected_revision` (0: absent), and with
+    /// [`Error::IncompatibleState`](crate::Error::IncompatibleState) when a
+    /// new index would pass `max_count`. The blob a write replaces is queued
+    /// for the orphan sweep.
+    async fn put_search_index(
+        &self,
+        user: &UserId,
+        write: &SearchIndexWrite,
+        now: UnixTime,
+    ) -> Result<SearchIndex>;
+
+    /// Delete an index, queueing its blob for the orphan sweep. With
+    /// `expected_revision`, fails with `StaleState` when the index moved on.
+    async fn delete_search_index(
+        &self,
+        user: &UserId,
+        name: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<()>;
+}
+
+impl std::fmt::Debug for dyn SearchIndexStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn SearchIndexStore")
+    }
 }
 
 impl std::fmt::Debug for dyn TrashStore {

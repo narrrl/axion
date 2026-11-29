@@ -256,6 +256,15 @@ only against a self-hosted instance.
 The server never sees plaintext names or content, so it cannot index them
 without breaking end-to-end encryption. The design is a client-built index:
 apps index locally, encrypt the index with a key only they hold, and sync it
-through an `x/v1` blob endpoint, so search works across devices without
+through `x/v1/search-indexes`, so search works across devices without
 trusting the server. A server-side indexer holding an unlocked key would be
 an explicit per-account opt-in, never a default.
+
+`SearchIndexService` keeps each index as one blob in the blob store and a
+`search_indexes` row with its name, size and revision. A write stores the
+new blob first, under a fresh ID, then moves the row to it in one
+transaction that checks the revision the client read; a refused write
+deletes its blob again. Triggers queue a replaced or deleted index's blob
+in `orphan_blobs`, so the same sweep that removes deleted blocks removes
+it, including when the user is deleted. Which key encrypts an index, and
+how it is split or merged, is up to the apps.

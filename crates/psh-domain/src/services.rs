@@ -9,6 +9,7 @@ pub mod drive;
 pub mod files;
 pub mod photos;
 pub mod public_links;
+pub mod search_indexes;
 pub mod sharing;
 pub mod trash;
 

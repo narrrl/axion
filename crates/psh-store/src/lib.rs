@@ -15,6 +15,7 @@ mod drive;
 mod files;
 mod photos;
 mod public_links;
+mod search_indexes;
 mod sessions;
 mod sharing;
 mod trash;

@@ -302,4 +302,17 @@ Notes:
 | Endpoint | State |
 |---|---|
 | `GET x/v1/capabilities` | ✅ |
+| `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
 | `GET healthz` | ✅ |
+
+Notes:
+
+- The SDK has no client for `x/v1`; the conformance tests call these
+  endpoints through its authenticated `ApiHttpClient`, as an app would.
+- Search indexes are opaque, client-encrypted blobs, at most 32 MiB each
+  and 16 per user (`MaxSize` and `MaxCount` in the listing). The content
+  travels base64 in `Data`. A `PUT` carries the `Revision` the client last
+  read (0 to create); any other value is `2000`, and so is a `DELETE` with
+  a stale `?Revision=`. Names are 1 to 64 of `A-Z a-z 0-9 . _ -` and are
+  visible to the server, so clients should pick generic ones. A replaced or
+  deleted index's blob goes to the orphan sweep.

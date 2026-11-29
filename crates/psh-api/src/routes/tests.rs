@@ -15,6 +15,7 @@ use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
+use psh_domain::services::search_indexes::SearchIndexService;
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
@@ -93,6 +94,11 @@ async fn app() -> axum::Router {
             store.clone(),
             store.clone(),
             store.clone(),
+            Arc::new(SystemClock),
+        ),
+        search_indexes: SearchIndexService::new(
+            store.clone(),
+            Arc::new(psh_blobs::MemoryBlobs::new()),
             Arc::new(SystemClock),
         ),
         accounts: AccountService::new(store),

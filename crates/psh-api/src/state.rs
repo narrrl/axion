@@ -7,6 +7,7 @@ use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::PublicLinkService;
+use psh_domain::services::search_indexes::SearchIndexService;
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 
@@ -43,6 +44,7 @@ pub struct AppState {
     pub public_links: PublicLinkService,
     pub trash: TrashService,
     pub devices: DeviceService,
+    pub search_indexes: SearchIndexService,
     /// The base URL clients reach this server at, e.g.
     /// `https://drive.example.org/`. Storage URLs are built from it. When
     /// unset, it is derived from each request's `Host` and

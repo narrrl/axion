@@ -17,6 +17,7 @@ use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
+use psh_domain::services::search_indexes::SearchIndexService;
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
@@ -44,6 +45,7 @@ pub struct Services {
     pub public_links: PublicLinkService,
     pub trash: TrashService,
     pub devices: DeviceService,
+    pub search_indexes: SearchIndexService,
     pub admin: AdminService,
     public_url: Option<Arc<str>>,
 }
@@ -80,7 +82,7 @@ impl Services {
             arc.clone(),
             arc.clone(),
             arc.clone(),
-            blobs,
+            blobs.clone(),
             StorageTokens::new(storage_key),
             Arc::new(SystemClock),
         );
@@ -116,6 +118,7 @@ impl Services {
                 arc.clone(),
                 Arc::new(SystemClock),
             ),
+            search_indexes: SearchIndexService::new(arc.clone(), blobs, Arc::new(SystemClock)),
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),
@@ -135,6 +138,7 @@ impl Services {
             public_links: self.public_links.clone(),
             trash: self.trash.clone(),
             devices: self.devices.clone(),
+            search_indexes: self.search_indexes.clone(),
             public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),

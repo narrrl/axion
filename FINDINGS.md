@@ -14,8 +14,12 @@ cannot sign its own modulus, so it serves one of Proton's published, signed
 moduli verbatim. The modulus is a public parameter; this gives Proton no
 access to anything, and each user's verifier stays on the server.
 
-Possible SDK change: a `trusted_modulus_key` option on
-`ProtonClientConfiguration` so an instance can use its own modulus.
+The SDK branch `fix/selfhosted-findings` adds
+`ProtonClientConfiguration::with_trusted_modulus_key`, checked at sign-in
+and for public links. Using it here needs more than serving another
+modulus: each user's verifier is computed over N, so the modulus has to be
+recorded per user (or per instance before the first user), and `psh user
+create` derives verifiers with the SDK, which must trust the key too.
 
 ### TLS accepts only publicly trusted certificates
 
@@ -23,7 +27,10 @@ The SDK uses reqwest with rustls and `webpki-roots`, with no pinning. Plain
 `http://` works; self-signed certificates are rejected. Deployments need a
 public certificate (the compose file puts Caddy in front).
 
-Possible SDK change: an extra root CA or the platform verifier.
+The SDK branch `fix/selfhosted-findings` adds
+`ProtonClientConfiguration::with_extra_root_certificate` for PEM roots on
+top of the web PKI ones, so an instance behind a private CA works without a
+public certificate once the apps expose the setting.
 
 ### No sign-up endpoint
 
