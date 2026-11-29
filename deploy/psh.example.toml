@@ -34,3 +34,9 @@ refresh_token_ttl = "180days"
 # "pretty" for terminals, "json" for log collectors.
 format = "pretty"
 filter = "info,sqlx=warn,pgp=error"
+
+[metrics]
+# Serve Prometheus metrics at /metrics on this address. Keep it private
+# (loopback or an internal network): the counters describe the whole
+# instance. Unset, no metrics listener runs.
+# listen = "127.0.0.1:9464"

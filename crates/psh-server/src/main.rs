@@ -157,8 +157,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         "starting proton-drive-selfhosted"
     );
     let running = server::spawn(services.clone(), config.server.listen).await?;
+    let metrics = match config.metrics.listen {
+        Some(listen) => Some(server::spawn_metrics(&services, listen).await?),
+        None => None,
+    };
     server::shutdown_signal().await;
     tracing::info!("shutting down");
+    if let Some(metrics) = metrics {
+        metrics.stop().await?;
+    }
     match tokio::time::timeout(config.server.shutdown_grace, running.stop()).await {
         Ok(result) => result?,
         Err(_) => tracing::warn!("in-flight requests did not finish in time"),

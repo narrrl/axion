@@ -246,7 +246,19 @@ share passphrase and the shared node's passphrase and name
   from one database snapshot. It leaves out usernames, emails, the
   instance's domain and address, IDs, tokens and keys.
 
-Planned: Prometheus `/metrics`, OpenTelemetry export, and fault-injection
+- Prometheus metrics at `/metrics` on a separate listener
+  (`metrics.listen`, off by default; never the API port, since the
+  counters describe the whole instance). The request log records each
+  request into `psh_api::metrics::Metrics`: `psh_http_requests_total` by
+  method, route template, status and Proton code;
+  `psh_http_request_duration_seconds` per route; request and response
+  bytes per route from `Content-Length`. Requests that match no route are
+  counted under `unmatched`. Each scrape also reads the `psh diagnose`
+  counters as `psh_instance_objects{counter=…}`. The registry is a mutex
+  over ordered maps: label sets are bounded by the route table, and the
+  lock is held for a few map updates per request.
+
+Planned: OpenTelemetry export, and fault-injection
 profiles (latency presets, 429/503 with `Retry-After`, token expiry, event
 delays) that mirror the proton-drive-linux simulation's fault catalogue.
 

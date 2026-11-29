@@ -43,7 +43,10 @@ pub fn router(state: AppState) -> Router {
         .merge(ext::health_routes())
         .merge(storage::routes())
         .merge(api)
-        .layer(middleware::from_fn(log_requests))
+        .layer(middleware::from_fn_with_state(
+            state.metrics.clone(),
+            log_requests,
+        ))
         .with_state(state)
 }
 

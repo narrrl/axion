@@ -11,9 +11,11 @@
 
 pub mod error;
 pub mod extract;
+pub mod metrics;
 mod observe;
 mod routes;
 pub mod state;
 
+pub use metrics::{Metrics, metrics_router};
 pub use routes::router;
 pub use state::{AppState, ServerInfo};

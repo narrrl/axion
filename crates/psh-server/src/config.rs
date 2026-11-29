@@ -17,6 +17,7 @@ pub struct Config {
     pub instance: InstanceConfig,
     pub auth: AuthTtls,
     pub log: LogConfig,
+    pub metrics: MetricsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +73,15 @@ pub struct LogConfig {
     pub format: LogFormat,
     /// `tracing` filter directives; `RUST_LOG` overrides.
     pub filter: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MetricsConfig {
+    /// Where to serve Prometheus metrics at `/metrics`, e.g.
+    /// `127.0.0.1:9464`. Unset, no metrics listener runs. Keep it off the
+    /// public API address: the counters describe the whole instance.
+    pub listen: Option<SocketAddr>,
 }
 
 impl Default for ServerConfig {

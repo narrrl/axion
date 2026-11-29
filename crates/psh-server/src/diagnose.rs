@@ -44,6 +44,7 @@ pub struct ConfigSummary {
     pub refresh_token_ttl_seconds: u64,
     pub default_quota: String,
     pub log_format: String,
+    pub metrics_enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +83,7 @@ pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Repo
             refresh_token_ttl_seconds: config.auth.refresh_token_ttl.as_secs(),
             default_quota: config.instance.default_quota.clone(),
             log_format: format!("{:?}", config.log.format).to_lowercase(),
+            metrics_enabled: config.metrics.listen.is_some(),
         },
         database: Database {
             engine: stats.database,

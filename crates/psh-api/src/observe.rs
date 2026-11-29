@@ -9,14 +9,16 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use axum::extract::{MatchedPath, Request};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::HeaderValue;
+use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::Next;
 use axum::response::Response;
 use psh_wire::Code;
 use tracing::Instrument;
 
 use crate::extract::{APP_VERSION_HEADER, header};
+use crate::metrics::{Metrics, Observation, UNMATCHED};
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
@@ -24,7 +26,11 @@ pub const REQUEST_ID_HEADER: &str = "x-request-id";
 #[derive(Debug, Clone, Default)]
 pub struct SessionSlot(pub Arc<OnceLock<String>>);
 
-pub async fn log_requests(mut request: Request, next: Next) -> Response {
+pub async fn log_requests(
+    State(metrics): State<Metrics>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
     let route = request
@@ -39,6 +45,7 @@ pub async fn log_requests(mut request: Request, next: Next) -> Response {
     let app = header(request.headers(), APP_VERSION_HEADER)
         .unwrap_or("-")
         .to_owned();
+    let request_bytes = content_length(request.headers());
     let slot = SessionSlot::default();
     request.extensions_mut().insert(slot.clone());
 
@@ -52,8 +59,18 @@ pub async fn log_requests(mut request: Request, next: Next) -> Response {
         None if response.status().is_success() => Code::SUCCESS.0,
         None => 0,
     };
+    let elapsed = started.elapsed();
+    metrics.record(&Observation {
+        method: method.as_str(),
+        route: route.as_deref().unwrap_or(UNMATCHED),
+        status,
+        code,
+        elapsed,
+        request_bytes,
+        response_bytes: content_length(response.headers()),
+    });
     let session = slot.0.get().map_or("-", String::as_str);
-    let latency_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let latency_ms = (elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
     span.in_scope(|| match &route {
         Some(route) => tracing::info!(
             %method, %route, status, code, latency_ms, %session, %app, "handled"
@@ -67,6 +84,10 @@ pub async fn log_requests(mut request: Request, next: Next) -> Response {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
     response
+}
+
+fn content_length(headers: &axum::http::HeaderMap) -> Option<u64> {
+    headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
 }
 
 /// Replace path segments that look like IDs or tokens with `{id}`.

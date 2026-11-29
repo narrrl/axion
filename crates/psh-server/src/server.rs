@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use psh_api::state::Health;
-use psh_api::{AppState, ServerInfo};
+use psh_api::{AppState, Metrics, ServerInfo};
 use psh_domain::ids::random_bytes;
 use psh_domain::services::account::AccountService;
 use psh_domain::services::admin::AdminService;
@@ -49,6 +49,8 @@ pub struct Services {
     pub search_indexes: SearchIndexService,
     pub diagnostics: DiagnosticsService,
     pub admin: AdminService,
+    /// Request metrics the API records and `/metrics` serves.
+    pub metrics: Metrics,
     public_url: Option<Arc<str>>,
 }
 
@@ -122,6 +124,7 @@ impl Services {
             ),
             search_indexes: SearchIndexService::new(arc.clone(), blobs, Arc::new(SystemClock)),
             diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
+            metrics: Metrics::default(),
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),
@@ -145,7 +148,17 @@ impl Services {
             public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
+            metrics: self.metrics.clone(),
         })
+    }
+
+    /// `/metrics`, for the metrics listener.
+    pub fn metrics_router(&self) -> axum::Router {
+        psh_api::metrics_router(
+            self.metrics.clone(),
+            Some(self.diagnostics.clone()),
+            ServerInfo::default(),
+        )
     }
 }
 
@@ -180,8 +193,7 @@ impl Running {
 /// Bind and serve in the background until [`Running::stop`].
 pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Running> {
     let listener = TcpListener::bind(listen).await?;
-    let addr = listener.local_addr()?;
-    let (shutdown, mut stopped) = tokio::sync::watch::channel(false);
+    let (shutdown, stopped) = tokio::sync::watch::channel(false);
 
     let purger = services.auth.clone();
     let visitors = services.public_links.clone();
@@ -227,7 +239,28 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
         }
     });
 
-    let router = services.router();
+    let running = serve(services.router(), listener, shutdown, stopped)?;
+    tracing::info!(addr = %running.addr, "listening");
+    Ok(running)
+}
+
+/// Serve `/metrics` on its own listener until [`Running::stop`]. Keep it off
+/// the public API port: it describes the whole instance.
+pub async fn spawn_metrics(services: &Services, listen: SocketAddr) -> std::io::Result<Running> {
+    let listener = TcpListener::bind(listen).await?;
+    let (shutdown, stopped) = tokio::sync::watch::channel(false);
+    let running = serve(services.metrics_router(), listener, shutdown, stopped)?;
+    tracing::info!(addr = %running.addr, "serving metrics");
+    Ok(running)
+}
+
+fn serve(
+    router: axum::Router,
+    listener: TcpListener,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) -> std::io::Result<Running> {
+    let addr = listener.local_addr()?;
     let task = tokio::spawn(async move {
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -235,7 +268,6 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
             })
             .await
     });
-    tracing::info!(%addr, "listening");
     Ok(Running {
         addr,
         shutdown,

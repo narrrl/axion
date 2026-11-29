@@ -304,9 +304,14 @@ Notes:
 | `GET x/v1/capabilities` | ✅ |
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
 | `GET healthz` | ✅ |
+| `GET metrics` (metrics listener only) | ✅ |
 
 Notes:
 
+- `/metrics` is served only on `metrics.listen`, a separate listener, never
+  on the API port. Labels are route templates, status and Proton code, so
+  they carry no IDs or names; `metrics.rs` in the conformance suite checks
+  that SDK traffic shows up there and that the API port does not serve it.
 - The SDK has no client for `x/v1`; the conformance tests call these
   endpoints through its authenticated `ApiHttpClient`, as an app would.
 - Search indexes are opaque, client-encrypted blobs, at most 32 MiB each

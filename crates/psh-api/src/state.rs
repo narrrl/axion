@@ -52,4 +52,6 @@ pub struct AppState {
     pub public_url: Option<Arc<str>>,
     pub info: ServerInfo,
     pub health: Option<Arc<dyn Health>>,
+    /// Where the request log records each request for `/metrics`.
+    pub metrics: crate::metrics::Metrics,
 }

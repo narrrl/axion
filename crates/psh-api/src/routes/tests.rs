@@ -105,6 +105,7 @@ async fn app() -> axum::Router {
         public_url: None,
         info: ServerInfo::default(),
         health: None,
+        metrics: crate::metrics::Metrics::default(),
     })
 }
 
