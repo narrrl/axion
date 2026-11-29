@@ -66,8 +66,11 @@ create` builds the photos volume's keys with the same SDK function that
 makes My Files (`crypto::build_volume_creation_material`), and `psh user
 photos` does it for older accounts with their password.
 
-Possible SDK change: port photos volume creation, so a fresh Proton account
-used only from the apps gets one too.
+The SDK branch `fix/selfhosted-findings` ports it: `upload_photo` and
+`ProtonPhotosClient::get_or_create_photos_root` create the volume when the
+account has none, so a fresh Proton account used only from the apps gets
+one too. Test: `the_first_photo_creates_the_photos_volume`, ignored until
+the SDK release, passes against the branch.
 
 ### Error codes the SDK reacts to
 

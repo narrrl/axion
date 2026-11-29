@@ -145,9 +145,11 @@ server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 
 Notes:
 
-- The SDK reads photos volumes but cannot create one, so `psh user create`
-  makes it with the account (the provisioning tool holds the keys while it
-  runs). `psh user photos <name>` does the same later for an account made
+- proton-drive-rs 0.12.11 reads photos volumes but cannot create one, so
+  `psh user create` makes it with the account (the provisioning tool holds
+  the keys while it runs). The next SDK release creates it on the first
+  photo upload (`the_first_photo_creates_the_photos_volume`, ignored until
+  then). `psh user photos <name>` does the same later for an account made
   before, given its password. `POST photos/volumes` takes the same keys
   over the API; a second one is `2500`.
 - A photo is a file in the photos root. Sealing a revision with a `Photo`

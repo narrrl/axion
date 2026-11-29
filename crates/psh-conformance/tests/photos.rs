@@ -282,6 +282,43 @@ async fn an_older_account_gets_a_photos_volume_later() {
     assert_eq!(after.enumerate_timeline().await.unwrap().len(), 1);
 }
 
+/// The first photo of an account without a photos volume creates one
+/// (`POST photos/volumes`), as C# `GetOrCreatePhotosFolderAsync` does.
+#[tokio::test]
+#[ignore = "needs proton-drive-rs after 0.12.11, which creates photos volumes; see FINDINGS.md"]
+async fn the_first_photo_creates_the_photos_volume() {
+    let instance = Instance::start().await;
+    instance.create_user_without_photos("alice", PASSWORD).await;
+    let photos = photos_client(&instance).await;
+    assert!(photos.get_photos_root().await.unwrap().is_none());
+
+    let first = photos
+        .upload_photo(
+            "first.jpg",
+            "image/jpeg",
+            &content(1_000, 11),
+            taken_at(1_620_000_000, vec![]),
+        )
+        .await
+        .unwrap();
+    let root = photos
+        .get_photos_root()
+        .await
+        .unwrap()
+        .expect("a photos root");
+    assert_eq!(root.uid.volume_id, first.volume_id);
+    assert_eq!(photos.enumerate_timeline().await.unwrap().len(), 1);
+
+    // Another client of the account finds the same volume, not a new one.
+    let other = photos_client(&instance).await;
+    let again = other
+        .get_photos_root()
+        .await
+        .unwrap()
+        .expect("a photos root");
+    assert_eq!(again.uid, root.uid);
+}
+
 async fn upload(photos: &ProtonPhotosClient, name: &str, seed: u8, at: i64) -> NodeUid {
     photos
         .upload_photo(
