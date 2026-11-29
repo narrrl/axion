@@ -86,6 +86,7 @@ async fn app() -> axum::Router {
             store.clone(),
             store.clone(),
             store.clone(),
+            store.clone(),
             Arc::new(SystemClock),
         ),
         devices: DeviceService::new(

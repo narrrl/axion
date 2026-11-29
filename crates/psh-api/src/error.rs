@@ -95,6 +95,11 @@ impl ApiError {
                     Code::INVALID_REQUIREMENTS,
                     "All main photos have to be sent with related photos".into(),
                 ),
+                Error::AlbumHoldsOwnPhotos(_) => (
+                    S::UNPROCESSABLE_ENTITY,
+                    Code::ALBUM_CONTAINS_PHOTOS_NOT_IN_TIMELINE,
+                    "The album contains photos that are not in the timeline".into(),
+                ),
                 Error::IncompatibleState(message) => (
                     S::UNPROCESSABLE_ENTITY,
                     Code::INCOMPATIBLE_STATE,
@@ -138,6 +143,10 @@ impl ApiError {
             }
             ApiError::Domain(Error::MissingRelatedPhotos(missing)) => Some(serde_json::json!({
                 "Missing": missing.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            })),
+            // SDK `photos_only_in_album` (C# `DeleteAlbumFailureDetails`).
+            ApiError::Domain(Error::AlbumHoldsOwnPhotos(photos)) => Some(serde_json::json!({
+                "ChildLinkIDs": photos.iter().map(ToString::to_string).collect::<Vec<_>>(),
             })),
             _ => None,
         }

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::ids::{LinkId, ShareId, VolumeId};
-use crate::model::drive::{Link, Share, Volume, VolumeState};
+use crate::model::drive::{AlbumEntry, Link, Share, Volume, VolumeState};
 use crate::model::sharing::{Member, OwnShare, ShareKeyPackets};
 use crate::pgp;
 use crate::ports::{DriveStore, SharingStore};
@@ -82,25 +82,49 @@ impl VolumeAccess {
     /// for the owner and for a visitor; `NotFound` for a member or visitor
     /// out of reach.
     pub async fn reach(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<Vec<&Member>> {
+        self.reach_detail(sharing, link).await.map(|r| r.members)
+    }
+
+    /// How the caller reaches `link`: below a node shared with them, or,
+    /// for a photo, through a shared album that holds it.
+    async fn reach_detail(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<Reach<'_>> {
         if self.is_owner() {
-            return Ok(Vec::new());
+            return Ok(Reach::default());
         }
         let ancestors = sharing.ancestors(&self.volume.id, link).await?;
+        if let Some(members) = self.reaching(&ancestors) {
+            return Ok(Reach {
+                members,
+                album: None,
+            });
+        }
+        if ancestors.is_empty() {
+            return Err(Error::NotFound("link"));
+        }
+        for (album, entry) in sharing.album_inclusions(&self.volume.id, link).await? {
+            let ancestors = sharing.ancestors(&self.volume.id, &album).await?;
+            if let Some(members) = self.reaching(&ancestors) {
+                return Ok(Reach {
+                    members,
+                    album: Some((album, entry)),
+                });
+            }
+        }
+        Err(Error::NotFound("link"))
+    }
+
+    /// The memberships whose shared node is among `ancestors`, or `None`
+    /// when nothing the caller holds is. Always some, possibly empty, for a
+    /// visitor whose root is among them.
+    fn reaching(&self, ancestors: &[LinkId]) -> Option<Vec<&Member>> {
         if let Some(root) = &self.visitor_root {
-            return if ancestors.contains(root) {
-                Ok(Vec::new())
-            } else {
-                Err(Error::NotFound("link"))
-            };
+            return ancestors.contains(root).then(Vec::new);
         }
         let reaching: Vec<&Member> = ancestors
             .iter()
             .filter_map(|id| self.memberships.iter().find(|m| &m.root_link_id == id))
             .collect();
-        if reaching.is_empty() {
-            return Err(Error::NotFound("link"));
-        }
-        Ok(reaching)
+        (!reaching.is_empty()).then_some(reaching)
     }
 
     /// Fail with `NotFound` unless the caller may read `link`.
@@ -126,9 +150,14 @@ impl VolumeAccess {
     /// may, and a member may if a share reaching the link gives them a role
     /// that writes. `NotFound` out of reach, `PermissionDenied` for viewers
     /// and visitors.
+    ///
+    /// A photo reached only through a shared album is read-only: the album
+    /// lends it, but it lives in the owner's timeline.
     pub async fn check_write(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
-        let reaching = self.reach(sharing, link).await?;
-        if self.is_owner() || reaching.iter().any(|m| m.role.can_write()) {
+        let reach = self.reach_detail(sharing, link).await?;
+        if self.is_owner()
+            || (reach.album.is_none() && reach.members.iter().any(|m| m.role.can_write()))
+        {
             Ok(())
         } else {
             Err(Error::PermissionDenied(
@@ -158,10 +187,18 @@ impl VolumeAccess {
         links: Vec<Link>,
     ) -> Result<PresentedLinks> {
         let mut visible = Vec::with_capacity(links.len());
-        for link in links {
-            if self.is_owner() || self.check(sharing, &link.id).await.is_ok() {
+        for mut link in links {
+            if self.is_owner() {
                 visible.push(link);
+                continue;
             }
+            let Ok(reach) = self.reach_detail(sharing, &link.id).await else {
+                continue;
+            };
+            if let Some((album, entry)) = reach.album {
+                through_album(&mut link, album, entry);
+            }
+            visible.push(link);
         }
         let ids: Vec<LinkId> = visible.iter().map(|l| l.id.clone()).collect();
         let mut shares = HashMap::new();
@@ -191,6 +228,33 @@ impl VolumeAccess {
                 .collect(),
             memberships,
         })
+    }
+}
+
+/// How a caller reaches a link they do not own.
+#[derive(Debug, Default)]
+struct Reach<'a> {
+    /// The memberships that reach it, nearest shared node first.
+    members: Vec<&'a Member>,
+    /// For a photo reached through a shared album: the album, and the
+    /// photo's entry in it.
+    album: Option<(LinkId, AlbumEntry)>,
+}
+
+/// A photo as a member of a shared album reads it: a child of the album,
+/// named and opened with the album's key.
+fn through_album(link: &mut Link, album: LinkId, entry: AlbumEntry) {
+    link.parent_id = Some(album);
+    link.name = entry.name;
+    link.name_hash = Some(entry.name_hash);
+    link.name_signature_email = Some(entry.name_signature_email);
+    link.node_passphrase = entry.node_passphrase;
+    if let Some(signature) = entry.node_passphrase_signature {
+        link.node_passphrase_signature = signature;
+        link.signature_email = entry.signature_email;
+    }
+    if let Some(photo) = link.file.as_mut().and_then(|f| f.photo.as_mut()) {
+        photo.content_hash = entry.content_hash;
     }
 }
 

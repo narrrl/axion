@@ -18,7 +18,8 @@ use psh_wire::sharing::{
     IncomingInvitation, IncomingInvitationItem, IncomingInvitationsResponse,
     InvitationDetailsResponse, InvitationLink, InvitationResponse, InvitationShare,
     InvitationsResponse, LinkMembership, MembersResponse, PermissionsRequest, ShareInvitation,
-    ShareMember, SharedByMeLink, SharedByMeResponse, SharedWithMeLink, SharedWithMeResponse,
+    ShareMember, SharedAlbum, SharedAlbumsResponse, SharedByMeLink, SharedByMeResponse,
+    SharedWithMeLink, SharedWithMeResponse,
 };
 
 use super::drive::{Reply, reply};
@@ -31,6 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/drive/volumes/{volume}/shares", post(create_share))
         .route("/drive/v2/volumes/{volume}/shares", get(shared_by_me))
         .route("/drive/v2/sharedwithme", get(shared_with_me))
+        .route("/drive/photos/albums/shared-with-me", get(shared_albums))
         .route(
             "/drive/v2/shares/{share}/invitations",
             get(invitations).post(invite),
@@ -202,7 +204,10 @@ async fn shared_with_me(
     query: Result<Query<AnchorQuery>, QueryRejection>,
 ) -> Reply<SharedWithMeResponse> {
     let anchor = anchor_query(query)?.map(MemberId::new);
-    let page = state.sharing.shared_with_me(&ctx, anchor.as_ref()).await?;
+    let page = state
+        .sharing
+        .shared_with_me(&ctx, None, anchor.as_ref())
+        .await?;
     reply(SharedWithMeResponse {
         links: page
             .members
@@ -212,6 +217,31 @@ async fn shared_with_me(
                 share_id: member.share_id.into_string(),
                 link_id: member.root_link_id.into_string(),
                 share_target_type: target_type(member.root_link_type),
+            })
+            .collect(),
+        anchor_id: page.anchor.map(MemberId::into_string),
+        more: page.more,
+    })
+}
+
+async fn shared_albums(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    query: Result<Query<AnchorQuery>, QueryRejection>,
+) -> Reply<SharedAlbumsResponse> {
+    let anchor = anchor_query(query)?.map(MemberId::new);
+    let page = state
+        .sharing
+        .shared_with_me(&ctx, Some(LinkType::Album), anchor.as_ref())
+        .await?;
+    reply(SharedAlbumsResponse {
+        albums: page
+            .members
+            .into_iter()
+            .map(|member| SharedAlbum {
+                volume_id: member.volume_id.into_string(),
+                share_id: member.share_id.into_string(),
+                link_id: member.root_link_id.into_string(),
             })
             .collect(),
         anchor_id: page.anchor.map(MemberId::into_string),

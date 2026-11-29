@@ -196,7 +196,7 @@ async fn accepting_an_invitation_makes_a_member() {
         f.store.memberships(&bob, &f.volume).await.unwrap(),
         std::slice::from_ref(&member)
     );
-    let (with_me, more) = f.store.shared_with_me(&bob, None, 10).await.unwrap();
+    let (with_me, more) = f.store.shared_with_me(&bob, None, None, 10).await.unwrap();
     assert!(!more);
     assert_eq!(with_me[0].root_link_id, folder);
 
@@ -215,7 +215,7 @@ async fn accepting_an_invitation_makes_a_member() {
     f.store.trash_link(&f.volume, &folder, T1).await.unwrap();
     assert!(
         f.store
-            .shared_with_me(&bob, None, 10)
+            .shared_with_me(&bob, None, None, 10)
             .await
             .unwrap()
             .0

@@ -397,3 +397,27 @@ pub struct SharedByMeLink {
     #[serde(rename = "ContextShareID")]
     pub context_share_id: Option<String>,
 }
+
+/// `GET photos/albums/shared-with-me` (upstream `SharedWithMeResponseDto`;
+/// SDK `SharedAlbumsResponse`, which pages on `AnchorID` and reads each
+/// album's own volume).
+#[derive(Debug, Serialize)]
+pub struct SharedAlbumsResponse {
+    #[serde(rename = "Albums")]
+    pub albums: Vec<SharedAlbum>,
+    #[serde(rename = "AnchorID")]
+    pub anchor_id: Option<String>,
+    #[serde(rename = "More")]
+    pub more: bool,
+}
+
+/// SDK `SharedAlbumDto`.
+#[derive(Debug, Serialize)]
+pub struct SharedAlbum {
+    #[serde(rename = "VolumeID")]
+    pub volume_id: String,
+    #[serde(rename = "ShareID")]
+    pub share_id: String,
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+}

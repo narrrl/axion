@@ -37,7 +37,7 @@ use crate::model::drive::{
 use crate::ports::{AccountStore, BlobStore, DriveStore, FileStore, SharingStore};
 use crate::services::access::VolumeAccess;
 use crate::services::auth::AuthContext;
-use crate::services::drive::{armored, batch_size, email, name_hash};
+use crate::services::drive::{armored, batch_size, content_hash, email, name_hash};
 use crate::services::photos::checked_attributes;
 use crate::storage_token::{StorageOp, StorageTokens, TokenRejection};
 use crate::time::Clock;
@@ -742,6 +742,16 @@ impl FileService {
             return Err(Error::invalid(
                 "NodePassphraseSignature and SignatureEmail go together",
             ));
+        }
+        if let Some(photo) = change.photo.as_mut() {
+            batch_size(photo.related.len())?;
+            photo.content_hash = content_hash(&photo.content_hash)?;
+            for related in &mut photo.related {
+                related.name_hash = name_hash(&related.name_hash)?;
+                related.content_hash = content_hash(&related.content_hash)?;
+                armored("Name", &related.name)?;
+                armored("NodePassphrase", &related.node_passphrase)?;
+            }
         }
         let source = self.readable(ctx, volume, &change.link_id).await?;
         let target = self

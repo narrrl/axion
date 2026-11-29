@@ -1,19 +1,23 @@
 //! [`PhotoStore`] over SQLite, and the photo half of sealing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use psh_domain::ids::{LinkId, RevisionId, VolumeId};
 use psh_domain::model::drive::{
-    EventType, Link, LinkState, LinkType, PhotoAttributes, PhotoDuplicate, PhotoProperties,
-    PhotoTag, RelatedPhoto, TimelinePhoto, TimelineQuery,
+    AlbumEntry, Copy, EventType, Link, LinkState, LinkType, PhotoAttributes, PhotoCopy,
+    PhotoDuplicate, PhotoProperties, PhotoTag, PhotoTransfer, RelatedPhoto, TimelinePhoto,
+    TimelineQuery,
 };
 use psh_domain::ports::PhotoStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::{Row, SqlitePool};
 
-use crate::drive::{Tx, corrupt, link_in, link_state, placeholders, record_event};
+use crate::drive::{
+    Tx, corrupt, ensure_name_free, link_in, link_state, placeholders, record_event, target_folder,
+};
+use crate::files::{copy_active_revision, insert_link_copy};
 use crate::{SqliteStore, db_error};
 
 fn tag(raw: i64) -> Result<PhotoTag> {
@@ -86,6 +90,151 @@ pub(crate) async fn record_photo(
             .map_err(db_error)?;
     }
     Ok(())
+}
+
+/// Active related photos of `main`, in upload order.
+async fn related_ids(tx: &mut Tx, main: &str) -> Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
+         WHERE photos.main_photo_link_id = ? AND links.state = 1 ORDER BY links.seq",
+    )
+    .bind(main)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)
+}
+
+/// Insert the photo row of `copy`, a copy of photo `from`, with its tags
+/// but for the favorite: that one belongs to whoever set it.
+async fn copy_photo_row(
+    tx: &mut Tx,
+    from: &LinkId,
+    copy: &LinkId,
+    volume: &VolumeId,
+    content_hash: &str,
+    main: Option<&LinkId>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO photos (link_id, volume_id, capture_time, content_hash, main_photo_link_id) \
+         SELECT ?, ?, capture_time, ?, ? FROM photos WHERE link_id = ?",
+    )
+    .bind(copy.as_str())
+    .bind(volume.as_str())
+    .bind(content_hash)
+    .bind(main.map(LinkId::as_str))
+    .bind(from.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    sqlx::query(
+        "INSERT INTO photo_tags (link_id, tag) SELECT ?, tag FROM photo_tags \
+         WHERE link_id = ? AND tag != ?",
+    )
+    .bind(copy.as_str())
+    .bind(from.as_str())
+    .bind(i64::from(PhotoTag::FAVORITE.get()))
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+/// Copy the main photo `original` of `volumes.0` as `new_id` under
+/// `change.target_parent_id` of `volumes.1`, with its related photos, and
+/// into `album` when that is the parent. The caller has checked the parent
+/// and the main photo's name. Returns the space the copies take.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn copy_photo(
+    tx: &mut Tx,
+    original: &Link,
+    (source, target): (&VolumeId, &VolumeId),
+    change: &Copy,
+    photo: &PhotoCopy,
+    new_id: &LinkId,
+    album: Option<&LinkId>,
+    now: UnixTime,
+) -> Result<i64> {
+    let main: Option<Option<String>> =
+        sqlx::query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+            .bind(original.id.as_str())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    match main {
+        None => {
+            return Err(Error::IncompatibleState(
+                "only a photo is copied as one".into(),
+            ));
+        }
+        Some(Some(_)) => {
+            return Err(Error::IncompatibleState(
+                "a related photo is copied with its main photo".into(),
+            ));
+        }
+        Some(None) => {}
+    }
+    let related = related_ids(tx, original.id.as_str()).await?;
+    let sent: HashSet<&str> = photo.related.iter().map(|r| r.link_id.as_str()).collect();
+    let missing: Vec<LinkId> = related
+        .iter()
+        .filter(|id| !sent.contains(id.as_str()))
+        .map(LinkId::new)
+        .collect();
+    if !missing.is_empty() {
+        return Err(Error::MissingRelatedPhotos(missing));
+    }
+    if sent.len() != photo.related.len() || sent.iter().any(|id| !related.iter().any(|r| r == id)) {
+        return Err(Error::invalid(
+            "RelatedPhotos must list the photo's related photos once each",
+        ));
+    }
+
+    let parent = &change.target_parent_id;
+    insert_link_copy(tx, original, new_id, target, parent, Some(change), now).await?;
+    let mut size = copy_active_revision(tx, &original.id, new_id, now).await?;
+    copy_photo_row(tx, &original.id, new_id, target, &photo.content_hash, None).await?;
+    let entry = |link_id: &LinkId, naming: &Copy, content_hash: &str| AlbumEntry {
+        link_id: link_id.clone(),
+        name: naming.name.clone(),
+        name_hash: naming.name_hash.clone(),
+        name_signature_email: naming.name_signature_email.clone(),
+        node_passphrase: naming.node_passphrase.clone(),
+        node_passphrase_signature: naming.node_passphrase_signature.clone(),
+        signature_email: naming.signature_email.clone(),
+        content_hash: content_hash.to_owned(),
+    };
+    if let Some(album) = album {
+        crate::albums::insert_entry(tx, album, &entry(new_id, change, &photo.content_hash), now)
+            .await?;
+    }
+
+    for item in &photo.related {
+        let link = link_in(tx, source, &item.link_id)
+            .await?
+            .ok_or_else(|| Error::internal("a related photo left the volume"))?;
+        ensure_name_free(tx, parent, &item.name_hash, None).await?;
+        let naming = Copy {
+            link_id: item.link_id.clone(),
+            target_parent_id: parent.clone(),
+            name: item.name.clone(),
+            name_hash: item.name_hash.clone(),
+            node_passphrase: item.node_passphrase.clone(),
+            node_passphrase_signature: None,
+            signature_email: None,
+            name_signature_email: change.name_signature_email.clone(),
+            photo: None,
+        };
+        let id = LinkId::generate();
+        insert_link_copy(tx, &link, &id, target, parent, Some(&naming), now).await?;
+        size += copy_active_revision(tx, &link.id, &id, now).await?;
+        copy_photo_row(tx, &link.id, &id, target, &item.content_hash, Some(new_id)).await?;
+        if let Some(album) = album {
+            crate::albums::insert_entry(tx, album, &entry(&id, &naming, &item.content_hash), now)
+                .await?;
+        }
+        record_event(tx, target, EventType::Create, &id, now).await?;
+    }
+    Ok(size)
 }
 
 /// An active photo of `volume`: a file with photo attributes.
@@ -257,7 +406,8 @@ impl PhotoStore for SqliteStore {
             "SELECT photos.link_id, photos.capture_time, photos.content_hash, links.name_hash \
              FROM photos JOIN links ON links.id = photos.link_id \
              WHERE photos.volume_id = ? AND links.state = 1 \
-             AND photos.main_photo_link_id IS NULL",
+             AND photos.main_photo_link_id IS NULL \
+             AND links.parent_id = (SELECT root_link_id FROM volumes WHERE id = photos.volume_id)",
         );
         if query.min_capture_time.is_some() {
             sql.push_str(" AND photos.capture_time >= ?");
@@ -454,7 +604,175 @@ impl PhotoStore for SqliteStore {
             })
             .collect()
     }
+
+    async fn transfer_photos(
+        &self,
+        volume: &VolumeId,
+        parent: &LinkId,
+        photos: &[PhotoTransfer],
+        name_signature_email: &str,
+        signature_email: Option<&str>,
+        now: UnixTime,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        let mut tx = self.write().await?;
+        target_folder(&mut tx, volume, parent).await?;
+        let requested: HashSet<&str> = photos.iter().map(|p| p.link_id.as_str()).collect();
+
+        // Check every photo before moving any, so a main photo that fails
+        // takes its related photos in the request down with it.
+        let mut checks: Vec<Result<()>> = Vec::with_capacity(photos.len());
+        let mut mains: HashMap<&str, Option<String>> = HashMap::new();
+        for photo in photos {
+            let check = match transferable(&mut tx, volume, parent, photo).await? {
+                Ok(main) => {
+                    mains.insert(photo.link_id.as_str(), main);
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            };
+            checks.push(check);
+        }
+        for (photo, check) in photos.iter().zip(checks.iter_mut()) {
+            if check.is_err() || mains.get(photo.link_id.as_str()) != Some(&None) {
+                continue;
+            }
+            let missing: Vec<LinkId> = sqlx::query_scalar::<_, String>(
+                "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
+                 WHERE photos.main_photo_link_id = ? AND links.state = 1 \
+                 AND links.parent_id IS NOT ? ORDER BY links.seq",
+            )
+            .bind(photo.link_id.as_str())
+            .bind(parent.as_str())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .filter(|id| !requested.contains(id.as_str()))
+            .map(LinkId::new)
+            .collect();
+            if !missing.is_empty() {
+                *check = Err(Error::MissingRelatedPhotos(missing));
+            }
+        }
+        let failed_mains: HashSet<&str> = photos
+            .iter()
+            .zip(&checks)
+            .filter(|(p, c)| c.is_err() && mains.get(p.link_id.as_str()) == Some(&None))
+            .map(|(p, _)| p.link_id.as_str())
+            .collect();
+
+        let mut outcomes = Vec::with_capacity(photos.len());
+        for (photo, check) in photos.iter().zip(checks) {
+            let main = mains.get(photo.link_id.as_str()).cloned().flatten();
+            let outcome = match check {
+                Ok(()) if main.as_deref().is_some_and(|m| failed_mains.contains(m)) => Err(
+                    Error::IncompatibleState("its main photo could not be moved".into()),
+                ),
+                Ok(()) => {
+                    match ensure_name_free(&mut tx, parent, &photo.name_hash, Some(&photo.link_id))
+                        .await
+                    {
+                        Ok(()) => {
+                            move_photo(
+                                &mut tx,
+                                parent,
+                                photo,
+                                name_signature_email,
+                                signature_email,
+                                now,
+                            )
+                            .await?;
+                            record_event(&mut tx, volume, EventType::Update, &photo.link_id, now)
+                                .await?;
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            outcomes.push((photo.link_id.clone(), outcome));
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(outcomes)
+    }
 }
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `photo` can move under `parent`: the outer error is the store
+/// failing, the inner one this photo's outcome. Gives its main photo.
+async fn transferable(
+    tx: &mut Tx,
+    volume: &VolumeId,
+    parent: &LinkId,
+    photo: &PhotoTransfer,
+) -> Result<Result<Option<String>>> {
+    let Some(link) = link_in(tx, volume, &photo.link_id).await? else {
+        return Ok(Err(Error::NotFound("photo")));
+    };
+    let main: Option<Option<String>> =
+        sqlx::query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+            .bind(photo.link_id.as_str())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    let Some(main) = main else {
+        return Ok(Err(Error::NotFound("photo")));
+    };
+    if link.state != LinkState::Active {
+        return Ok(Err(Error::IncompatibleState(
+            "the photo is not active".into(),
+        )));
+    }
+    if link.parent_id.as_ref() == Some(parent) {
+        return Ok(Err(Error::IncompatibleState(
+            "the photo is already there".into(),
+        )));
+    }
+    if link.name_hash.as_deref() != Some(photo.original_hash.as_str()) {
+        return Ok(Err(Error::StaleState(
+            "the photo changed since it was read; fetch it again".into(),
+        )));
+    }
+    Ok(Ok(main))
+}
+
+/// Put `photo` under `parent` with its new name, passphrase and hashes.
+async fn move_photo(
+    tx: &mut Tx,
+    parent: &LinkId,
+    photo: &PhotoTransfer,
+    name_signature_email: &str,
+    signature_email: Option<&str>,
+    now: UnixTime,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE links SET parent_id = ?, name = ?, name_hash = ?, name_signature_email = ?, \
+         node_passphrase = ?, \
+         node_passphrase_signature = COALESCE(?, node_passphrase_signature), \
+         signature_email = CASE WHEN ? IS NULL THEN signature_email ELSE ? END, \
+         modified_at = ? WHERE id = ?",
+    )
+    .bind(parent.as_str())
+    .bind(&photo.name)
+    .bind(&photo.name_hash)
+    .bind(name_signature_email)
+    .bind(&photo.node_passphrase)
+    .bind(&photo.node_passphrase_signature)
+    .bind(&photo.node_passphrase_signature)
+    .bind(signature_email)
+    .bind(now.0)
+    .bind(photo.link_id.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    sqlx::query("UPDATE photos SET content_hash = ? WHERE link_id = ?")
+        .bind(&photo.content_hash)
+        .bind(photo.link_id.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
+}

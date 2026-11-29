@@ -5,7 +5,7 @@ use psh_domain::ids::{
     AddressId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, ShareUrlId, UserId,
     VolumeId,
 };
-use psh_domain::model::drive::{EventType, LinkState, Share, ShareType};
+use psh_domain::model::drive::{AlbumEntry, EventType, LinkState, LinkType, Share, ShareType};
 use psh_domain::model::sharing::{
     ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
 };
@@ -239,6 +239,46 @@ impl SharingStore for SqliteStore {
         Ok(ids.into_iter().map(LinkId::new).collect())
     }
 
+    async fn album_inclusions(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+    ) -> Result<Vec<(LinkId, AlbumEntry)>> {
+        let rows = sqlx::query(
+            "SELECT album_photos.album_id, album_photos.name, album_photos.name_hash, \
+             album_photos.name_signature_email, album_photos.node_passphrase, \
+             album_photos.node_passphrase_signature, album_photos.signature_email, \
+             album_photos.content_hash FROM album_photos \
+             JOIN links AS album ON album.id = album_photos.album_id \
+             WHERE album_photos.photo_id = ? AND album.volume_id = ? AND album.state = ? \
+             ORDER BY album_photos.seq",
+        )
+        .bind(photo.as_str())
+        .bind(volume.as_str())
+        .bind(LinkState::Active as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    LinkId::new(row.get::<String, _>("album_id")),
+                    AlbumEntry {
+                        link_id: photo.clone(),
+                        name: row.get("name"),
+                        name_hash: row.get("name_hash"),
+                        name_signature_email: row.get("name_signature_email"),
+                        node_passphrase: row.get("node_passphrase"),
+                        node_passphrase_signature: row.get("node_passphrase_signature"),
+                        signature_email: row.get("signature_email"),
+                        content_hash: row.get("content_hash"),
+                    },
+                )
+            })
+            .collect())
+    }
+
     async fn memberships(&self, user: &UserId, volume: &VolumeId) -> Result<Vec<Member>> {
         let rows = sqlx::query(&format!(
             "SELECT {MEMBER_COLUMNS} FROM share_members \
@@ -461,6 +501,7 @@ impl SharingStore for SqliteStore {
     async fn shared_with_me(
         &self,
         user: &UserId,
+        kind: Option<LinkType>,
         anchor: Option<&MemberId>,
         limit: usize,
     ) -> Result<(Vec<Member>, bool)> {
@@ -481,11 +522,14 @@ impl SharingStore for SqliteStore {
              JOIN shares ON shares.id = share_members.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
              WHERE share_members.user_id = ? AND share_members.seq > ? AND root.state = ? \
+               AND (? IS NULL OR root.type = ?) \
              ORDER BY share_members.seq LIMIT ?"
         ))
         .bind(user.as_str())
         .bind(after)
         .bind(LinkState::Active as i64)
+        .bind(kind.map(|k| k as i64))
+        .bind(kind.map(|k| k as i64))
         .bind(limit_plus_one(limit))
         .fetch_all(&self.pool)
         .await

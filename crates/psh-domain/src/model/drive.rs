@@ -243,6 +243,9 @@ pub struct AlbumPhoto {
     pub tags: Vec<PhotoTag>,
     /// Related photos of this one that are in the album too.
     pub related: Vec<RelatedPhoto>,
+    /// The photo lives in the album itself rather than in the timeline: it
+    /// was copied into the album from another volume.
+    pub child_of_album: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +623,43 @@ pub struct Copy {
     pub node_passphrase_signature: Option<String>,
     pub signature_email: Option<String>,
     pub name_signature_email: String,
+    /// Set when copying a photo onto a photos volume.
+    pub photo: Option<PhotoCopy>,
+}
+
+/// What a photo's copy needs beyond the link (upstream `PhotosDto`): its
+/// content hash under the new parent's hash key, and its related photos,
+/// which are copied with it.
+#[derive(Debug, Clone)]
+pub struct PhotoCopy {
+    pub content_hash: String,
+    pub related: Vec<RelatedPhotoCopy>,
+}
+
+/// A related photo copied with its main photo (upstream `RelatedPhotoDto`),
+/// re-encrypted to the same new parent.
+#[derive(Debug, Clone)]
+pub struct RelatedPhotoCopy {
+    pub link_id: LinkId,
+    pub name: String,
+    pub name_hash: String,
+    pub node_passphrase: String,
+    pub content_hash: String,
+}
+
+/// One photo of `PUT photos/volumes/{id}/links/transfer-multiple` (upstream
+/// `TransferPhotoLinkInBatchRequestDto`): moved under a new parent on the
+/// same volume, with its name and passphrase re-encrypted to it.
+#[derive(Debug, Clone)]
+pub struct PhotoTransfer {
+    pub link_id: LinkId,
+    pub name: String,
+    pub name_hash: String,
+    /// The name hash the client last saw; a mismatch means the photo moved.
+    pub original_hash: String,
+    pub node_passphrase: String,
+    pub node_passphrase_signature: Option<String>,
+    pub content_hash: String,
 }
 
 /// A name hash held by a draft in a folder.

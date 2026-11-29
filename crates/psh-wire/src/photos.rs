@@ -355,6 +355,40 @@ pub struct DeleteAlbumQuery {
     pub delete_album_photos: Option<String>,
 }
 
+/// `PUT photos/volumes/{id}/links/transfer-multiple` (upstream
+/// `TransferPhotoLinksRequestDto`; SDK `TransferPhotosRequest`).
+#[derive(Debug, Deserialize)]
+pub struct TransferPhotosRequest {
+    #[serde(rename = "ParentLinkID")]
+    pub parent_link_id: String,
+    #[serde(rename = "Links")]
+    pub links: Vec<TransferPhotoLink>,
+    #[serde(rename = "NameSignatureEmail")]
+    pub name_signature_email: String,
+    #[serde(rename = "SignatureEmail", default)]
+    pub signature_email: Option<String>,
+}
+
+/// Upstream `TransferPhotoLinkInBatchRequestDto`; SDK `TransferPhotoLinkItem`.
+#[derive(Debug, Deserialize)]
+pub struct TransferPhotoLink {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "NodePassphrase")]
+    pub node_passphrase: String,
+    #[serde(rename = "Hash")]
+    pub hash: String,
+    #[serde(rename = "OriginalHash")]
+    pub original_hash: String,
+    /// Upstream allows null for albums; photos always carry one.
+    #[serde(rename = "ContentHash", default)]
+    pub content_hash: Option<String>,
+    #[serde(rename = "NodePassphraseSignature", default)]
+    pub node_passphrase_signature: Option<String>,
+}
+
 /// `POST …/albums/{id}/add-multiple` (upstream `AddPhotosToAlbumRequestDto`;
 /// SDK `AddPhotosToAlbumRequest`).
 #[derive(Debug, Deserialize)]
@@ -424,18 +458,6 @@ pub struct AlbumPhoto {
     pub is_child_of_album: bool,
     #[serde(rename = "Tags")]
     pub tags: Vec<u8>,
-}
-
-/// `GET photos/albums/shared-with-me` (upstream `SharedWithMeResponseDto`;
-/// SDK `SharedAlbumsResponse`).
-#[derive(Debug, Serialize)]
-pub struct SharedAlbumsResponse {
-    #[serde(rename = "Albums")]
-    pub albums: Vec<serde_json::Value>,
-    #[serde(rename = "AnchorID")]
-    pub anchor_id: Option<String>,
-    #[serde(rename = "More")]
-    pub more: bool,
 }
 
 // ---- Duplicates -----------------------------------------------------------

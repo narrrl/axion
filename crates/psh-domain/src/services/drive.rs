@@ -755,6 +755,11 @@ pub fn name_hash(value: &str) -> Result<String> {
     }
 }
 
+/// A photo's content hash: an HMAC-SHA256 in hex, like a name hash.
+pub(crate) fn content_hash(value: &str) -> Result<String> {
+    name_hash(value).map_err(|_| Error::invalid("ContentHash must be 64 hexadecimal digits"))
+}
+
 /// An ASCII-armored OpenPGP value of reasonable size. The server cannot
 /// check more than the shape: the contents are encrypted.
 pub(crate) fn armored(field: &str, value: &str) -> Result<()> {

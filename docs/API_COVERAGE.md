@@ -139,9 +139,9 @@ server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 | `POST …/albums/{lid}/add-multiple`, `…/remove-multiple` | ✅ |
 | `POST drive/photos/volumes/{vid}/links/{lid}/favorite` (own photos) | ✅ |
 | `POST`/`DELETE drive/photos/volumes/{vid}/links/{lid}/tags` | ✅ |
-| `GET drive/photos/albums/shared-with-me` (always empty) | ✅ |
+| `GET drive/photos/albums/shared-with-me` | ✅ |
 | `POST drive/recently-accessed-items`, `POST drive/photos/recently-accessed-items` | ✅ |
-| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | ⬜ M7 |
+| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | 🟡 store tests; SDK cannot open shared albums yet |
 
 Notes:
 
@@ -179,13 +179,30 @@ Notes:
 - Album children list main photos (related ones nested in
   `RelatedPhotos` when both are in the album) by `CaptureTime` or
   `AddedTime` (`Sort=Added`), newest first unless `Desc=0`, 500 per page
-  after `AnchorID`; `Tag` filters. `IsChildOfAlbum` is always false, since
-  every photo lives in the timeline, so `DeleteAlbumPhotos` changes
-  nothing and `200302` never happens. Trashed photos drop out of listings
-  and `PhotoCount`; removing the cover photo clears the cover.
+  after `AnchorID`; `Tag` filters. `IsChildOfAlbum` is true for a photo
+  that lives in the album itself. Trashed photos drop out of listings and
+  `PhotoCount`; removing the cover photo clears the cover.
+- A photo from another volume (a shared album) is copied with
+  `POST volumes/{vid}/links/{lid}/copy` and a `Photos` block: its content
+  hash under the new parent's hash key and its related photos, which are
+  copied with it (`2000` with `Details.Missing` when one is left out). The
+  parent is the timeline root or an album; copied into an album, the photo
+  lives in it. Favorites are not copied.
+- Deleting an album that holds photos of its own is `200302` with
+  `Details.ChildLinkIDs` (main photos only) unless `DeleteAlbumPhotos=1`,
+  which deletes them with it.
+- `transfer-multiple` moves photos of the volume under a folder, usually
+  out of an album into the timeline, with name, passphrase and hashes
+  re-encrypted. Outcomes are per photo (`1001`): `2000` for a stale
+  `OriginalHash` or a main photo without its related photos (which fail
+  too), `2511` for a photo already there, `2500` for a name taken.
+- The timeline lists only photos in the volume's root folder.
+- Members of a share on an album list its photos and read each one through
+  the album: parented to it, with the name and passphrase the album key
+  opens. Such photos are read-only for them.
 - `favorite` tags a main photo and its active related photos; on a related
   photo it is `2511`, and with `PhotoData` (a photo from someone else's
-  volume) `2511` until M7. `tags` refuses `Favorite` (`2001`) and a tag the
+  volume) `2511`. `tags` refuses `Favorite` (`2001`) and a tag the
   photo already has (`2500`); removal ignores missing tags.
 - Recently-accessed reports (at most 50 items) are checked and dropped:
   nothing lists recent items yet.
@@ -213,7 +230,8 @@ Notes:
 | Visitor reads: `drive/unauth/v2/volumes/{vid}/links`, `…/folders/{lid}/children`, `…/files/{lid}/revisions/{rid}`, `drive/unauth/volumes/{vid}/thumbnails` | ✅ |
 | Visitor writes (editable public links) | ⬜ (no SDK caller) |
 | `GET drive/v2/shared-bookmarks`, `POST`/`DELETE drive/v2/urls/{token}/bookmark` | ✅ |
-| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, shared albums | ⬜ |
+| Shared albums: listing, album children for members | ✅ |
+| Saving photos from a shared album (copy, `transfer-multiple`) | 🟡 store tests; SDK cannot open shared albums yet |
 
 Notes:
 

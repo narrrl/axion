@@ -440,6 +440,34 @@ pub struct CopyRequest {
     pub name_signature_email: String,
     #[serde(rename = "Hash")]
     pub hash: String,
+    /// Only when copying a photo onto a photos volume (SDK
+    /// `CopyPhotoRequest`, upstream `PhotosDto`).
+    #[serde(rename = "Photos", default)]
+    pub photos: Option<CopyPhotos>,
+}
+
+/// Upstream `PhotosDto`; SDK `CopyPhotoContent`.
+#[derive(Debug, Deserialize)]
+pub struct CopyPhotos {
+    #[serde(rename = "ContentHash")]
+    pub content_hash: String,
+    #[serde(rename = "RelatedPhotos", default)]
+    pub related_photos: Vec<CopyRelatedPhoto>,
+}
+
+/// Upstream `RelatedPhotoDto`; SDK `CopyPhotoRelatedItem`.
+#[derive(Debug, Deserialize)]
+pub struct CopyRelatedPhoto {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Hash")]
+    pub hash: String,
+    #[serde(rename = "NodePassphrase")]
+    pub node_passphrase: String,
+    #[serde(rename = "ContentHash")]
+    pub content_hash: String,
 }
 
 /// SDK `CopyLinkResponse`.

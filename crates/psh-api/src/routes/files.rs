@@ -539,6 +539,20 @@ async fn copy(
         node_passphrase_signature: body.node_passphrase_signature,
         signature_email: body.signature_email,
         name_signature_email: body.name_signature_email,
+        photo: body.photos.map(|photos| model::PhotoCopy {
+            content_hash: photos.content_hash,
+            related: photos
+                .related_photos
+                .into_iter()
+                .map(|related| model::RelatedPhotoCopy {
+                    link_id: LinkId::new(related.link_id),
+                    name: related.name,
+                    name_hash: related.hash,
+                    node_passphrase: related.node_passphrase,
+                    content_hash: related.content_hash,
+                })
+                .collect(),
+        }),
     };
     let id = state
         .files

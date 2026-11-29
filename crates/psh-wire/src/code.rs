@@ -30,4 +30,6 @@ impl Code {
     pub const ACCOUNT_DISABLED: Self = Self(10_003);
     pub const INVALID_REFRESH_TOKEN: Self = Self(10_013);
     pub const INSUFFICIENT_QUOTA: Self = Self(200_001);
+    /// An album delete refused because photos live only in the album.
+    pub const ALBUM_CONTAINS_PHOTOS_NOT_IN_TIMELINE: Self = Self(200_302);
 }

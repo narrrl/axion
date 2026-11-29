@@ -209,7 +209,19 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   allow null), so `GET shares/{sid}` must always name an address of the
   caller.
 - Photos and albums shared with a user do not enter that index, so the
-  Rust SDK cannot decrypt them yet.
+  Rust SDK cannot decrypt them yet. On the photos path a parentless node is
+  opened with the caller's own photos share key (`resolve_parent_key_walk`
+  with `for_photos`), and the drive path keeps only folder and file targets
+  (`drive_items`), so a member of another user's album gets
+  `failed to decrypt: missing key` on any photo in it. Listing works:
+  `photos/albums/shared-with-me` and the album's children need no key. The
+  fix belongs in `root_link_share_key`'s photos counterpart: look the album
+  up in `photos/albums/shared-with-me` (this server also sends `ShareID`
+  there) or in `v2/sharedwithme` without the drive filter, and open it with
+  that share's key. Until then saving photos from a shared album
+  (cross-volume copy, then `transfer-multiple`) cannot be driven through the
+  SDK; `shared_albums.rs` keeps an ignored test for it and a canary that
+  fails once the SDK opens such albums.
 - The SDK never deletes a share or toggles `editors-can-share`; an
   unshared node keeps its share and `Sharing` block. drive-linux polls
   events only for its own My Files and photos roots, so members need no

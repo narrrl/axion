@@ -15,10 +15,10 @@ use crate::ids::{
 };
 use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, Block, BlockUpload, Copy,
-    Device, DeviceUpdate, Event, HashAvailability, Link, Move, NewAlbum, NewBlock, NewDevice,
-    NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, PhotoTag, Rename,
-    Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto, TimelineQuery, TrashedLink,
-    Volume,
+    Device, DeviceUpdate, Event, HashAvailability, Link, LinkType, Move, NewAlbum, NewBlock,
+    NewDevice, NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, PhotoTag,
+    PhotoTransfer, Rename, Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto,
+    TimelineQuery, TrashedLink, Volume,
 };
 use crate::model::public_links::{
     Bookmark, PublicHandshake, PublicSession, ShareUrl, ShareUrlSettings,
@@ -455,7 +455,8 @@ impl std::fmt::Debug for dyn DeviceStore {
 #[async_trait]
 pub trait PhotoStore: Send + Sync {
     /// One page of a photos volume's timeline: active main photos (not
-    /// related ones), ordered by capture time, then by upload order.
+    /// related ones) in the volume's root folder, ordered by capture time,
+    /// then by upload order.
     async fn timeline(
         &self,
         volume: &VolumeId,
@@ -496,6 +497,24 @@ pub trait PhotoStore: Send + Sync {
         photo: &LinkId,
         now: UnixTime,
     ) -> Result<Vec<LinkId>>;
+
+    /// Move active photos of the volume under the folder `parent`, one
+    /// outcome per photo in request order. A photo whose name hash is no
+    /// longer `original_hash` is `StaleState`; a main photo whose active
+    /// related photos are not all in the request fails with
+    /// [`Error::MissingRelatedPhotos`], and its related photos with it.
+    /// Appends an update event for each photo moved.
+    ///
+    /// [`Error::MissingRelatedPhotos`]: crate::Error::MissingRelatedPhotos
+    async fn transfer_photos(
+        &self,
+        volume: &VolumeId,
+        parent: &LinkId,
+        photos: &[PhotoTransfer],
+        name_signature_email: &str,
+        signature_email: Option<&str>,
+        now: UnixTime,
+    ) -> Result<Vec<(LinkId, Result<()>)>>;
 }
 
 /// Albums on a photos volume and the photos added to them. Each change
@@ -530,8 +549,19 @@ pub trait AlbumStore: Send + Sync {
         now: UnixTime,
     ) -> Result<()>;
 
-    /// Delete an album for good. Its photos stay where they are.
-    async fn delete_album(&self, volume: &VolumeId, album: &LinkId, now: UnixTime) -> Result<()>;
+    /// Delete an album for good. Photos in the timeline stay there; photos
+    /// that live in the album itself refuse the delete with
+    /// [`Error::AlbumHoldsOwnPhotos`], naming them, unless `delete_photos`
+    /// deletes them too.
+    ///
+    /// [`Error::AlbumHoldsOwnPhotos`]: crate::Error::AlbumHoldsOwnPhotos
+    async fn delete_album(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        delete_photos: bool,
+        now: UnixTime,
+    ) -> Result<()>;
 
     /// Add photos of the volume to an unlocked album, one outcome per entry
     /// in request order. A main photo whose active related photos are
@@ -597,6 +627,16 @@ pub trait SharingStore: Send + Sync {
     /// `link` and its ancestors, nearest first. Empty if it does not exist.
     async fn ancestors(&self, volume: &VolumeId, link: &LinkId) -> Result<Vec<LinkId>>;
 
+    /// The active albums of `volume` that hold `photo`, in the order it was
+    /// added to them, each with the photo's entry: its name and passphrase
+    /// as that album's key opens them. A shared album reaches its photos
+    /// through these, since they live in the timeline, not below it.
+    async fn album_inclusions(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+    ) -> Result<Vec<(LinkId, AlbumEntry)>>;
+
     /// The user's memberships of shares on `volume`.
     async fn memberships(&self, user: &UserId, volume: &VolumeId) -> Result<Vec<Member>>;
 
@@ -634,10 +674,12 @@ pub trait SharingStore: Send + Sync {
     ) -> Result<Member>;
 
     /// The user's memberships of shares whose node is active, oldest
-    /// first, after `anchor`. At most `limit`, and whether more follow.
+    /// first, after `anchor`; only those on a node of `kind` when given.
+    /// At most `limit`, and whether more follow.
     async fn shared_with_me(
         &self,
         user: &UserId,
+        kind: Option<LinkType>,
         anchor: Option<&MemberId>,
         limit: usize,
     ) -> Result<(Vec<Member>, bool)>;

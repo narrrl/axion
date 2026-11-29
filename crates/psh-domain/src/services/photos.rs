@@ -5,8 +5,10 @@
 //! photo is what its client records when sealing a revision (capture time,
 //! content hash, tags, main photo); see [`checked_attributes`]. An album is
 //! a folder-shaped link in the same root; photos are added to it, not moved
-//! into it. Volume creation and link details are shared with the drive
-//! service.
+//! into it. The exception is a photo copied into an album from another
+//! volume: that one lives in the album until it is moved into the timeline
+//! (`transfer-multiple`). Members of a shared album read its photos through
+//! it. Volume creation and link details are shared with the drive service.
 
 use std::sync::Arc;
 
@@ -14,11 +16,14 @@ use crate::ids::{LinkId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, NewAlbum, PhotoAttributes,
-    PhotoDuplicate, PhotoTag, TimelinePhoto, TimelineQuery, Volume, VolumeType,
+    PhotoDuplicate, PhotoTag, PhotoTransfer, TimelinePhoto, TimelineQuery, Volume, VolumeType,
 };
-use crate::ports::{AlbumStore, DriveStore, PhotoStore};
+use crate::ports::{AlbumStore, DriveStore, PhotoStore, SharingStore};
+use crate::services::access::VolumeAccess;
 use crate::services::auth::AuthContext;
-use crate::services::drive::{armored, batch_size, email, name_hash, own_volume, writable_volume};
+use crate::services::drive::{
+    armored, batch_size, content_hash, email, name_hash, own_volume, writable_volume,
+};
 use crate::time::Clock;
 use crate::{Error, Result};
 
@@ -32,6 +37,7 @@ pub const ALBUM_PHOTOS_PAGE_SIZE: usize = 500;
 #[derive(Debug, Clone)]
 pub struct PhotoService {
     drive: Arc<dyn DriveStore>,
+    sharing: Arc<dyn SharingStore>,
     photos: Arc<dyn PhotoStore>,
     albums: Arc<dyn AlbumStore>,
     clock: Arc<dyn Clock>,
@@ -57,12 +63,14 @@ pub struct AlbumPhotoPage {
 impl PhotoService {
     pub fn new(
         drive: Arc<dyn DriveStore>,
+        sharing: Arc<dyn SharingStore>,
         photos: Arc<dyn PhotoStore>,
         albums: Arc<dyn AlbumStore>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             drive,
+            sharing,
             photos,
             albums,
             clock,
@@ -233,19 +241,66 @@ impl PhotoService {
             .await
     }
 
-    /// `DELETE photos/volumes/{id}/albums/{id}`. Every photo here lives in
-    /// the timeline, so none is lost and `DeleteAlbumPhotos` changes
-    /// nothing.
+    /// `DELETE photos/volumes/{id}/albums/{id}`. Photos that live only in
+    /// the album refuse the delete with [`Error::AlbumHoldsOwnPhotos`],
+    /// unless `delete_photos` deletes them with it.
     pub async fn delete_album(
         &self,
         ctx: &AuthContext,
         volume: &VolumeId,
         album: &LinkId,
+        delete_photos: bool,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
         let volume = self.writable_photos_volume(ctx, volume).await?;
         self.albums
-            .delete_album(&volume.id, album, self.clock.now())
+            .delete_album(&volume.id, album, delete_photos, self.clock.now())
+            .await
+    }
+
+    /// `PUT photos/volumes/{id}/links/transfer-multiple`: move photos of
+    /// the volume, with their related photos, under `parent`, typically
+    /// from an album into the timeline. One outcome per photo.
+    pub async fn transfer(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        parent: &LinkId,
+        mut photos: Vec<PhotoTransfer>,
+        name_signature_email: &str,
+        signature_email: Option<&str>,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        ctx.require(Scope::Full)?;
+        batch_size(photos.len())?;
+        email("NameSignatureEmail", name_signature_email)?;
+        if let Some(address) = signature_email {
+            email("SignatureEmail", address)?;
+        }
+        for photo in &mut photos {
+            photo.name_hash = name_hash(&photo.name_hash)?;
+            photo.original_hash = name_hash(&photo.original_hash)?;
+            photo.content_hash = content_hash(&photo.content_hash)?;
+            armored("Name", &photo.name)?;
+            armored("NodePassphrase", &photo.node_passphrase)?;
+            if let Some(signature) = &photo.node_passphrase_signature {
+                if signature_email.is_none() {
+                    return Err(Error::invalid(
+                        "NodePassphraseSignature needs SignatureEmail",
+                    ));
+                }
+                armored("NodePassphraseSignature", signature)?;
+            }
+        }
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.photos
+            .transfer_photos(
+                &volume.id,
+                parent,
+                &photos,
+                name_signature_email,
+                signature_email,
+                self.clock.now(),
+            )
             .await
     }
 
@@ -261,8 +316,7 @@ impl PhotoService {
         batch_size(entries.len())?;
         for entry in &mut entries {
             entry.name_hash = name_hash(&entry.name_hash)?;
-            entry.content_hash = name_hash(&entry.content_hash)
-                .map_err(|_| Error::invalid("ContentHash must be 64 hexadecimal digits"))?;
+            entry.content_hash = content_hash(&entry.content_hash)?;
             armored("Name", &entry.name)?;
             armored("NodePassphrase", &entry.node_passphrase)?;
             email("NameSignatureEmail", &entry.name_signature_email)?;
@@ -305,7 +359,11 @@ impl PhotoService {
         mut query: AlbumQuery,
     ) -> Result<AlbumPhotoPage> {
         ctx.require(Scope::Full)?;
-        let volume = self.photos_volume(ctx, volume).await?;
+        // Members of a share on the album read it too.
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
+        let volume = photos_only(access.volume.clone())?;
+        access.check(self.sharing.as_ref(), album).await?;
         query.limit = match query.limit {
             0 => ALBUM_PHOTOS_PAGE_SIZE,
             n => n.min(ALBUM_PHOTOS_PAGE_SIZE),
@@ -358,8 +416,7 @@ pub(crate) fn checked_attributes(
     if photo.capture_time.0 < 0 {
         return Err(Error::invalid("CaptureTime must not be negative"));
     }
-    photo.content_hash = name_hash(&photo.content_hash)
-        .map_err(|_| Error::invalid("ContentHash must be 64 hexadecimal digits"))?;
+    photo.content_hash = content_hash(&photo.content_hash)?;
     photo.tags.sort_unstable();
     photo.tags.dedup();
     Ok(Some(photo))

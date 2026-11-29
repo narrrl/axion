@@ -16,8 +16,8 @@ use psh_wire::photos::{
     AlbumsResponse, CreateAlbumRequest, CreateAlbumResponse, CreatePhotoVolumeRequest,
     CreatedAlbum, DeleteAlbumQuery, Duplicate, DuplicatesRequest, DuplicatesResponse,
     FavoriteRequest, FavoriteResponse, LinkIdOnly, PhotoAlbum, PhotoAttributes, PhotoFile,
-    RelatedPhoto, RemoveFromAlbumRequest, SharedAlbumsResponse, TagsRequest, TimelinePhoto,
-    TimelineQuery, TimelineResponse, UpdateAlbumRequest,
+    RelatedPhoto, RemoveFromAlbumRequest, TagsRequest, TimelinePhoto, TimelineQuery,
+    TimelineResponse, TransferPhotosRequest, UpdateAlbumRequest,
 };
 
 use super::drive::{Reply, link_ids, links, per_link, reply, root_share_wire, volume_wire};
@@ -44,6 +44,10 @@ pub fn routes() -> Router<AppState> {
             post(favorite),
         )
         .route(
+            "/drive/photos/volumes/{volume}/links/transfer-multiple",
+            put(transfer),
+        )
+        .route(
             "/drive/photos/volumes/{volume}/albums",
             get(albums).post(create_album),
         )
@@ -63,7 +67,6 @@ pub fn routes() -> Router<AppState> {
             "/drive/photos/volumes/{volume}/albums/{album}/remove-multiple",
             post(remove_from_album),
         )
-        .route("/drive/photos/albums/shared-with-me", get(shared_albums))
         .route(
             "/drive/photos/recently-accessed-items",
             post(super::drive::recently_accessed),
@@ -402,11 +405,24 @@ async fn delete_album(
     Path((volume, album)): Path<(String, String)>,
     query: Result<Query<DeleteAlbumQuery>, QueryRejection>,
 ) -> Reply<Empty> {
-    // Accepted either way: no photo here exists only in an album.
-    let Query(_query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let Query(query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let delete_photos = match query.delete_album_photos.as_deref() {
+        None | Some("" | "0" | "false") => false,
+        Some("1" | "true") => true,
+        Some(other) => {
+            return Err(ApiError::BadRequest(format!(
+                "DeleteAlbumPhotos must be 0 or 1, not {other}"
+            )));
+        }
+    };
     state
         .photos
-        .delete_album(&ctx, &VolumeId::new(volume), &LinkId::new(album))
+        .delete_album(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(album),
+            delete_photos,
+        )
         .await?;
     reply(Empty {})
 }
@@ -450,7 +466,7 @@ async fn album_photos(
                 content_hash: photo.content_hash,
                 related_photos: photo.related.into_iter().map(related_wire).collect(),
                 added_time: photo.added_at.0,
-                is_child_of_album: false,
+                is_child_of_album: photo.child_of_album,
                 tags: photo.tags.into_iter().map(model::PhotoTag::get).collect(),
             })
             .collect(),
@@ -486,6 +502,43 @@ async fn add_to_album(
     Result::Ok(Json(per_link(outcomes)))
 }
 
+async fn transfer(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(volume): Path<String>,
+    WireJson(body): WireJson<TransferPhotosRequest>,
+) -> ApiResult<Json<psh_wire::Ok<LinkResponses>>> {
+    let photos = body
+        .links
+        .into_iter()
+        .map(|link| {
+            Result::Ok(model::PhotoTransfer {
+                link_id: LinkId::new(link.link_id),
+                name: link.name,
+                name_hash: link.hash,
+                original_hash: link.original_hash,
+                node_passphrase: link.node_passphrase,
+                node_passphrase_signature: link.node_passphrase_signature,
+                content_hash: link.content_hash.ok_or_else(|| {
+                    ApiError::BadRequest("ContentHash is required for photos".into())
+                })?,
+            })
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+    let outcomes = state
+        .photos
+        .transfer(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(body.parent_link_id),
+            photos,
+            &body.name_signature_email,
+            body.signature_email.as_deref(),
+        )
+        .await?;
+    Result::Ok(Json(per_link(outcomes)))
+}
+
 async fn remove_from_album(
     State(state): State<AppState>,
     Authed(ctx): Authed,
@@ -502,17 +555,6 @@ async fn remove_from_album(
         )
         .await?;
     Result::Ok(Json(per_link(outcomes)))
-}
-
-/// Nobody can share an album yet (sharing is M7), so nothing is shared
-/// with the caller.
-async fn shared_albums(Authed(ctx): Authed) -> Reply<SharedAlbumsResponse> {
-    ctx.require(psh_domain::model::Scope::Full)?;
-    reply(SharedAlbumsResponse {
-        albums: Vec::new(),
-        anchor_id: None,
-        more: false,
-    })
 }
 
 fn related_wire(related: model::RelatedPhoto) -> RelatedPhoto {

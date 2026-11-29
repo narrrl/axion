@@ -1,10 +1,10 @@
 use psh_domain::Error;
 use psh_domain::ids::LinkId;
 use psh_domain::model::drive::{
-    AlbumEntry, AlbumQuery, AlbumRename, AlbumSort, AlbumUpdate, LinkType, NewAlbum,
-    PhotoAttributes, PhotoTag, Seal,
+    AlbumEntry, AlbumQuery, AlbumRename, AlbumSort, AlbumUpdate, Copy, Link, LinkType, NewAlbum,
+    PhotoAttributes, PhotoCopy, PhotoTag, PhotoTransfer, RelatedPhotoCopy, Seal, TimelineQuery,
 };
-use psh_domain::ports::{AlbumStore, DriveStore, PhotoStore, TrashStore};
+use psh_domain::ports::{AlbumStore, DriveStore, FileStore, PhotoStore, SharingStore, TrashStore};
 use psh_domain::time::UnixTime;
 
 use crate::files::tests::{Fixture, T0, fixture, hash, seal};
@@ -290,7 +290,10 @@ async fn deleting_an_album_keeps_its_photos() {
         .add_to_album(&f.volume, &album, &[entry(&photo, 2)], T1)
         .await
         .unwrap();
-    f.store.delete_album(&f.volume, &album, T1).await.unwrap();
+    f.store
+        .delete_album(&f.volume, &album, false, T1)
+        .await
+        .unwrap();
 
     assert!(
         f.store
@@ -349,4 +352,274 @@ async fn tags_and_favorites() {
             .tags
             .is_empty()
     );
+}
+
+fn photo_copy(photo: &LinkId, album: &LinkId, related: &[&LinkId]) -> Copy {
+    Copy {
+        link_id: photo.clone(),
+        target_parent_id: album.clone(),
+        name: "name for the album".into(),
+        name_hash: hash(200),
+        node_passphrase: "passphrase for the album".into(),
+        node_passphrase_signature: None,
+        signature_email: None,
+        name_signature_email: "alice@example.test".into(),
+        photo: Some(PhotoCopy {
+            content_hash: hash(201),
+            related: related
+                .iter()
+                .enumerate()
+                .map(|(i, id)| RelatedPhotoCopy {
+                    link_id: (*id).clone(),
+                    name: "related name".into(),
+                    name_hash: hash(210 + i as u8),
+                    node_passphrase: "related passphrase".into(),
+                    content_hash: hash(220 + i as u8),
+                })
+                .collect(),
+        }),
+    }
+}
+
+fn transfer(photo: &LinkId, original_hash: String, n: u8) -> PhotoTransfer {
+    PhotoTransfer {
+        link_id: photo.clone(),
+        name: "name for the timeline".into(),
+        name_hash: hash(n),
+        original_hash,
+        node_passphrase: "passphrase for the timeline".into(),
+        node_passphrase_signature: None,
+        content_hash: hash(n + 1),
+    }
+}
+
+impl Fixture {
+    async fn make_photos_volume(&self) {
+        sqlx::query("UPDATE volumes SET type = 2 WHERE id = ?")
+            .bind(self.volume.as_str())
+            .execute(&self.store.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn timeline_len(&self) -> usize {
+        self.store
+            .timeline(
+                &self.volume,
+                &TimelineQuery {
+                    descending: true,
+                    limit: 100,
+                    after: None,
+                    min_capture_time: None,
+                    tag: None,
+                },
+            )
+            .await
+            .unwrap()
+            .len()
+    }
+
+    /// The photos that live in `album` itself, main photos first.
+    async fn album_children(&self, album: &LinkId) -> Vec<Link> {
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM links WHERE parent_id = ? ORDER BY seq")
+                .bind(album.as_str())
+                .fetch_all(&self.store.pool)
+                .await
+                .unwrap();
+        let ids: Vec<LinkId> = ids.into_iter().map(LinkId::new).collect();
+        self.store.links(&self.volume, &ids).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_photo_copied_into_an_album_lives_there_until_moved_to_the_timeline() {
+    let f = fixture().await;
+    f.make_photos_volume().await;
+    let album = f.album(1).await;
+    let main = f.photo_at(2, 100, None).await;
+    let video = f.photo_at(3, 100, Some(&main)).await;
+    let copy = LinkId::generate();
+
+    // The related photos go with their main photo.
+    let alone = f
+        .store
+        .copy_link(
+            &f.volume,
+            &f.volume,
+            &photo_copy(&main, &album, &[]),
+            &copy,
+            T1,
+        )
+        .await;
+    match alone {
+        Err(Error::MissingRelatedPhotos(missing)) => {
+            assert_eq!(missing, std::slice::from_ref(&video))
+        }
+        other => panic!("expected missing related photos, got {other:?}"),
+    }
+    f.store
+        .copy_link(
+            &f.volume,
+            &f.volume,
+            &photo_copy(&main, &album, &[&video]),
+            &copy,
+            T1,
+        )
+        .await
+        .unwrap();
+
+    let (photos, _) = f
+        .store
+        .album_photos(&f.volume, &album, &by_capture(10))
+        .await
+        .unwrap();
+    assert_eq!(photos.len(), 1);
+    assert_eq!(photos[0].link_id, copy);
+    assert!(photos[0].child_of_album);
+    assert_eq!(photos[0].related.len(), 1);
+    let children = f.album_children(&album).await;
+    assert_eq!(children.len(), 2);
+    let copied_video = children[1].id.clone();
+    let photo = children[1].file.clone().unwrap().photo.unwrap();
+    assert_eq!(photo.main_photo_link_id.as_ref(), Some(&copy));
+    assert_eq!(photo.content_hash, hash(220));
+    // Only the originals are on the timeline.
+    assert_eq!(f.timeline_len().await, 1);
+
+    // Deleting the album would lose the copy, so it is refused.
+    match f.store.delete_album(&f.volume, &album, false, T1).await {
+        Err(Error::AlbumHoldsOwnPhotos(photos)) => assert_eq!(photos, std::slice::from_ref(&copy)),
+        other => panic!("expected the album to hold its own photos, got {other:?}"),
+    }
+
+    // Moving the copy into the timeline: stale hashes and a main photo
+    // without its related photos fail their own outcomes.
+    let stale = f
+        .store
+        .transfer_photos(
+            &f.volume,
+            &f.root,
+            &[transfer(&copy, hash(99), 230)],
+            "alice@example.test",
+            None,
+            T1,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(stale[0].1, Err(Error::StaleState(_))));
+    let alone = f
+        .store
+        .transfer_photos(
+            &f.volume,
+            &f.root,
+            &[transfer(&copy, hash(200), 230)],
+            "alice@example.test",
+            None,
+            T1,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(alone[0].1, Err(Error::MissingRelatedPhotos(_))));
+    let moved = f
+        .store
+        .transfer_photos(
+            &f.volume,
+            &f.root,
+            &[
+                transfer(&copy, hash(200), 230),
+                transfer(&copied_video, hash(210), 232),
+            ],
+            "alice@example.test",
+            None,
+            T1,
+        )
+        .await
+        .unwrap();
+    assert!(moved.iter().all(|(_, o)| o.is_ok()), "{moved:?}");
+    assert_eq!(f.timeline_len().await, 2);
+    let moved = f.file(&copy).await;
+    assert_eq!(moved.parent_id.as_ref(), Some(&f.root));
+    assert_eq!(moved.name_hash, Some(hash(230)));
+    assert_eq!(moved.file.unwrap().photo.unwrap().content_hash, hash(231));
+
+    // Still in the album, but no longer its own.
+    let (photos, _) = f
+        .store
+        .album_photos(&f.volume, &album, &by_capture(10))
+        .await
+        .unwrap();
+    assert!(!photos[0].child_of_album);
+    f.store
+        .delete_album(&f.volume, &album, false, T1)
+        .await
+        .unwrap();
+    assert_eq!(f.timeline_len().await, 2);
+}
+
+#[tokio::test]
+async fn deleting_an_album_with_its_photos_deletes_the_copies_in_it() {
+    let f = fixture().await;
+    f.make_photos_volume().await;
+    let album = f.album(1).await;
+    let photo = f.photo_at(2, 100, None).await;
+    let copy = LinkId::generate();
+    f.store
+        .copy_link(
+            &f.volume,
+            &f.volume,
+            &photo_copy(&photo, &album, &[]),
+            &copy,
+            T1,
+        )
+        .await
+        .unwrap();
+    f.store
+        .delete_album(&f.volume, &album, true, T1)
+        .await
+        .unwrap();
+    assert!(f.store.links(&f.volume, &[copy]).await.unwrap().is_empty());
+    assert_eq!(f.timeline_len().await, 1);
+}
+
+#[tokio::test]
+async fn photos_are_copied_only_onto_a_photos_volume() {
+    let f = fixture().await;
+    let album = f.album(1).await;
+    let photo = f.photo_at(2, 100, None).await;
+    let refused = f
+        .store
+        .copy_link(
+            &f.volume,
+            &f.volume,
+            &photo_copy(&photo, &album, &[]),
+            &LinkId::generate(),
+            T1,
+        )
+        .await;
+    assert!(matches!(refused, Err(Error::IncompatibleState(_))));
+}
+
+#[tokio::test]
+async fn a_photo_names_the_active_albums_that_hold_it() {
+    let f = fixture().await;
+    let first = f.album(1).await;
+    let second = f.album(2).await;
+    let photo = f.photo_at(3, 100, None).await;
+    for album in [&first, &second] {
+        f.store
+            .add_to_album(&f.volume, album, &[entry(&photo, 3)], T1)
+            .await
+            .unwrap();
+    }
+    let inclusions = f.store.album_inclusions(&f.volume, &photo).await.unwrap();
+    let albums: Vec<&LinkId> = inclusions.iter().map(|(album, _)| album).collect();
+    assert_eq!(albums, [&first, &second]);
+    assert_eq!(inclusions[0].1.name_hash, hash(53));
+    assert_eq!(inclusions[0].1.node_passphrase, "passphrase for the album");
+
+    f.store.trash_link(&f.volume, &first, T1).await.unwrap();
+    let inclusions = f.store.album_inclusions(&f.volume, &photo).await.unwrap();
+    assert_eq!(inclusions.len(), 1);
+    assert_eq!(inclusions[0].0, second);
 }

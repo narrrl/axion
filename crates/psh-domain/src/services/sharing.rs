@@ -18,7 +18,7 @@ use crate::ids::{
     ShareUrlId, VolumeId, url_token,
 };
 use crate::model::Scope;
-use crate::model::drive::{Link, LinkState, Share, ShareType, Volume, VolumeState};
+use crate::model::drive::{Link, LinkState, LinkType, Share, ShareType, Volume, VolumeState};
 use crate::model::public_links::{
     Bookmark, FLAG_CUSTOM_PASSWORD, FLAG_GENERATED_PASSWORD, ShareUrl, ShareUrlSettings,
 };
@@ -523,16 +523,17 @@ impl SharingService {
             .await
     }
 
-    /// `GET v2/sharedwithme`
+    /// `GET v2/sharedwithme`, or with `kind` `GET photos/albums/shared-with-me`.
     pub async fn shared_with_me(
         &self,
         ctx: &AuthContext,
+        kind: Option<LinkType>,
         anchor: Option<&MemberId>,
     ) -> Result<SharedWithMePage> {
         ctx.require(Scope::Full)?;
         let (members, more) = self
             .sharing
-            .shared_with_me(ctx.user_id(), anchor, SHARED_PAGE_SIZE)
+            .shared_with_me(ctx.user_id(), kind, anchor, SHARED_PAGE_SIZE)
             .await?;
         Ok(SharedWithMePage {
             anchor: more.then(|| members.last().map(|m| m.id.clone())).flatten(),

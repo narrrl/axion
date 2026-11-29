@@ -554,6 +554,7 @@ fn copy_of(link: &LinkId, parent: &LinkId, n: u8) -> Copy {
         node_passphrase_signature: None,
         signature_email: None,
         name_signature_email: "alice@example.test".into(),
+        photo: None,
     }
 }
 

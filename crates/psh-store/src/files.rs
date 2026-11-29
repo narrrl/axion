@@ -491,7 +491,7 @@ async fn check_quota_tx(tx: &mut Tx, volume: &VolumeId) -> Result<()> {
 
 /// Copy the active revision of file `from` to file `to`, sharing its block
 /// payloads. Returns the revision's size.
-async fn copy_active_revision(
+pub(crate) async fn copy_active_revision(
     tx: &mut Tx,
     from: &LinkId,
     to: &LinkId,
@@ -546,7 +546,7 @@ async fn copy_active_revision(
 
 /// Insert a copy of `source` as `id` under `parent`, with `naming` taking
 /// the place of its name, hash and passphrase when given.
-async fn insert_link_copy(
+pub(crate) async fn insert_link_copy(
     tx: &mut Tx,
     source: &Link,
     id: &LinkId,
@@ -887,7 +887,16 @@ impl FileStore for SqliteStore {
         if original.kind == LinkType::Album {
             return Err(Error::IncompatibleState("an album cannot be copied".into()));
         }
-        target_folder(&mut tx, target, &change.target_parent_id).await?;
+        // A photo may also go into an album, where it then lives.
+        let album = match &change.photo {
+            Some(_) => crate::albums::photo_target(&mut tx, target, &change.target_parent_id)
+                .await?
+                .then_some(&change.target_parent_id),
+            None => {
+                target_folder(&mut tx, target, &change.target_parent_id).await?;
+                None
+            }
+        };
 
         // The target must not be the copied folder or below it.
         let inside: Option<i64> = sqlx::query_scalar(
@@ -908,6 +917,27 @@ impl FileStore for SqliteStore {
             ));
         }
         ensure_name_free(&mut tx, &change.target_parent_id, &change.name_hash, None).await?;
+
+        if let Some(photo) = &change.photo {
+            let size = crate::photos::copy_photo(
+                &mut tx,
+                &original,
+                (source, target),
+                change,
+                photo,
+                new_id,
+                album,
+                now,
+            )
+            .await?;
+            add_used_space(&mut tx, target, size).await?;
+            check_quota_tx(&mut tx, target).await?;
+            record_event(&mut tx, target, EventType::Create, new_id, now).await?;
+            if let Some(album) = album {
+                crate::albums::touch(&mut tx, target, album, now).await?;
+            }
+            return tx.commit().await.map_err(db_error);
+        }
 
         // Walk the active subtree; each link is inserted before its children.
         let mut size = 0;
