@@ -29,9 +29,10 @@ Milestones 1 to 4 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
 its event stream, files (block and single-request small uploads,
 downloads, revisions, thumbnails, copies, folder sizes, quota), the trash
 and devices. All pass the conformance suite against the published
-`proton-sdk` and `proton-drive-rs` crates. Next is pointing
-proton-drive-linux at a self-hosted instance. See
-[docs/API_COVERAGE.md](docs/API_COVERAGE.md).
+`proton-sdk` and `proton-drive-rs` crates. proton-drive-linux signs in
+with `pdfs login --server <url>` (or the login page's Advanced section)
+and mounts My Files from a self-hosted instance; photos and sharing come
+next. See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
 
 ## Quick start
 

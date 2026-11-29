@@ -38,9 +38,14 @@ configurable before sharing works against a self-hosted instance (M7).
 
 ### Apps have nowhere to store the server
 
-`StoredSession` in `proton-auth-rs` has no server field. Wiring an app to a
-self-hosted instance (M5) needs one, with a serde default of Proton so stored
-sessions keep working.
+Each app stores its own session struct; the shared `proton-auth-rs`
+session module is deprecated in favour of `proton_sdk::login`, so the
+server field belongs in each app, not in a shared crate. proton-drive-linux
+(branch `feat/self-hosted-server`) adds `StoredSession.server`, absent for
+Proton, and resumes a session only on the server it was made on. A stored
+value that does not parse is an error, never a silent fallback to Proton,
+which would hand one server's tokens to another. The `server_url` config
+key only picks the server for the next sign-in.
 
 ### The SDK creates the volume itself
 
@@ -98,6 +103,28 @@ never creates the volume on its own.
 - Device roots are parentless links in the regular volume. Anything that
   assumes a volume has one parentless link (the My Files root) is wrong
   once devices exist; `links/{lid}/context` must name the device's share.
+
+### proton-drive-linux against this server (M5)
+
+An end-to-end run of `pdfs login --server`, `pdfs mount`, file operations,
+a cold remount and `pdfs logout` passes: folders, small and block
+uploads, revisions, renames, trash and downloads all round-trip, and
+logout ends the session here (`DELETE auth/v4`). What it showed:
+
+- A fresh account's first `GET v2/shares/my-files` answers 2501; the SDK
+  then creates the volume. That is the intended path, not an error.
+- The mount reads `v2/shares/photos` and `v2/sharedwithme` on start.
+  Until M6 and M7 the photos root retries in the background and "Shared
+  with me" fails with EIO; the rest of the mount is unaffected.
+- The local-first queue folds a create, rename and move made before the
+  upload drains into one upload, and drops a file deleted before it was
+  sent, so few rename or move requests reach the server in a quick test.
+- drive-linux trashes a folder's children before the folder, so the
+  trash listing holds both, as it would on Proton.
+- drive-linux's control socket lives under `XDG_STATE_HOME`. A long state
+  path (over the 108-byte `sun_path` limit) makes `pdfs mount` fail with
+  "path must be shorter than SUN_LEN". This is unrelated to the server,
+  but anyone isolating a test instance in a deep temp directory hits it.
 
 ## Performance
 

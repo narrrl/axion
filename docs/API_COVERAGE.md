@@ -116,9 +116,20 @@ Notes:
 - `links/{lid}/context` answers the device's share for links under a
   device.
 
+## App wiring — M5
+
+No new endpoints. proton-drive-linux names a server with `pdfs login
+--server <url>` or the login page's Advanced section, stores it with the
+session and resumes there. An end-to-end run (sign-in, mount, uploads,
+revisions, rename, trash, cold remount, logout) passes against this
+server. The mount's photos root and "Shared with me" stay unavailable
+until M6 and M7; see `FINDINGS.md`.
+
 ## Photos — M6, Sharing and public links — M7
 
-See the endpoint list in the project plan; all ⬜.
+See the endpoint list in the project plan; all ⬜. drive-linux calls
+`GET v2/shares/photos` and `GET v2/sharedwithme` on every mount, so these
+two come first.
 
 ## Extensions
 
