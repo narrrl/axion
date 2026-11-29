@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use psh_domain::ids::{
-    AddressId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, UserId, VolumeId,
+    AddressId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, ShareUrlId, UserId,
+    VolumeId,
 };
 use psh_domain::model::drive::{EventType, LinkState, Share, ShareType};
 use psh_domain::model::sharing::{
@@ -90,6 +91,7 @@ fn own_share_from_row(row: &SqliteRow) -> OwnShare {
     OwnShare {
         share_id: ShareId::new(row.get::<String, _>("id")),
         root_link_id: LinkId::new(row.get::<String, _>("root_link_id")),
+        url_id: row.get::<Option<String>, _>("url_id").map(ShareUrlId::new),
     }
 }
 
@@ -205,8 +207,9 @@ impl SharingStore for SqliteStore {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT id, root_link_id FROM shares WHERE volume_id = ? AND type = ? \
-             AND root_link_id IN ({})",
+            "SELECT shares.id, shares.root_link_id, share_urls.id AS url_id FROM shares \
+             LEFT JOIN share_urls ON share_urls.share_id = shares.id \
+             WHERE shares.volume_id = ? AND shares.type = ? AND shares.root_link_id IN ({})",
             placeholders(links.len())
         );
         let mut query = sqlx::query(&sql)
@@ -515,9 +518,11 @@ impl SharingStore for SqliteStore {
             }
         };
         let rows = sqlx::query(
-            "SELECT shares.id, shares.root_link_id FROM shares \
+            "SELECT shares.id, shares.root_link_id, share_urls.id AS url_id FROM shares \
+             LEFT JOIN share_urls ON share_urls.share_id = shares.id \
              WHERE shares.volume_id = ? AND shares.type = ? AND shares.rowid > ? AND ( \
-               EXISTS (SELECT 1 FROM share_members WHERE share_id = shares.id) \
+               share_urls.id IS NOT NULL \
+               OR EXISTS (SELECT 1 FROM share_members WHERE share_id = shares.id) \
                OR EXISTS (SELECT 1 FROM share_invitations WHERE share_id = shares.id) \
                OR EXISTS (SELECT 1 FROM share_external_invitations WHERE share_id = shares.id)) \
              ORDER BY shares.rowid LIMIT ?",

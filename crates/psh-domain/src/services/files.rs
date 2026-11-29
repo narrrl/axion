@@ -553,10 +553,23 @@ impl FileService {
         page: BlockPage,
     ) -> Result<RevisionView> {
         ctx.require(Scope::Full)?;
-        let volume = self.readable(ctx, volume, link).await?;
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
+        self.revision_in(&access, link, revision, page).await
+    }
+
+    /// A revision and a page of its blocks as `access` reaches them.
+    pub(crate) async fn revision_in(
+        &self,
+        access: &VolumeAccess,
+        link: &LinkId,
+        revision: &RevisionId,
+        page: BlockPage,
+    ) -> Result<RevisionView> {
+        access.check(self.sharing.as_ref(), link).await?;
         let revision = self
             .files
-            .revision(&volume.id, link, revision)
+            .revision(&access.volume.id, link, revision)
             .await?
             .ok_or(Error::NotFound("revision"))?;
         let blocks = self
@@ -657,13 +670,23 @@ impl FileService {
         ids: &[BlockId],
     ) -> Result<(Vec<(BlockId, StorageGrant)>, Vec<BlockId>)> {
         ctx.require(Scope::Full)?;
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
+        self.thumbnails_in(&access, ids).await
+    }
+
+    /// Download grants for the thumbnails `access` reaches, and the IDs it
+    /// does not.
+    pub(crate) async fn thumbnails_in(
+        &self,
+        access: &VolumeAccess,
+        ids: &[BlockId],
+    ) -> Result<(Vec<(BlockId, StorageGrant)>, Vec<BlockId>)> {
         if ids.is_empty() || ids.len() > MAX_THUMBNAILS_PER_REQUEST {
             return Err(Error::invalid(format!(
                 "between 1 and {MAX_THUMBNAILS_PER_REQUEST} ThumbnailIDs per request"
             )));
         }
-        let access =
-            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
         let mut found = self.files.thumbnails(&access.volume.id, ids).await?;
         if !access.is_owner() {
             let mut reachable = Vec::with_capacity(found.len());

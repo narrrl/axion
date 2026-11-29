@@ -6,6 +6,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
+use psh_domain::services::public_links::PublicLinkService;
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 
@@ -39,6 +40,7 @@ pub struct AppState {
     pub files: FileService,
     pub photos: PhotoService,
     pub sharing: SharingService,
+    pub public_links: PublicLinkService,
     pub trash: TrashService,
     pub devices: DeviceService,
     /// The base URL clients reach this server at, e.g.

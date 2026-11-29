@@ -188,6 +188,17 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
 - Member uploads, renames and moves need nothing member-specific on the
   wire: the SDK reaches the parent's key through the member's share and
   signs with the member's own address.
+- Public links: the visitor client takes only the token from a link's URL
+  and sends everything to its configured base URL, so links made here open
+  through any client pointed at this server, whatever `PublicUrl` says.
+  `list_bookmarks`, though, rebuilds each URL as
+  `https://drive.proton.me/urls/{token}` (`client.rs`), so bookmarks listed
+  from a self-hosted server show Proton's host; the SDK should take the
+  host from its configuration or from the server.
+- `create_public_link` decrypts nothing on the server's side and sends the
+  SRP verifier over the modulus from `auth/v4/modulus`; this server serves
+  Proton's signed modulus there, so its links use the same group as
+  sign-in.
 - `recover_message_session_key` reads only the first key packet of a
   message. The share passphrase a member reads must therefore keep the
   packet for the node key first, or admin members cannot re-share.

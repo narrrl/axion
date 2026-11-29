@@ -14,6 +14,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
+use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
@@ -41,29 +42,40 @@ async fn app() -> axum::Router {
         Arc::new(SystemClock),
         AuthConfig::with_decoy_key([1; 32]),
     );
+    let drive = DriveService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        Arc::new(SystemClock),
+    );
+    let files = FileService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        Arc::new(psh_blobs::MemoryBlobs::new()),
+        StorageTokens::new([2; 32]),
+        Arc::new(SystemClock),
+    );
     router(AppState {
         auth,
-        drive: DriveService::new(
+        public_links: PublicLinkService::new(
             store.clone(),
             store.clone(),
-            store.clone(),
+            drive.clone(),
+            files.clone(),
             Arc::new(SystemClock),
+            PublicLinkConfig::default(),
         ),
+        drive,
         sharing: SharingService::new(
             store.clone(),
             store.clone(),
             store.clone(),
+            store.clone(),
             Arc::new(SystemClock),
         ),
-        files: FileService::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            Arc::new(psh_blobs::MemoryBlobs::new()),
-            StorageTokens::new([2; 32]),
-            Arc::new(SystemClock),
-        ),
+        files,
         trash: TrashService::new(
             store.clone(),
             store.clone(),

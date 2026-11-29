@@ -93,6 +93,31 @@ entity_id!(
     ExternalInvitationId
 );
 
+entity_id!(
+    /// A public link on a standard share (`ShareURLID`).
+    ShareUrlId
+);
+
+/// Characters of a public link's token.
+const URL_TOKEN_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+/// Proton's tokens are ten characters; this one is longer so that tokens
+/// stay unguessable (about 98 bits) on their own.
+const URL_TOKEN_LEN: usize = 19;
+
+/// A fresh public link token: the `{token}` of `/urls/{token}`.
+pub fn url_token() -> String {
+    let mut token = String::with_capacity(URL_TOKEN_LEN);
+    while token.len() < URL_TOKEN_LEN {
+        for byte in random_bytes(URL_TOKEN_LEN) {
+            // 252 is the largest multiple of 36 below 256: no modulo bias.
+            if byte < 252 && token.len() < URL_TOKEN_LEN {
+                token.push(char::from(URL_TOKEN_ALPHABET[usize::from(byte % 36)]));
+            }
+        }
+    }
+    token
+}
+
 /// A session's `UID`: 32 lowercase hex characters, as Proton's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionUid(String);
@@ -127,6 +152,18 @@ mod tests {
         assert_eq!(id.as_str().len(), 88);
         assert!(id.as_str().ends_with("=="));
         assert_ne!(id, UserId::generate());
+    }
+
+    #[test]
+    fn url_tokens_are_upper_alphanumeric() {
+        let token = url_token();
+        assert_eq!(token.len(), 19);
+        assert!(
+            token
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        );
+        assert_ne!(token, url_token());
     }
 
     #[test]

@@ -24,8 +24,8 @@ pub struct Config {
 pub struct ServerConfig {
     pub listen: SocketAddr,
     /// The URL clients use to reach this server, e.g.
-    /// `https://drive.example.org/`. Block storage URLs handed to clients are
-    /// built from it. Unset, they follow each request's `Host` and
+    /// `https://drive.example.org/`. Block storage URLs and public link URLs
+    /// handed to clients are built from it. Unset, they follow each request's `Host` and
     /// `X-Forwarded-Proto` headers, which suits a single reverse proxy.
     pub public_url: Option<String>,
     /// How long in-flight requests get to finish on shutdown.

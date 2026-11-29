@@ -11,7 +11,7 @@ use bytes::Bytes;
 
 use crate::ids::{
     BlockId, DeviceId, EventId, ExternalInvitationId, HandshakeId, InvitationId, LinkId, MemberId,
-    RevisionId, SessionUid, ShareId, UserId, VolumeId,
+    RevisionId, SessionUid, ShareId, ShareUrlId, UserId, VolumeId,
 };
 use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, Block, BlockUpload, Copy,
@@ -19,6 +19,9 @@ use crate::model::drive::{
     NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, PhotoTag, Rename,
     Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto, TimelineQuery, TrashedLink,
     Volume,
+};
+use crate::model::public_links::{
+    Bookmark, PublicHandshake, PublicSession, ShareUrl, ShareUrlSettings,
 };
 use crate::model::sharing::{
     ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
@@ -663,5 +666,62 @@ pub trait SharingStore: Send + Sync {
 impl std::fmt::Debug for dyn SharingStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("dyn SharingStore")
+    }
+}
+
+/// Public links on standard shares, visitor handshakes and sessions, and
+/// bookmarks.
+#[async_trait]
+pub trait PublicLinkStore: Send + Sync {
+    /// Create a public link. `AlreadyExists` when the share has one.
+    /// Appends an update event for the shared node.
+    async fn create_share_url(&self, url: &ShareUrl) -> Result<()>;
+
+    async fn share_urls(&self, share: &ShareId) -> Result<Vec<ShareUrl>>;
+
+    async fn share_url(&self, id: &ShareUrlId) -> Result<Option<ShareUrl>>;
+
+    async fn share_url_by_token(&self, token: &str) -> Result<Option<ShareUrl>>;
+
+    /// Replace a link's settings. Visitor sessions end, since the password
+    /// may have changed.
+    async fn update_share_url(
+        &self,
+        share: &ShareId,
+        id: &ShareUrlId,
+        settings: &ShareUrlSettings,
+    ) -> Result<()>;
+
+    /// Delete a link with its sessions and bookmarks. Appends an update
+    /// event for the shared node.
+    async fn delete_share_url(&self, share: &ShareId, id: &ShareUrlId, now: UnixTime)
+    -> Result<()>;
+
+    async fn put_public_handshake(&self, handshake: &PublicHandshake) -> Result<()>;
+
+    /// Remove and return a handshake: each is used at most once.
+    async fn take_public_handshake(&self, id: &HandshakeId) -> Result<Option<PublicHandshake>>;
+
+    /// Store a visitor session and count the visit.
+    async fn insert_public_session(&self, session: &PublicSession) -> Result<()>;
+
+    async fn public_session(&self, uid: &SessionUid) -> Result<Option<PublicSession>>;
+
+    /// Remove expired visitor sessions and handshakes.
+    async fn purge_public(&self, now: UnixTime) -> Result<u64>;
+
+    /// Save or replace a bookmark.
+    async fn put_bookmark(&self, bookmark: &Bookmark) -> Result<()>;
+
+    /// The user's bookmarks with their links, oldest first. A bookmark
+    /// goes with its link.
+    async fn bookmarks(&self, user: &UserId) -> Result<Vec<(Bookmark, ShareUrl)>>;
+
+    async fn delete_bookmark(&self, user: &UserId, url: &ShareUrlId) -> Result<()>;
+}
+
+impl std::fmt::Debug for dyn PublicLinkStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn PublicLinkStore")
     }
 }

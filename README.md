@@ -32,8 +32,8 @@ and devices. Photos are in progress: each account gets a photos volume,
 and photo uploads, the timeline, related photos, duplicate detection,
 tags, favorites and albums work. Sharing is in progress: users share
 nodes with each other, invite, accept, manage members and read what is
-shared with them, and editors change what is shared; public links come
-next. All pass the conformance suite against the
+shared with them, and editors change what is shared. Public links and
+bookmarks work too. All pass the conformance suite against the
 published `proton-sdk` and `proton-drive-rs` crates. proton-drive-linux
 signs in with `pdfs login --server <url>` (or the login page's Advanced
 section) and mounts My Files from a self-hosted instance. See

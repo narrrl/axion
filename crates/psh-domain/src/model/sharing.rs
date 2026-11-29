@@ -6,8 +6,8 @@
 //! stores them and splices key packets into messages (see [`crate::pgp`]).
 
 use crate::ids::{
-    AddressId, AddressKeyId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, UserId,
-    VolumeId,
+    AddressId, AddressKeyId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId,
+    ShareUrlId, UserId, VolumeId,
 };
 use crate::model::drive::LinkType;
 use crate::time::UnixTime;
@@ -127,4 +127,6 @@ pub struct ExternalInvitation {
 pub struct OwnShare {
     pub share_id: ShareId,
     pub root_link_id: LinkId,
+    /// The share's public link, if it has one.
+    pub url_id: Option<ShareUrlId>,
 }

@@ -14,19 +14,25 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::ids::{
-    AddressId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, VolumeId,
+    AddressId, AddressKeyId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId,
+    ShareUrlId, VolumeId, url_token,
 };
 use crate::model::Scope;
-use crate::model::drive::{Link, Share, ShareType, Volume};
+use crate::model::drive::{Link, LinkState, Share, ShareType, Volume, VolumeState};
+use crate::model::public_links::{
+    Bookmark, FLAG_CUSTOM_PASSWORD, FLAG_GENERATED_PASSWORD, ShareUrl, ShareUrlSettings,
+};
 use crate::model::sharing::{
     ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
 };
 use crate::pgp;
-use crate::ports::{AccountStore, DriveStore, SharingStore};
+use crate::ports::{AccountStore, DriveStore, PublicLinkStore, SharingStore};
 use crate::services::access::{VolumeAccess, open_to_share_key};
 use crate::services::auth::AuthContext;
 use crate::services::drive::{address_key, armored, email, writable_volume};
+use crate::services::public_links::visitor_passphrase;
 use crate::time::Clock;
+use crate::time::UnixTime;
 use crate::{Error, Result};
 
 /// Items per page of the shared-with-me and shared-by-me listings.
@@ -37,6 +43,7 @@ pub struct SharingService {
     accounts: Arc<dyn AccountStore>,
     drive: Arc<dyn DriveStore>,
     sharing: Arc<dyn SharingStore>,
+    links: Arc<dyn PublicLinkStore>,
     clock: Arc<dyn Clock>,
 }
 
@@ -97,6 +104,42 @@ pub struct SharedByMePage {
     pub more: bool,
 }
 
+/// `POST shares/{id}/urls` and `PUT shares/{id}/urls/{id}`: the settings
+/// as sent, before they are checked.
+#[derive(Debug, Clone)]
+pub struct ShareUrlRequest {
+    pub permissions: i64,
+    pub flags: i64,
+    pub share_password_salt: String,
+    pub share_passphrase_key_packet: String,
+    pub password: String,
+    pub srp_salt: Vec<u8>,
+    pub srp_verifier: Vec<u8>,
+    pub srp_modulus_id: String,
+    pub expiration_time: Option<i64>,
+    pub max_accesses: i64,
+}
+
+/// `POST v2/urls/{token}/bookmark`.
+#[derive(Debug, Clone)]
+pub struct BookmarkRequest {
+    pub encrypted_url_password: String,
+    pub address_id: AddressId,
+    pub address_key_id: AddressKeyId,
+}
+
+/// A bookmark as its owner lists it: the share key with its passphrase
+/// readable with the link password, and the shared node with its name and
+/// passphrase readable with the share key.
+#[derive(Debug, Clone)]
+pub struct BookmarkItem {
+    pub bookmark: Bookmark,
+    pub url: ShareUrl,
+    pub share_key: String,
+    pub share_passphrase: String,
+    pub link: Link,
+}
+
 /// A standard share and the caller's role in it.
 struct InShare {
     share: Share,
@@ -111,12 +154,14 @@ impl SharingService {
         accounts: Arc<dyn AccountStore>,
         drive: Arc<dyn DriveStore>,
         sharing: Arc<dyn SharingStore>,
+        links: Arc<dyn PublicLinkStore>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             accounts,
             drive,
             sharing,
+            links,
             clock,
         }
     }
@@ -521,6 +566,171 @@ impl SharingService {
 
     /// The standard share `id` and the caller's role in it. `NotFound` for
     /// anyone neither owning nor in it.
+    /// `POST shares/{id}/urls`: open the share to anyone with the URL.
+    /// Admins only; one link per share.
+    pub async fn create_url(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        creator_email: &str,
+        request: ShareUrlRequest,
+    ) -> Result<ShareUrl> {
+        ctx.require(Scope::Full)?;
+        let now = self.clock.now();
+        let settings = url_settings(request, now)?;
+        let in_share = self.admin(ctx, share).await?;
+        writable_volume_state(&in_share.volume)?;
+        let creator_email = self.own_email(ctx, creator_email).await?;
+        let url = ShareUrl {
+            id: ShareUrlId::generate(),
+            token: url_token(),
+            share_id: in_share.share.id,
+            volume_id: in_share.volume.id,
+            root_link_id: in_share.share.root_link_id,
+            creator_email,
+            settings,
+            num_accesses: 0,
+            created_at: now,
+        };
+        self.links.create_share_url(&url).await?;
+        tracing::info!(share = %url.share_id, url = %url.id, "public link created");
+        Ok(url)
+    }
+
+    /// `GET shares/{id}/urls`: anyone in the share may list them.
+    pub async fn urls(&self, ctx: &AuthContext, share: &ShareId) -> Result<Vec<ShareUrl>> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.in_share(ctx, share).await?;
+        self.links.share_urls(&in_share.share.id).await
+    }
+
+    /// `PUT shares/{id}/urls/{id}`: replace a link's role, password and
+    /// expiry. Its token stays.
+    pub async fn update_url(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        url: &ShareUrlId,
+        request: ShareUrlRequest,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let settings = url_settings(request, self.clock.now())?;
+        let in_share = self.admin(ctx, share).await?;
+        self.links
+            .update_share_url(&in_share.share.id, url, &settings)
+            .await
+    }
+
+    /// `DELETE shares/{id}/urls/{id}`
+    pub async fn delete_url(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        url: &ShareUrlId,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.admin(ctx, share).await?;
+        self.links
+            .delete_share_url(&in_share.share.id, url, self.clock.now())
+            .await
+    }
+
+    /// `GET v2/shared-bookmarks`. Bookmarks whose shared node is gone or
+    /// trashed are left out.
+    pub async fn bookmarks(&self, ctx: &AuthContext) -> Result<Vec<BookmarkItem>> {
+        ctx.require(Scope::Full)?;
+        let mut items = Vec::new();
+        for (bookmark, url) in self.links.bookmarks(ctx.user_id()).await? {
+            if let Some(item) = self.bookmark_item(bookmark, url).await? {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
+    async fn bookmark_item(
+        &self,
+        bookmark: Bookmark,
+        url: ShareUrl,
+    ) -> Result<Option<BookmarkItem>> {
+        let Some(share) = self.drive.share(&url.share_id).await? else {
+            return Ok(None);
+        };
+        let Some(packets) = self.sharing.key_packets(&share.id).await? else {
+            return Ok(None);
+        };
+        let Some(mut link) = self
+            .drive
+            .links(&share.volume_id, std::slice::from_ref(&share.root_link_id))
+            .await?
+            .pop()
+            .filter(|l| l.state == LinkState::Active)
+        else {
+            return Ok(None);
+        };
+        let name_packet = pgp::key_packet(&packets.name)?;
+        let name = pgp::Message::from_armored(&link.name).ok();
+        open_to_share_key(&mut link, &packets);
+        if let Some(name) = name {
+            link.name = name.armored_with(&[&name_packet]);
+        }
+        link.parent_id = None;
+        Ok(Some(BookmarkItem {
+            share_passphrase: visitor_passphrase(&share, &url)?,
+            share_key: share.armored_key,
+            bookmark,
+            url,
+            link,
+        }))
+    }
+
+    /// `POST v2/urls/{token}/bookmark`: save a public link, with its
+    /// password sealed to one of the caller's keys.
+    pub async fn create_bookmark(
+        &self,
+        ctx: &AuthContext,
+        token: &str,
+        request: BookmarkRequest,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        armored("EncryptedUrlPassword", &request.encrypted_url_password)?;
+        let now = self.clock.now();
+        let url = self
+            .links
+            .share_url_by_token(token)
+            .await?
+            .filter(|u| !u.is_expired(now))
+            .ok_or(Error::NotFound("public link"))?;
+        let (address, key) = address_key(
+            self.accounts.as_ref(),
+            ctx.user_id(),
+            &request.address_id,
+            Some(&request.address_key_id),
+        )
+        .await?;
+        self.links
+            .put_bookmark(&Bookmark {
+                user_id: ctx.user_id().clone(),
+                url_id: url.id,
+                encrypted_url_password: request.encrypted_url_password,
+                address_id: address.id,
+                address_key_id: key,
+                created_at: now,
+            })
+            .await
+    }
+
+    /// `DELETE v2/urls/{token}/bookmark`
+    pub async fn delete_bookmark(&self, ctx: &AuthContext, token: &str) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let url = self
+            .links
+            .share_url_by_token(token)
+            .await?
+            .ok_or(Error::NotFound("bookmark"))?;
+        self.links.delete_bookmark(ctx.user_id(), &url.id).await
+    }
+
     async fn in_share(&self, ctx: &AuthContext, id: &ShareId) -> Result<InShare> {
         let share = self
             .drive
@@ -601,4 +811,62 @@ fn signature(field: &str, value: &str) -> Result<()> {
         .decode(value)
         .map(drop)
         .map_err(|_| Error::invalid(format!("{field} is not valid base64")))
+}
+
+/// Check a public link's settings. Roles are viewer or editor; the SRP
+/// verifier must be over this server's modulus; an expiry lies ahead.
+fn url_settings(request: ShareUrlRequest, now: UnixTime) -> Result<ShareUrlSettings> {
+    let role = match Role::from_permissions(request.permissions) {
+        Some(role @ (Role::Viewer | Role::Editor)) => role,
+        _ => return Err(Error::invalid("Permissions must be 4 or 6")),
+    };
+    if request.flags != FLAG_GENERATED_PASSWORD
+        && request.flags != FLAG_GENERATED_PASSWORD | FLAG_CUSTOM_PASSWORD
+    {
+        return Err(Error::invalid(
+            "Flags must be 2 or 3; legacy links are not supported",
+        ));
+    }
+    let salt = BASE64
+        .decode(request.share_password_salt.trim())
+        .map_err(|_| Error::invalid("SharePasswordSalt must be base64"))?;
+    if salt.len() != 16 {
+        return Err(Error::invalid("SharePasswordSalt must be 16 bytes"));
+    }
+    pgp::password_key_packet(&request.share_passphrase_key_packet)?;
+    armored("Password", &request.password)?;
+    if request.srp_modulus_id != psh_srp::MODULUS_ID {
+        return Err(Error::invalid("SRPModulusID names an unknown modulus"));
+    }
+    if request.srp_salt.is_empty() || request.srp_salt.len() > 64 {
+        return Err(Error::invalid("UrlPasswordSalt is empty or too long"));
+    }
+    if request.srp_verifier.len() != psh_srp::BYTE_LENGTH {
+        return Err(Error::invalid("SRPVerifier has the wrong length"));
+    }
+    if request.max_accesses < 0 {
+        return Err(Error::invalid("MaxAccesses cannot be negative"));
+    }
+    let expires_at = request.expiration_time.map(UnixTime);
+    if expires_at.is_some_and(|at| at <= now) {
+        return Err(Error::invalid("ExpirationTime must lie ahead"));
+    }
+    Ok(ShareUrlSettings {
+        role,
+        flags: request.flags,
+        share_password_salt: request.share_password_salt.trim().to_owned(),
+        share_passphrase_key_packet: request.share_passphrase_key_packet.trim().to_owned(),
+        password: request.password,
+        srp_salt: request.srp_salt,
+        srp_verifier: request.srp_verifier,
+        expires_at,
+        max_accesses: request.max_accesses,
+    })
+}
+
+fn writable_volume_state(volume: &Volume) -> Result<()> {
+    if volume.state != VolumeState::Active {
+        return Err(Error::IncompatibleState("the volume is locked".into()));
+    }
+    Ok(())
 }

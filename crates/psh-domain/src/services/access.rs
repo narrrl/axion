@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use crate::ids::{LinkId, ShareId, VolumeId};
 use crate::model::drive::{Link, Share, Volume, VolumeState};
-use crate::model::sharing::{Member, ShareKeyPackets};
+use crate::model::sharing::{Member, OwnShare, ShareKeyPackets};
 use crate::pgp;
 use crate::ports::{DriveStore, SharingStore};
 use crate::services::auth::AuthContext;
@@ -27,6 +27,9 @@ pub(crate) struct VolumeAccess {
     /// The caller's memberships of shares on the volume; empty for the
     /// owner.
     memberships: Vec<Member>,
+    /// For a public link's visitor, the shared node; they read below it
+    /// and change nothing.
+    visitor_root: Option<LinkId>,
 }
 
 impl VolumeAccess {
@@ -43,6 +46,7 @@ impl VolumeAccess {
             return Ok(Self {
                 volume,
                 memberships: Vec::new(),
+                visitor_root: None,
             });
         }
         let memberships = sharing.memberships(ctx.user_id(), id).await?;
@@ -52,11 +56,21 @@ impl VolumeAccess {
         Ok(Self {
             volume,
             memberships,
+            visitor_root: None,
         })
     }
 
+    /// The volume as a public link's visitor reaches it: `root` and below.
+    pub fn visitor(volume: Volume, root: LinkId) -> Self {
+        Self {
+            volume,
+            memberships: Vec::new(),
+            visitor_root: Some(root),
+        }
+    }
+
     pub fn is_owner(&self) -> bool {
-        self.memberships.is_empty()
+        self.memberships.is_empty() && self.visitor_root.is_none()
     }
 
     /// The caller's membership of `share`, if they are a member.
@@ -65,12 +79,20 @@ impl VolumeAccess {
     }
 
     /// The memberships that reach `link`, nearest shared node first. Empty
-    /// for the owner; `NotFound` for a member out of reach.
+    /// for the owner and for a visitor; `NotFound` for a member or visitor
+    /// out of reach.
     pub async fn reach(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<Vec<&Member>> {
         if self.is_owner() {
             return Ok(Vec::new());
         }
         let ancestors = sharing.ancestors(&self.volume.id, link).await?;
+        if let Some(root) = &self.visitor_root {
+            return if ancestors.contains(root) {
+                Ok(Vec::new())
+            } else {
+                Err(Error::NotFound("link"))
+            };
+        }
         let reaching: Vec<&Member> = ancestors
             .iter()
             .filter_map(|id| self.memberships.iter().find(|m| &m.root_link_id == id))
@@ -102,7 +124,8 @@ impl VolumeAccess {
 
     /// Fail unless the caller may change `link` or add below it: the owner
     /// may, and a member may if a share reaching the link gives them a role
-    /// that writes. `NotFound` out of reach, `PermissionDenied` for viewers.
+    /// that writes. `NotFound` out of reach, `PermissionDenied` for viewers
+    /// and visitors.
     pub async fn check_write(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
         let reaching = self.reach(sharing, link).await?;
         if self.is_owner() || reaching.iter().any(|m| m.role.can_write()) {
@@ -144,13 +167,16 @@ impl VolumeAccess {
         let mut shares = HashMap::new();
         for share in sharing.shares_on(&self.volume.id, &ids).await? {
             if let Some(packets) = sharing.key_packets(&share.share_id).await? {
-                shares.insert(share.root_link_id, (share.share_id, packets));
+                shares.insert(share.root_link_id.clone(), (share, packets));
             }
         }
         let mut memberships = HashMap::new();
         for link in &mut visible {
             if let Some((_, packets)) = shares.get(&link.id) {
                 open_to_share_key(link, packets);
+            }
+            if self.visitor_root.as_ref() == Some(&link.id) {
+                link.parent_id = None;
             }
             if let Some(member) = self.memberships.iter().find(|m| m.root_link_id == link.id) {
                 link.parent_id = None;
@@ -161,7 +187,7 @@ impl VolumeAccess {
             links: visible,
             shares: shares
                 .into_iter()
-                .map(|(link, (id, _))| (link, id))
+                .map(|(link, (share, _))| (link, share))
                 .collect(),
             memberships,
         })
@@ -173,7 +199,7 @@ impl VolumeAccess {
 pub struct PresentedLinks {
     pub links: Vec<Link>,
     /// The standard share on each shared node among the links.
-    pub shares: HashMap<LinkId, ShareId>,
+    pub shares: HashMap<LinkId, OwnShare>,
     /// The caller's membership behind each shared node they reach as a
     /// member.
     pub memberships: HashMap<LinkId, Member>,

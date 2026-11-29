@@ -16,6 +16,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
 use psh_domain::services::photos::PhotoService;
+use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
@@ -40,6 +41,7 @@ pub struct Services {
     pub files: FileService,
     pub photos: PhotoService,
     pub sharing: SharingService,
+    pub public_links: PublicLinkService,
     pub trash: TrashService,
     pub devices: DeviceService,
     pub admin: AdminService,
@@ -72,9 +74,29 @@ impl Services {
 
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
+        let drive = DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock));
+        let files = FileService::new(
+            arc.clone(),
+            arc.clone(),
+            arc.clone(),
+            arc.clone(),
+            blobs,
+            StorageTokens::new(storage_key),
+            Arc::new(SystemClock),
+        );
         Ok(Self {
-            drive: DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            public_links: PublicLinkService::new(
+                arc.clone(),
+                arc.clone(),
+                drive.clone(),
+                files.clone(),
+                Arc::new(SystemClock),
+                PublicLinkConfig::default(),
+            ),
+            drive,
+            files,
             sharing: SharingService::new(
+                arc.clone(),
                 arc.clone(),
                 arc.clone(),
                 arc.clone(),
@@ -86,15 +108,6 @@ impl Services {
                 arc.clone(),
                 arc.clone(),
                 arc.clone(),
-                Arc::new(SystemClock),
-            ),
-            files: FileService::new(
-                arc.clone(),
-                arc.clone(),
-                arc.clone(),
-                arc.clone(),
-                blobs,
-                StorageTokens::new(storage_key),
                 Arc::new(SystemClock),
             ),
             public_url: config.server.public_url.as_deref().map(Arc::from),
@@ -113,6 +126,7 @@ impl Services {
             files: self.files.clone(),
             photos: self.photos.clone(),
             sharing: self.sharing.clone(),
+            public_links: self.public_links.clone(),
             trash: self.trash.clone(),
             devices: self.devices.clone(),
             public_url: self.public_url.clone(),
@@ -157,15 +171,22 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
     let (shutdown, mut stopped) = tokio::sync::watch::channel(false);
 
     let purger = services.auth.clone();
+    let visitors = services.public_links.clone();
     let mut purge_stopped = stopped.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(PURGE_INTERVAL);
         loop {
             tokio::select! {
-                _ = tick.tick() => match purger.purge_expired().await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::debug!(rows = n, "purged expired sessions"),
-                    Err(error) => tracing::warn!(%error, "purging expired sessions failed"),
+                _ = tick.tick() => {
+                    let purged = match purger.purge_expired().await {
+                        Ok(n) => visitors.purge_expired().await.map(|m| n + m),
+                        Err(error) => Err(error),
+                    };
+                    match purged {
+                        Ok(0) => {}
+                        Ok(n) => tracing::debug!(rows = n, "purged expired sessions"),
+                        Err(error) => tracing::warn!(%error, "purging expired sessions failed"),
+                    }
                 },
                 _ = purge_stopped.changed() => break,
             }

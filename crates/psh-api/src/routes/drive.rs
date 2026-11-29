@@ -4,9 +4,9 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use psh_domain::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, VolumeId};
+use psh_domain::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, ShareUrlId, VolumeId};
 use psh_domain::model::drive as model;
-use psh_domain::services::drive::{ShareView, VolumeRequest};
+use psh_domain::services::drive::{LinkListing, ShareView, VolumeRequest};
 use psh_wire::drive::{
     CheckHashesRequest, CheckHashesResponse, ChildrenResponse, ContextShareResponse,
     CreateFolderRequest, CreateFolderResponse, CreateVolumeRequest, CreatedId, Event, EventLink,
@@ -326,10 +326,15 @@ pub(super) async fn links(
         .drive
         .links(&ctx, &VolumeId::new(volume), &link_ids(body.link_ids))
         .await?;
+    reply(links_response(listing))
+}
+
+/// Link details as one caller sees them.
+pub(super) fn links_response(listing: LinkListing) -> LinksResponse {
     let owner = listing.owner_email;
     let mut shares = listing.shares;
     let mut memberships = listing.memberships;
-    reply(LinksResponse {
+    LinksResponse {
         links: listing
             .links
             .into_iter()
@@ -337,8 +342,8 @@ pub(super) async fn links(
                 let id = link.id.clone();
                 let mut details = link_wire(link, &owner);
                 details.sharing = shares.remove(&id).map(|share| LinkSharing {
-                    share_id: share.into_string(),
-                    share_url_id: None,
+                    share_id: share.share_id.into_string(),
+                    share_url_id: share.url_id.map(ShareUrlId::into_string),
                 });
                 if let Some(member) = memberships.remove(&id) {
                     details.link.direct_permissions = Some(u32::from(member.role.permissions()));
@@ -347,13 +352,13 @@ pub(super) async fn links(
                 details
             })
             .collect(),
-    })
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct ChildrenQuery {
+pub(super) struct ChildrenQuery {
     #[serde(rename = "AnchorID")]
-    anchor_id: Option<String>,
+    pub(super) anchor_id: Option<String>,
 }
 
 async fn children(

@@ -1,8 +1,10 @@
 use psh_domain::Error;
-use psh_domain::ids::{InvitationId, LinkId, MemberId, ShareId, UserId};
+use psh_domain::ids::{InvitationId, LinkId, MemberId, SessionUid, ShareId, ShareUrlId, UserId};
 use psh_domain::model::drive::{LinkType, NewFolder};
+use psh_domain::model::public_links::{Bookmark, PublicSession, ShareUrl, ShareUrlSettings};
 use psh_domain::model::sharing::{Invitation, NewShare, Role, ShareKeyPackets};
-use psh_domain::ports::{AccountStore, DriveStore, SharingStore, TrashStore};
+use psh_domain::ports::{AccountStore, DriveStore, PublicLinkStore, SharingStore, TrashStore};
+use psh_domain::secret::TokenHash;
 use psh_domain::testing::test_account;
 use psh_domain::time::UnixTime;
 
@@ -234,4 +236,118 @@ async fn accepting_an_invitation_makes_a_member() {
             .0
             .is_empty()
     );
+}
+
+fn sample_url(f: &Fixture, share: &ShareId, link: &LinkId) -> ShareUrl {
+    ShareUrl {
+        id: ShareUrlId::generate(),
+        token: psh_domain::ids::url_token(),
+        share_id: share.clone(),
+        volume_id: f.volume.clone(),
+        root_link_id: link.clone(),
+        creator_email: "alice@example.test".into(),
+        settings: ShareUrlSettings {
+            role: Role::Viewer,
+            flags: 2,
+            share_password_salt: "salt".into(),
+            share_passphrase_key_packet: "packet".into(),
+            password: "password".into(),
+            srp_salt: vec![1; 10],
+            srp_verifier: vec![2; 256],
+            expires_at: None,
+            max_accesses: 0,
+        },
+        num_accesses: 0,
+        created_at: T0,
+    }
+}
+
+#[tokio::test]
+async fn a_public_link_takes_visitors_until_it_goes() {
+    let f = fixture().await;
+    let folder = f.new_folder(&f.root, 1).await;
+    let share = f.share(&folder).await;
+    let url = sample_url(&f, &share, &folder);
+    f.store.create_share_url(&url).await.unwrap();
+    let second = f
+        .store
+        .create_share_url(&sample_url(&f, &share, &folder))
+        .await;
+    assert!(matches!(second, Err(Error::AlreadyExists(_))));
+    assert_eq!(
+        f.store.share_url_by_token(&url.token).await.unwrap(),
+        Some(url.clone())
+    );
+    let on = f
+        .store
+        .shares_on(&f.volume, std::slice::from_ref(&folder))
+        .await
+        .unwrap();
+    assert_eq!(on[0].url_id.as_ref(), Some(&url.id));
+    // A public link alone puts the share in the shared-by-me listing.
+    assert_eq!(
+        f.store.shared_by_me(&f.volume, None, 10).await.unwrap().0,
+        on
+    );
+
+    let session = PublicSession {
+        uid: SessionUid::generate(),
+        url_id: url.id.clone(),
+        access_hash: TokenHash::of("token"),
+        expires_at: T1,
+        created_at: T0,
+    };
+    f.store.insert_public_session(&session).await.unwrap();
+    let read = f.store.share_url(&url.id).await.unwrap().unwrap();
+    assert_eq!(read.num_accesses, 1);
+    assert!(
+        f.store
+            .public_session(&session.uid)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // New settings end the sessions opened with the old password.
+    let settings = ShareUrlSettings {
+        role: Role::Editor,
+        expires_at: Some(T1),
+        ..url.settings.clone()
+    };
+    f.store
+        .update_share_url(&share, &url.id, &settings)
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .public_session(&session.uid)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let read = f.store.share_url(&url.id).await.unwrap().unwrap();
+    assert_eq!(read.settings, settings);
+
+    let bob = f.bob().await;
+    let address = f.store.addresses(&bob).await.unwrap().remove(0);
+    f.store
+        .put_bookmark(&Bookmark {
+            user_id: bob.clone(),
+            url_id: url.id.clone(),
+            encrypted_url_password: "sealed".into(),
+            address_id: address.id.clone(),
+            address_key_id: address.keys[0].id.clone(),
+            created_at: T0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(f.store.bookmarks(&bob).await.unwrap().len(), 1);
+
+    f.store.delete_share_url(&share, &url.id, T1).await.unwrap();
+    assert!(f.store.share_url(&url.id).await.unwrap().is_none());
+    assert!(f.store.bookmarks(&bob).await.unwrap().is_empty());
+    assert!(matches!(
+        f.store.delete_share_url(&share, &url.id, T1).await,
+        Err(Error::NotFound(_))
+    ));
 }

@@ -208,8 +208,11 @@ Notes:
 | Member writes (editors uploading, renaming, moving, trashing) | ✅ |
 | Volume events for members | ⬜ |
 | `DELETE drive/shares/{sid}`, `editors-can-share` | ⬜ (no SDK caller) |
-| Public links: `shares/{sid}/urls`, visitor `urls/{token}/*`, `drive/unauth/*` | ⬜ |
-| Bookmarks: `v2/shared-bookmarks`, `v2/urls/{token}/bookmark` | ⬜ |
+| `GET`/`POST drive/shares/{sid}/urls`, `PUT`/`DELETE …/{urlid}` | ✅ |
+| Visitor `GET drive/urls/{token}/info`, `POST drive/urls/{token}/auth` | ✅ |
+| Visitor reads: `drive/unauth/v2/volumes/{vid}/links`, `…/folders/{lid}/children`, `…/files/{lid}/revisions/{rid}`, `drive/unauth/volumes/{vid}/thumbnails` | ✅ |
+| Visitor writes (editable public links) | ⬜ (no SDK caller) |
+| `GET drive/v2/shared-bookmarks`, `POST`/`DELETE drive/v2/urls/{token}/bookmark` | ✅ |
 | `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, shared albums | ⬜ |
 
 Notes:
@@ -251,9 +254,28 @@ Notes:
   no email, and an address with an account here must be invited directly.
 - `v2/sharedwithme` lists memberships whose node is active, oldest first,
   150 per page after `AnchorID`. Shared by me lists standard shares with a
-  member or pending invitation; an abandoned share stays on the node
+  member, pending invitation or public link; an abandoned share stays on the node
   (`Sharing` remains, as upstream) but leaves the listing.
 - Incoming invitations come in one page.
+- Public links: one per share, made by admins. Permissions `4` or `6`,
+  `Flags` `2` or `3` (legacy links are refused), a 16-byte
+  `SharePasswordSalt`, one SKESK as `SharePassphraseKeyPacket`, and an SRP
+  verifier over this server's modulus (`SRPModulusID` from
+  `auth/v4/modulus`). `ExpirationTime` must lie ahead; `null` on update
+  clears it. `PublicUrl` is `<server.public_url>/urls/{token}`, or built
+  from the request's host. Tokens are 19 characters of `[A-Z0-9]`.
+- The visitor's `urls/{token}/info` opens an SRP handshake on the link's
+  verifier (`SRPSession` names it, five minutes); `auth` answers a
+  session (`UID`, `AccessToken`, one hour, no refresh token) and the share
+  with `SharePassphrase` as `[SharePassphraseKeyPacket, data]`. Unknown,
+  expired or removed links are `2501`; a wrong password is `8002`.
+  Updating a link ends its visitor sessions.
+- Visitor sessions read the shared node and below through
+  `drive/unauth/`, as members do, with `ParentLinkID: null` on the shared
+  node. They change nothing.
+- Bookmarks are per user and link; the listing composes `SharePassphrase`
+  as for visitors and `Name` as `[NameKeyPacket, data]`. Removing the link
+  removes its bookmarks.
 
 ## Extensions
 

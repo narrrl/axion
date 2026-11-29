@@ -12,8 +12,8 @@ use bytes::Bytes;
 use psh_domain::ids::{AddressId, BlockId, LinkId, RevisionId, VolumeId};
 use psh_domain::model::drive as model;
 use psh_domain::services::files::{
-    BlockPage, BlockRequest, MAX_BLOCK_PAGE_SIZE, SmallBlock, SmallUpload, StorageGrant,
-    ThumbnailRequest, UploadRequest,
+    BlockPage, BlockRequest, MAX_BLOCK_PAGE_SIZE, RevisionView, SmallBlock, SmallUpload,
+    StorageGrant, ThumbnailRequest, UploadRequest,
 };
 use psh_wire::Ok;
 use psh_wire::drive::{LinkIdsRequest, LinkResponses};
@@ -419,6 +419,15 @@ async fn revision(
             },
         )
         .await?;
+    reply(revision_response(&state, &headers, view))
+}
+
+/// A revision with download URLs for its blocks.
+pub(super) fn revision_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    view: RevisionView,
+) -> RevisionResponse {
     let blocks = view
         .blocks
         .into_iter()
@@ -427,15 +436,13 @@ async fn revision(
             hash: block.hash,
             size: block.size,
             enc_signature: block.enc_signature,
-            bare_url: grant
-                .as_ref()
-                .map(|g| block_url(&state, &headers, &g.block)),
+            bare_url: grant.as_ref().map(|g| block_url(state, headers, &g.block)),
             token: grant.map(|g| g.token),
         })
         .collect();
-    reply(RevisionResponse {
+    RevisionResponse {
         revision: revision_wire(view.revision, blocks),
-    })
+    }
 }
 
 async fn revisions(
@@ -561,11 +568,21 @@ async fn thumbnails(
         .files
         .thumbnails(&ctx, &VolumeId::new(volume), &ids)
         .await?;
-    reply(ThumbnailsResponse {
+    reply(thumbnails_response(&state, &headers, grants, missing))
+}
+
+/// Download URLs for thumbnails, and errors for those not found.
+pub(super) fn thumbnails_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    grants: Vec<(BlockId, StorageGrant)>,
+    missing: Vec<BlockId>,
+) -> ThumbnailsResponse {
+    ThumbnailsResponse {
         thumbnails: grants
             .into_iter()
             .map(|(id, grant)| ThumbnailBlock {
-                bare_url: block_url(&state, &headers, &grant.block),
+                bare_url: block_url(state, headers, &grant.block),
                 thumbnail_id: id.into_string(),
                 token: grant.token,
             })
@@ -578,7 +595,7 @@ async fn thumbnails(
                 code: psh_wire::Code::DOES_NOT_EXIST,
             })
             .collect(),
-    })
+    }
 }
 
 async fn folder_size(

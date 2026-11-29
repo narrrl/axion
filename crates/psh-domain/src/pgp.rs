@@ -69,14 +69,26 @@ impl Message {
 /// Decode a base64 key packet as clients send it (`KeyPacket`,
 /// `NameKeyPacket` and the like): one PKESK with its header.
 pub fn key_packet(base64: &str) -> Result<Vec<u8>> {
+    single_packet(base64, TAG_PKESK).map_err(|_| {
+        Error::invalid("a key packet must be exactly one public-key session key packet")
+    })
+}
+
+/// Decode a base64 key packet sealed with a password
+/// (`SharePassphraseKeyPacket` of a public link): one SKESK with its header.
+pub fn password_key_packet(base64: &str) -> Result<Vec<u8>> {
+    single_packet(base64, TAG_SKESK).map_err(|_| {
+        Error::invalid("a password key packet must be exactly one symmetric-key session key packet")
+    })
+}
+
+fn single_packet(base64: &str, expected: u8) -> Result<Vec<u8>> {
     let bytes = BASE64
         .decode(base64.trim())
-        .map_err(|_| Error::invalid("a key packet is not valid base64"))?;
-    let (tag, len) = header(&bytes).map_err(|_| Error::invalid("a key packet is malformed"))?;
-    if tag != TAG_PKESK || len != bytes.len() {
-        return Err(Error::invalid(
-            "a key packet must be exactly one public-key session key packet",
-        ));
+        .map_err(|_| Error::invalid("not base64"))?;
+    let (tag, len) = header(&bytes)?;
+    if tag != expected || len != bytes.len() {
+        return Err(Error::invalid("not one packet of the expected kind"));
     }
     Ok(bytes)
 }
@@ -277,6 +289,16 @@ mod tests {
         let message = Message::from_armored(&combined).unwrap();
         assert_eq!(message.key_packets, [first, extra]);
         assert_eq!(message.data, data);
+    }
+
+    #[test]
+    fn password_key_packets_are_one_skesk() {
+        let mut skesk = vec![0xC0 | TAG_SKESK, 4];
+        skesk.extend([4, 9, 3, 1]);
+        assert_eq!(password_key_packet(&BASE64.encode(&skesk)).unwrap(), skesk);
+        assert!(password_key_packet(&BASE64.encode(pkesk(4, 1))).is_err());
+        assert!(key_packet(&BASE64.encode(&skesk)).is_err());
+        assert!(password_key_packet(&BASE64.encode([skesk.clone(), skesk].concat())).is_err());
     }
 
     #[test]

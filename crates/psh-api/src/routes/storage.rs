@@ -38,11 +38,16 @@ pub fn routes() -> Router<AppState> {
 
 /// The absolute URL of `block`'s payload.
 pub(crate) fn block_url(state: &AppState, headers: &HeaderMap, block: &BlockId) -> String {
-    let base = match &state.public_url {
+    format!("{}/{STORAGE_PATH}{block}", public_base(state, headers))
+}
+
+/// `scheme://host` of this server as clients reach it: the configured
+/// public URL, or else as the request addressed it.
+pub(crate) fn public_base(state: &AppState, headers: &HeaderMap) -> String {
+    match &state.public_url {
         Some(base) => base.trim_end_matches('/').to_owned(),
         None => request_base(headers),
-    };
-    format!("{base}/{STORAGE_PATH}{block}")
+    }
 }
 
 /// `scheme://host` as the client addressed this server.

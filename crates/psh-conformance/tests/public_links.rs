@@ -1,0 +1,192 @@
+//! Public links through the published `proton-drive-rs` over HTTP: an
+//! owner opens a folder to anyone with its URL, and a visitor without an
+//! account reads it with the URL's password alone.
+
+use proton_drive_rs::proton_sdk::api::ResponseCode;
+use proton_drive_rs::proton_sdk::error::ProtonError;
+use proton_drive_rs::{MemberRole, ProtonDriveClient, ProtonDrivePublicLinkClient};
+use psh_conformance::Instance;
+
+const PASSWORD: &str = "correct horse battery staple";
+
+async fn alice() -> (Instance, ProtonDriveClient) {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let drive = instance.drive("alice", PASSWORD).await;
+    (instance, drive)
+}
+
+fn api_code<T>(result: &Result<T, ProtonError>) -> Option<ResponseCode> {
+    match result {
+        Ok(_) => None,
+        Err(ProtonError::Api(error)) => Some(error.code),
+        Err(other) => panic!("expected an API error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_visitor_reads_a_public_folder_with_the_url_alone() {
+    let (instance, alice) = alice().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice
+        .create_folder(&root.uid, "Holiday", None)
+        .await
+        .unwrap();
+    let inner = alice.create_folder(&folder, "Day 1", None).await.unwrap();
+    let file = alice
+        .upload_file(&inner, "beach.txt", "text/plain", b"sand and sea")
+        .await
+        .unwrap();
+    let private = alice
+        .upload_file(&root.uid, "diary.txt", "text/plain", b"secret")
+        .await
+        .unwrap();
+
+    let link = alice
+        .create_public_link(&folder, MemberRole::Viewer, None, None)
+        .await
+        .unwrap();
+    let url = link.url.clone().unwrap();
+    assert!(url.contains("/urls/"), "{url}");
+    assert!(!link.has_custom_password);
+    let node = alice.get_node(&folder).await.unwrap().unwrap();
+    assert!(node.is_shared_publicly);
+
+    // The owner reads the link back, with the same URL.
+    let again = alice.get_public_link(&folder).await.unwrap().unwrap();
+    assert_eq!(again.url.as_deref(), Some(url.as_str()));
+    assert_eq!(again.role, MemberRole::Viewer);
+    assert_eq!(
+        alice.enumerate_shared_by_me_node_uids().await.unwrap(),
+        std::slice::from_ref(&folder)
+    );
+
+    let info = ProtonDrivePublicLinkClient::info(instance.client_config(), &url)
+        .await
+        .unwrap();
+    assert!(!info.is_custom_password_protected);
+    assert!(!info.is_legacy);
+
+    let visitor = ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+        .await
+        .unwrap();
+    assert_eq!(visitor.public_role(), MemberRole::Viewer);
+    let shared = visitor.get_root_node().await.unwrap();
+    assert_eq!(shared.name, "Holiday");
+    let children = visitor
+        .enumerate_folder_children_node_uids(&folder)
+        .await
+        .unwrap();
+    assert_eq!(children, std::slice::from_ref(&inner));
+    assert_eq!(
+        visitor.get_node(&file).await.unwrap().unwrap().name,
+        "beach.txt"
+    );
+    assert_eq!(visitor.download_file(&file).await.unwrap(), b"sand and sea");
+
+    // Nothing outside the shared folder is reachable.
+    assert!(visitor.get_node(&private).await.unwrap_or(None).is_none());
+    assert!(visitor.download_file(&private).await.is_err());
+
+    // A wrong password fails the handshake.
+    let (base, _) = url.split_once('#').unwrap();
+    let wrong = ProtonDrivePublicLinkClient::open(
+        instance.client_config(),
+        &format!("{base}#AAAAAAAAAAAA"),
+        None,
+    )
+    .await;
+    assert!(wrong.is_err());
+
+    // Removing the link closes it.
+    alice.remove_public_link(&again).await.unwrap();
+    assert!(alice.get_public_link(&folder).await.unwrap().is_none());
+    let closed = ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None).await;
+    assert_eq!(api_code(&closed), Some(ResponseCode::DoesNotExist));
+    assert!(visitor.get_root_node().await.is_err());
+}
+
+#[tokio::test]
+async fn custom_passwords_and_updates_keep_the_url() {
+    let (instance, alice) = alice().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let file = alice
+        .upload_file(&root.uid, "plan.txt", "text/plain", b"the plan")
+        .await
+        .unwrap();
+
+    let link = alice
+        .create_public_link(&file, MemberRole::Viewer, Some("hunter2"), None)
+        .await
+        .unwrap();
+    let url = link.url.clone().unwrap();
+    assert!(link.has_custom_password);
+    let info = ProtonDrivePublicLinkClient::info(instance.client_config(), &url)
+        .await
+        .unwrap();
+    assert!(info.is_custom_password_protected);
+    assert!(
+        ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+            .await
+            .is_err()
+    );
+    let visitor =
+        ProtonDrivePublicLinkClient::open(instance.client_config(), &url, Some("hunter2"))
+            .await
+            .unwrap();
+    assert_eq!(visitor.download_file(&file).await.unwrap(), b"the plan");
+
+    // Dropping the custom password and adding an expiry keeps the URL.
+    let expiry = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    let updated = alice
+        .update_public_link(&file, MemberRole::Viewer, None, Some(expiry))
+        .await
+        .unwrap();
+    assert_eq!(updated.url.as_deref(), Some(url.as_str()));
+    let read = alice.get_public_link(&file).await.unwrap().unwrap();
+    assert_eq!(read.expiration_time, Some(expiry));
+    assert!(!read.has_custom_password);
+    let visitor = ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+        .await
+        .unwrap();
+    assert_eq!(visitor.get_root_node().await.unwrap().name, "plan.txt");
+}
+
+#[tokio::test]
+async fn bookmarks_keep_links_found_elsewhere() {
+    let (instance, alice) = alice().await;
+    instance.create_user("bob", PASSWORD).await;
+    let bob = instance.drive("bob", PASSWORD).await;
+    bob.get_my_files_folder().await.unwrap();
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice
+        .create_folder(&root.uid, "Recipes", None)
+        .await
+        .unwrap();
+    let link = alice
+        .create_public_link(&folder, MemberRole::Viewer, None, None)
+        .await
+        .unwrap();
+    let url = link.url.unwrap();
+    let token = url
+        .split_once("/urls/")
+        .and_then(|(_, rest)| rest.split_once('#'))
+        .map(|(token, _)| token.to_owned())
+        .unwrap();
+
+    bob.create_bookmark(&url, None).await.unwrap();
+    let bookmarks = bob.list_bookmarks().await.unwrap();
+    assert_eq!(bookmarks.len(), 1);
+    assert_eq!(bookmarks[0].token, token);
+    assert_eq!(bookmarks[0].node_name.as_deref(), Some("Recipes"));
+    assert!(bookmarks[0].is_folder);
+
+    bob.delete_bookmark(&token).await.unwrap();
+    assert!(bob.list_bookmarks().await.unwrap().is_empty());
+    let missing = bob.delete_bookmark(&token).await;
+    assert_eq!(api_code(&missing), Some(ResponseCode::DoesNotExist));
+}

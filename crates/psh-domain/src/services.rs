@@ -8,6 +8,7 @@ pub mod devices;
 pub mod drive;
 pub mod files;
 pub mod photos;
+pub mod public_links;
 pub mod sharing;
 pub mod trash;
 

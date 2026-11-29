@@ -6,6 +6,7 @@ use axum::http::request::Parts;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use psh_domain::services::auth::{AuthContext, ClientInfo};
+use psh_domain::services::public_links::VisitorContext;
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
@@ -70,6 +71,33 @@ impl FromRequestParts<AppState> for Authed {
             let _ = slot.0.set(ctx.uid().to_string());
         }
         Ok(Self(ctx))
+    }
+}
+
+/// A public link's visitor: `x-pm-uid` plus `Authorization: Bearer` of a
+/// session `urls/{token}/auth` opened.
+#[derive(Debug, Clone)]
+pub struct Visitor(pub VisitorContext);
+
+impl FromRequestParts<AppState> for Visitor {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let uid = header(&parts.headers, UID_HEADER).ok_or(psh_domain::Error::Unauthorized)?;
+        let token = header(&parts.headers, "authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or(psh_domain::Error::Unauthorized)?;
+        let visitor = state
+            .public_links
+            .authenticate_request(uid, token.trim())
+            .await?;
+        if let Some(slot) = parts.extensions.get::<SessionSlot>() {
+            let _ = slot.0.set(visitor.session.uid.to_string());
+        }
+        Ok(Self(visitor))
     }
 }
 

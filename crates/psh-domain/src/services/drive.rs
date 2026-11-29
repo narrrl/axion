@@ -12,7 +12,7 @@ use crate::model::drive::{
     EventPage, FolderProperties, HashAvailability, Link, LinkState, LinkType, Move, NewFolder,
     NewVolume, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
 };
-use crate::model::sharing::Member;
+use crate::model::sharing::{Member, OwnShare};
 use crate::model::{Address, Scope};
 use crate::ports::{AccountStore, DriveStore, SharingStore};
 use crate::services::access::{VolumeAccess, share_for_member};
@@ -69,7 +69,7 @@ pub struct LinkListing {
     pub owner_email: String,
     pub links: Vec<Link>,
     /// The standard share on each shared node among the links.
-    pub shares: HashMap<LinkId, ShareId>,
+    pub shares: HashMap<LinkId, OwnShare>,
     /// The caller's membership behind each shared node they reach as a
     /// member.
     pub memberships: HashMap<LinkId, Member>,
@@ -228,6 +228,15 @@ impl DriveService {
         ctx.require(Scope::Full)?;
         batch_size(ids.len())?;
         let access = self.access(ctx, volume).await?;
+        self.links_in(&access, ids).await
+    }
+
+    /// Link details as `access` reaches them.
+    pub(crate) async fn links_in(
+        &self,
+        access: &VolumeAccess,
+        ids: &[LinkId],
+    ) -> Result<LinkListing> {
         let share = self.root_share(&access.volume).await?;
         let links = self.drive.links(&access.volume.id, ids).await?;
         let presented = access.present(self.sharing.as_ref(), links).await?;
@@ -249,8 +258,18 @@ impl DriveService {
     ) -> Result<ChildrenPage> {
         ctx.require(Scope::Full)?;
         let access = self.access(ctx, volume).await?;
+        self.children_in(&access, folder, anchor).await
+    }
+
+    /// A page of a folder's children as `access` reaches them.
+    pub(crate) async fn children_in(
+        &self,
+        access: &VolumeAccess,
+        folder: &LinkId,
+        anchor: Option<&LinkId>,
+    ) -> Result<ChildrenPage> {
         access.check(self.sharing.as_ref(), folder).await?;
-        let volume = access.volume;
+        let volume = &access.volume;
         self.folder(&volume.id, folder).await?;
         let (link_ids, more) = self
             .drive

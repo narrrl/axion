@@ -217,6 +217,14 @@ owner reads everything, a member reads the nodes below the shares they
 belong to (an ancestor walk per link), and everyone else sees nothing.
 Editors and admins may also change what is below a shared node, but not
 the node itself; quota is always the volume owner's.
+
+A public link opens a standard share to anyone holding its URL. The URL's
+fragment is a password the server never sees: the client seals the share
+passphrase's session key with it and hands over an SRP verifier, so
+`services::public_links` runs the same SRP-6a as sign-in on that verifier
+and hands visitors a session of their own (`public_sessions`, no refresh).
+`VolumeAccess::visitor` then serves them the shared subtree read-only
+through the `drive/unauth/` routes, which reuse the member read paths.
 The same type shapes what a member reads: key packets spliced into the
 share passphrase and the shared node's passphrase and name
 (`psh_domain::pgp`, framing only), and no parent above the shared node.
