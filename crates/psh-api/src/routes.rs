@@ -1,0 +1,50 @@
+//! Route table.
+
+mod auth;
+mod core;
+mod drive;
+mod ext;
+
+use axum::Router;
+use axum::extract::Request;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+
+use crate::error::ApiError;
+use crate::extract::app_version;
+use crate::observe::log_requests;
+use crate::state::AppState;
+
+/// The whole API. Mount at the root of the base URL clients are given.
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .merge(auth::routes())
+        .merge(core::routes())
+        .merge(drive::routes())
+        .merge(ext::routes())
+        .fallback(not_implemented)
+        .method_not_allowed_fallback(not_implemented)
+        .layer(middleware::from_fn(require_app_version));
+
+    Router::new()
+        .merge(ext::health_routes())
+        .merge(api)
+        .layer(middleware::from_fn(log_requests))
+        .with_state(state)
+}
+
+async fn not_implemented() -> ApiError {
+    ApiError::NotImplemented
+}
+
+/// Proton rejects requests without a well-formed `x-pm-appversion`; so do
+/// we, so a misconfigured client fails here the way it would in production.
+async fn require_app_version(request: Request, next: Next) -> Response {
+    if app_version(request.headers()).is_none() {
+        return ApiError::InvalidApp.into_response();
+    }
+    next.run(request).await
+}
+
+#[cfg(test)]
+mod tests;

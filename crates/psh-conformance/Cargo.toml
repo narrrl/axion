@@ -1,0 +1,27 @@
+[package]
+name = "psh-conformance"
+description = "Drives a real proton-drive-selfhosted server with the published Proton SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+psh-domain.workspace = true
+psh-provision.workspace = true
+psh-server.workspace = true
+psh-store.workspace = true
+proton-sdk.workspace = true
+proton-drive-rs.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

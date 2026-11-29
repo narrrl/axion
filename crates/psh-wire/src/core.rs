@@ -1,0 +1,166 @@
+//! `core/v4/*`: the signed-in user, addresses and keys.
+//!
+//! Shapes follow `crates/proton-sdk/src/account/dtos.rs` in proton-sdk-rs and
+//! `core/{_version}/keys/*` in the upstream OpenAPI schema.
+
+use serde::Serialize;
+
+/// `GET core/v4/users`
+#[derive(Debug, Serialize)]
+pub struct UserResponse {
+    #[serde(rename = "User")]
+    pub user: User,
+}
+
+#[derive(Debug, Serialize)]
+pub struct User {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+    #[serde(rename = "Email")]
+    pub email: String,
+    #[serde(rename = "MaxSpace")]
+    pub max_space: i64,
+    #[serde(rename = "UsedSpace")]
+    pub used_space: i64,
+    #[serde(rename = "MaxDriveSpace")]
+    pub max_drive_space: i64,
+    #[serde(rename = "UsedDriveSpace")]
+    pub used_drive_space: i64,
+    #[serde(rename = "CreateTime")]
+    pub create_time: i64,
+    /// `1` for a Proton-hosted ("private") user.
+    #[serde(rename = "Private")]
+    pub private: u8,
+    #[serde(rename = "Subscribed")]
+    pub subscribed: u8,
+    #[serde(rename = "Services")]
+    pub services: u32,
+    #[serde(rename = "Delinquent")]
+    pub delinquent: u8,
+    #[serde(rename = "Keys")]
+    pub keys: Vec<UserKey>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UserKey {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "Version")]
+    pub version: u8,
+    #[serde(rename = "PrivateKey")]
+    pub private_key: String,
+    #[serde(rename = "Fingerprint")]
+    pub fingerprint: String,
+    #[serde(rename = "Primary")]
+    pub primary: u8,
+    #[serde(rename = "Active")]
+    pub active: u8,
+}
+
+/// `GET core/v4/addresses`
+#[derive(Debug, Serialize)]
+pub struct AddressesResponse {
+    #[serde(rename = "Addresses")]
+    pub addresses: Vec<Address>,
+    #[serde(rename = "Total")]
+    pub total: usize,
+}
+
+/// `GET core/v4/addresses/{id}`
+#[derive(Debug, Serialize)]
+pub struct AddressResponse {
+    #[serde(rename = "Address")]
+    pub address: Address,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Address {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "Email")]
+    pub email: String,
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+    /// `1` enabled.
+    #[serde(rename = "Status")]
+    pub status: u8,
+    /// `1` original Proton address.
+    #[serde(rename = "Type")]
+    pub kind: u8,
+    #[serde(rename = "Order")]
+    pub order: u32,
+    #[serde(rename = "Receive")]
+    pub receive: u8,
+    #[serde(rename = "Send")]
+    pub send: u8,
+    #[serde(rename = "Keys")]
+    pub keys: Vec<AddressKey>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AddressKey {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "Version")]
+    pub version: u8,
+    #[serde(rename = "PrivateKey")]
+    pub private_key: String,
+    /// The key's passphrase, encrypted to the user key.
+    #[serde(rename = "Token")]
+    pub token: Option<String>,
+    /// Detached signature of the passphrase by the user key.
+    #[serde(rename = "Signature")]
+    pub signature: Option<String>,
+    #[serde(rename = "Fingerprint")]
+    pub fingerprint: String,
+    /// Bit 0: not compromised, bit 1: not obsolete.
+    #[serde(rename = "Flags")]
+    pub flags: u8,
+    #[serde(rename = "Primary")]
+    pub primary: u8,
+    #[serde(rename = "Active")]
+    pub active: u8,
+}
+
+/// `GET core/v4/keys/salts`
+#[derive(Debug, Serialize)]
+pub struct KeySaltsResponse {
+    #[serde(rename = "KeySalts")]
+    pub key_salts: Vec<KeySalt>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KeySalt {
+    #[serde(rename = "ID")]
+    pub id: String,
+    /// Base64 of the 16-byte bcrypt salt.
+    #[serde(rename = "KeySalt")]
+    pub key_salt: Option<String>,
+}
+
+/// `GET core/v4/keys/all?Email=…`
+#[derive(Debug, Serialize)]
+pub struct PublicKeysResponse {
+    #[serde(rename = "Address")]
+    pub address: PublicKeyAddress,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PublicKeyAddress {
+    #[serde(rename = "Keys")]
+    pub keys: Vec<PublicKeyEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PublicKeyEntry {
+    #[serde(rename = "Flags")]
+    pub flags: u8,
+    #[serde(rename = "PublicKey")]
+    pub public_key: String,
+    #[serde(rename = "Primary")]
+    pub primary: u8,
+}

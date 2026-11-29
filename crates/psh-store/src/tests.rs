@@ -1,0 +1,207 @@
+use std::time::Duration;
+
+use psh_domain::Error;
+use psh_domain::ids::{HandshakeId, SessionUid};
+use psh_domain::model::{Handshake, Session};
+use psh_domain::ports::{AccountStore, SessionStore};
+use psh_domain::secret::TokenHash;
+use psh_domain::testing::test_account;
+use psh_domain::time::UnixTime;
+
+use crate::SqliteStore;
+
+async fn store() -> SqliteStore {
+    SqliteStore::open_url("sqlite::memory:").await.unwrap()
+}
+
+fn session(user: &psh_domain::ids::UserId, now: UnixTime) -> Session {
+    Session {
+        uid: SessionUid::generate(),
+        user_id: user.clone(),
+        access_hash: TokenHash::of("access"),
+        refresh_hash: TokenHash::of("refresh"),
+        access_expires_at: now.plus(Duration::from_secs(60)),
+        refresh_expires_at: now.plus(Duration::from_secs(600)),
+        password_scope_until: now.plus(Duration::from_secs(30)),
+        awaiting_second_factor: true,
+        created_at: now,
+        last_seen_at: now,
+        app_version: "external-drive-test@1.0.0".into(),
+        user_agent: Some("tests".into()),
+    }
+}
+
+#[tokio::test]
+async fn accounts_round_trip() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+
+    let by_name = store.user_by_login("alice").await.unwrap().unwrap();
+    let by_email = store
+        .user_by_login("alice@example.test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_name.id, account.user.id);
+    assert_eq!(by_email.id, account.user.id);
+    assert_eq!(by_name.srp.verifier, account.user.srp.verifier);
+    assert!(store.user_by_login("bob").await.unwrap().is_none());
+
+    let keys = store.user_keys(&account.user.id).await.unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].key_salt, account.keys[0].key_salt);
+    assert!(keys[0].primary && keys[0].active);
+
+    let addresses = store.addresses(&account.user.id).await.unwrap();
+    assert_eq!(addresses.len(), 1);
+    assert_eq!(addresses[0].keys[0].token.as_deref(), Some("token"));
+    let public = store
+        .address_keys_by_email("alice@example.test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(public[0].armored_public_key, "address public key");
+    assert!(store.address_keys_by_email("x@y").await.unwrap().is_none());
+
+    assert_eq!(store.users().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn duplicate_usernames_are_rejected() {
+    let store = store().await;
+    store
+        .create_account(&test_account("alice", b"pw"))
+        .await
+        .unwrap();
+    let err = store
+        .create_account(&test_account("alice", b"pw"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::AlreadyExists(_)), "{err:?}");
+    // The failed insert left nothing half-written.
+    assert_eq!(store.users().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn totp_steps_only_move_forward() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+    let id = &account.user.id;
+
+    store.set_totp_secret(id, Some(&[1, 2, 3])).await.unwrap();
+    assert_eq!(
+        store.user(id).await.unwrap().unwrap().totp_secret,
+        Some(vec![1, 2, 3])
+    );
+    assert!(store.consume_totp_step(id, 10).await.unwrap());
+    assert!(!store.consume_totp_step(id, 10).await.unwrap());
+    assert!(!store.consume_totp_step(id, 9).await.unwrap());
+    assert!(store.consume_totp_step(id, 11).await.unwrap());
+
+    store.set_totp_secret(id, None).await.unwrap();
+    assert!(store.user(id).await.unwrap().unwrap().totp_secret.is_none());
+}
+
+#[tokio::test]
+async fn handshakes_are_taken_once() {
+    let store = store().await;
+    let handshake = Handshake {
+        id: HandshakeId::generate(),
+        username: "ghost".into(),
+        user_id: None,
+        secret: vec![1; 256],
+        server_ephemeral: vec![2; 256],
+        expires_at: UnixTime(100),
+    };
+    store.put_handshake(&handshake).await.unwrap();
+    let taken = store.take_handshake(&handshake.id).await.unwrap().unwrap();
+    assert_eq!(taken.secret, handshake.secret);
+    assert!(taken.user_id.is_none());
+    assert!(store.take_handshake(&handshake.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sessions_round_trip_and_refresh_is_compare_and_swap() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+    let now = UnixTime(1_000);
+    let mut s = session(&account.user.id, now);
+    store.insert_session(&s).await.unwrap();
+
+    let loaded = store.session(&s.uid).await.unwrap().unwrap();
+    assert!(loaded.access_hash.matches("access"));
+    assert!(loaded.awaiting_second_factor);
+    assert_eq!(loaded.user_agent.as_deref(), Some("tests"));
+
+    s.awaiting_second_factor = false;
+    store.update_session(&s).await.unwrap();
+    assert!(
+        !store
+            .session(&s.uid)
+            .await
+            .unwrap()
+            .unwrap()
+            .awaiting_second_factor
+    );
+
+    let old = s.refresh_hash.clone();
+    s.refresh_hash = TokenHash::of("refresh-2");
+    assert!(store.replace_refreshed(&s, &old).await.unwrap());
+    // A second refresh with the spent token loses.
+    assert!(!store.replace_refreshed(&s, &old).await.unwrap());
+
+    store.delete_session(&s.uid).await.unwrap();
+    assert!(store.session(&s.uid).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_user_cascades() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+    let s = session(&account.user.id, UnixTime(1));
+    store.insert_session(&s).await.unwrap();
+
+    assert!(store.delete_user(&account.user.id).await.unwrap());
+    assert!(store.session(&s.uid).await.unwrap().is_none());
+    assert!(store.user_keys(&account.user.id).await.unwrap().is_empty());
+    assert!(
+        store
+            .address_keys_by_email("alice@example.test")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!store.delete_user(&account.user.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn purge_drops_only_expired_rows() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+    let fresh = session(&account.user.id, UnixTime(10_000));
+    let stale = session(&account.user.id, UnixTime(0));
+    store.insert_session(&fresh).await.unwrap();
+    store.insert_session(&stale).await.unwrap();
+
+    assert_eq!(store.purge_expired(UnixTime(5_000)).await.unwrap(), 1);
+    assert!(store.session(&fresh.uid).await.unwrap().is_some());
+    assert!(store.session(&stale.uid).await.unwrap().is_none());
+    assert_eq!(
+        store.delete_user_sessions(&account.user.id).await.unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn instance_secrets_are_created_once() {
+    let store = store().await;
+    let first = store.instance_secret("k", || vec![1]).await.unwrap();
+    let second = store.instance_secret("k", || vec![2]).await.unwrap();
+    assert_eq!(first, vec![1]);
+    assert_eq!(second, vec![1]);
+}

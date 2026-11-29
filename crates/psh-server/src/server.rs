@@ -1,0 +1,160 @@
+//! Wiring: open storage, build services, serve.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use psh_api::state::Health;
+use psh_api::{AppState, ServerInfo};
+use psh_domain::ids::random_bytes;
+use psh_domain::services::account::AccountService;
+use psh_domain::services::admin::AdminService;
+use psh_domain::services::auth::{AuthConfig, AuthService};
+use psh_domain::services::drive::DriveService;
+use psh_domain::time::SystemClock;
+use psh_store::SqliteStore;
+use tokio::net::TcpListener;
+
+use crate::config::Config;
+
+/// How often expired sessions and handshakes are deleted.
+const PURGE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Services over one store.
+#[derive(Debug, Clone)]
+pub struct Services {
+    pub store: SqliteStore,
+    pub auth: AuthService,
+    pub accounts: AccountService,
+    pub drive: DriveService,
+    pub admin: AdminService,
+}
+
+impl Services {
+    pub async fn open(config: &Config) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(&config.storage.data_dir)?;
+        let store = SqliteStore::open(&config.database_path()).await?;
+        Self::with_store(config, store).await
+    }
+
+    pub async fn with_store(config: &Config, store: SqliteStore) -> anyhow::Result<Self> {
+        let decoy_key: [u8; 32] = store
+            .instance_secret("decoy_key", || random_bytes(32))
+            .await?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("instance_meta.decoy_key is corrupt"))?;
+        let mut auth_config = AuthConfig::with_decoy_key(decoy_key);
+        auth_config.access_token_ttl = config.auth.access_token_ttl;
+        auth_config.refresh_token_ttl = config.auth.refresh_token_ttl;
+
+        let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
+        let arc = Arc::new(store.clone());
+        Ok(Self {
+            drive: DriveService::new(arc.clone(), arc, Arc::new(SystemClock)),
+            auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
+            accounts: AccountService::new(shared.clone()),
+            admin: AdminService::new(shared),
+            store,
+        })
+    }
+
+    pub fn router(&self) -> axum::Router {
+        psh_api::router(AppState {
+            auth: self.auth.clone(),
+            accounts: self.accounts.clone(),
+            drive: self.drive.clone(),
+            info: ServerInfo::default(),
+            health: Some(Arc::new(StoreHealth(self.store.clone()))),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct StoreHealth(SqliteStore);
+
+impl Health for StoreHealth {
+    fn check(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async { self.0.ping().await.is_ok() })
+    }
+}
+
+/// A running server, for tests and the binary.
+#[derive(Debug)]
+pub struct Running {
+    pub addr: SocketAddr,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Running {
+    pub fn base_url(&self) -> String {
+        format!("http://{}/", self.addr)
+    }
+
+    pub async fn stop(self) -> std::io::Result<()> {
+        let _ = self.shutdown.send(true);
+        self.task.await.unwrap_or(Ok(()))
+    }
+}
+
+/// Bind and serve in the background until [`Running::stop`].
+pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Running> {
+    let listener = TcpListener::bind(listen).await?;
+    let addr = listener.local_addr()?;
+    let (shutdown, mut stopped) = tokio::sync::watch::channel(false);
+
+    let purger = services.auth.clone();
+    let mut purge_stopped = stopped.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(PURGE_INTERVAL);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => match purger.purge_expired().await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::debug!(rows = n, "purged expired sessions"),
+                    Err(error) => tracing::warn!(%error, "purging expired sessions failed"),
+                },
+                _ = purge_stopped.changed() => break,
+            }
+        }
+    });
+
+    let router = services.router();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = stopped.changed().await;
+            })
+            .await
+    });
+    tracing::info!(%addr, "listening");
+    Ok(Running {
+        addr,
+        shutdown,
+        task,
+    })
+}
+
+/// Resolve on Ctrl-C or SIGTERM.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}

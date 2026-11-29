@@ -1,0 +1,101 @@
+//! Request IDs and the request log.
+//!
+//! Each request gets an `x-request-id` (kept if the client sent a sane one)
+//! and one log line on completion with method, route template, status,
+//! Proton code, latency, session UID and app version. Matched paths are
+//! logged as route templates (`/core/v4/addresses/{id}`), unmatched ones with
+//! ID-like segments redacted, so IDs, tokens and bodies stay out of logs.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use axum::extract::{MatchedPath, Request};
+use axum::http::HeaderValue;
+use axum::middleware::Next;
+use axum::response::Response;
+use psh_wire::Code;
+use tracing::Instrument;
+
+use crate::extract::{APP_VERSION_HEADER, header};
+
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// Filled in by the session extractor so the log line can name the session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionSlot(pub Arc<OnceLock<String>>);
+
+pub async fn log_requests(mut request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let method = request.method().clone();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned());
+    let path = redact(request.uri().path());
+    let request_id = header(request.headers(), REQUEST_ID_HEADER)
+        .filter(|v| v.len() <= 64 && v.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned)
+        .unwrap_or_else(|| hex::encode(psh_domain::ids::random_bytes(8)));
+    let app = header(request.headers(), APP_VERSION_HEADER)
+        .unwrap_or("-")
+        .to_owned();
+    let slot = SessionSlot::default();
+    request.extensions_mut().insert(slot.clone());
+
+    let span = tracing::info_span!("request", id = %request_id);
+    let mut response = next.run(request).instrument(span.clone()).await;
+
+    let status = response.status().as_u16();
+    // Error responses tag their Proton code; a success without one is 1000.
+    let code = match response.extensions().get::<Code>() {
+        Some(code) => code.0,
+        None if response.status().is_success() => Code::SUCCESS.0,
+        None => 0,
+    };
+    let session = slot.0.get().map_or("-", String::as_str);
+    let latency_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    span.in_scope(|| match &route {
+        Some(route) => tracing::info!(
+            %method, %route, status, code, latency_ms, %session, %app, "handled"
+        ),
+        None => tracing::warn!(
+            %method, %path, status, latency_ms, %app, "unimplemented endpoint"
+        ),
+    });
+
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    response
+}
+
+/// Replace path segments that look like IDs or tokens with `{id}`.
+fn redact(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            let id_like = segment.len() > 20
+                || segment.contains('=')
+                || (segment.len() >= 8 && segment.bytes().any(|b| b.is_ascii_digit()));
+            if id_like { "{id}" } else { segment }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn redacts_ids_but_keeps_route_words() {
+        assert_eq!(
+            redact("/drive/v2/volumes/AbC-dEf_123456789012345678==/links"),
+            "/drive/v2/volumes/{id}/links"
+        );
+        assert_eq!(
+            redact("/drive/urls/a1b2c3d4e5/info"),
+            "/drive/urls/{id}/info"
+        );
+        assert_eq!(redact("/core/v4/users"), "/core/v4/users");
+    }
+}

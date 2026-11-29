@@ -1,0 +1,30 @@
+[package]
+name = "psh-api"
+description = "HTTP API of proton-drive-selfhosted: Proton wire protocol over axum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+psh-domain.workspace = true
+psh-srp.workspace = true
+psh-wire.workspace = true
+axum.workspace = true
+base64.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tower.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+psh-store.workspace = true
+psh-domain = { workspace = true, features = ["testing"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

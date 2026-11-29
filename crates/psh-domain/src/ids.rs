@@ -1,0 +1,114 @@
+//! Identifiers.
+//!
+//! Entity IDs look like Proton's: 64 random bytes, URL-safe base64 with
+//! padding (88 characters). They are opaque to clients and carry no ordering
+//! or count information.
+
+use std::fmt;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE;
+
+/// `len` random bytes from the OS.
+pub fn random_bytes(len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    getrandom::fill(&mut buf).expect("the OS random number generator failed");
+    buf
+}
+
+macro_rules! entity_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(String);
+
+        impl $name {
+            /// A fresh random ID.
+            pub fn generate() -> Self {
+                Self(URL_SAFE.encode(random_bytes(64)))
+            }
+
+            /// Wrap an ID read from storage or a request.
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            pub fn into_string(self) -> String {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+entity_id!(UserId);
+entity_id!(UserKeyId);
+entity_id!(AddressId);
+entity_id!(AddressKeyId);
+entity_id!(
+    /// An open SRP handshake (`SRPSession` on the wire).
+    HandshakeId
+);
+entity_id!(VolumeId);
+entity_id!(ShareId);
+entity_id!(
+    /// A node: folder or file (`LinkID` on the wire).
+    LinkId
+);
+entity_id!(
+    /// A position in a volume's event stream (`EventID` on the wire).
+    EventId
+);
+
+/// A session's `UID`: 32 lowercase hex characters, as Proton's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionUid(String);
+
+impl SessionUid {
+    pub fn generate() -> Self {
+        Self(hex::encode(random_bytes(16)))
+    }
+
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionUid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_ids_have_proton_shape() {
+        let id = UserId::generate();
+        assert_eq!(id.as_str().len(), 88);
+        assert!(id.as_str().ends_with("=="));
+        assert_ne!(id, UserId::generate());
+    }
+
+    #[test]
+    fn session_uids_are_hex() {
+        let uid = SessionUid::generate();
+        assert_eq!(uid.as_str().len(), 32);
+        assert!(uid.as_str().bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+}

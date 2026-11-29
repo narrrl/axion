@@ -1,0 +1,255 @@
+//! `psh`: run the server and manage accounts.
+
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand};
+use psh_domain::time::{Clock, SystemClock};
+use psh_provision::AccountSpec;
+use psh_server::config::{Config, LogFormat};
+use psh_server::server::{self, Services};
+use psh_server::size;
+use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Parser)]
+#[command(name = "psh", version, about = "proton-drive-selfhosted server")]
+struct Cli {
+    /// TOML configuration file. `PSH_*` environment variables override it.
+    #[arg(long, short, env = "PSH_CONFIG", global = true)]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the API server.
+    Serve,
+    /// Print the effective configuration.
+    Config,
+    /// Manage accounts.
+    #[command(subcommand)]
+    User(UserCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum UserCommand {
+    /// Create an account. Prompts for the password unless --password-stdin.
+    Create {
+        username: String,
+        /// Primary address; defaults to <username>@<instance.domain>.
+        #[arg(long)]
+        email: Option<String>,
+        #[arg(long)]
+        display_name: Option<String>,
+        /// Quota, e.g. "100 GiB"; defaults to instance.default_quota.
+        #[arg(long)]
+        quota: Option<String>,
+        /// Read the password from standard input instead of prompting.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// List accounts.
+    List,
+    /// Delete an account and everything it owns.
+    Delete {
+        username: String,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Block sign-ins and end all sessions.
+    Disable { username: String },
+    /// Allow sign-ins again.
+    Enable { username: String },
+    /// End all sessions of an account.
+    SignOut { username: String },
+    /// Turn TOTP two-factor authentication on or off.
+    #[command(subcommand)]
+    Totp(TotpCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum TotpCommand {
+    /// Generate a secret and print the otpauth:// URI to enrol an app.
+    Enable {
+        username: String,
+    },
+    Disable {
+        username: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let config = Config::load(cli.config.as_deref()).context("loading configuration")?;
+    init_logging(&config, matches!(cli.command, Command::Serve));
+
+    match cli.command {
+        Command::Serve => serve(config).await,
+        Command::Config => {
+            println!("{config:#?}");
+            Ok(())
+        }
+        Command::User(command) => user(config, command).await,
+    }
+}
+
+fn init_logging(config: &Config, serving: bool) {
+    // rPGP warns about packet re-encoding while generating keys; that is
+    // noise for an operator creating an account.
+    let default = if serving {
+        config.log.filter.as_str()
+    } else {
+        "warn,pgp=error"
+    };
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr);
+    match config.log.format {
+        LogFormat::Json => builder.json().flatten_event(true).init(),
+        LogFormat::Pretty => builder.compact().init(),
+    }
+}
+
+async fn serve(config: Config) -> anyhow::Result<()> {
+    let services = Services::open(&config).await?;
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        database = %config.database_path().display(),
+        "starting proton-drive-selfhosted"
+    );
+    let running = server::spawn(services.clone(), config.server.listen).await?;
+    server::shutdown_signal().await;
+    tracing::info!("shutting down");
+    match tokio::time::timeout(config.server.shutdown_grace, running.stop()).await {
+        Ok(result) => result?,
+        Err(_) => tracing::warn!("in-flight requests did not finish in time"),
+    }
+    services.store.close().await;
+    Ok(())
+}
+
+async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
+    let services = Services::open(&config).await?;
+    let admin = &services.admin;
+    match command {
+        UserCommand::Create {
+            username,
+            email,
+            display_name,
+            quota,
+            password_stdin,
+        } => {
+            let username = username.trim().to_lowercase();
+            psh_domain::services::admin::validate_username(&username)?;
+            let email = email.unwrap_or_else(|| format!("{username}@{}", config.instance.domain));
+            let max_space = size::parse(quota.as_deref().unwrap_or(&config.instance.default_quota))
+                .map_err(anyhow::Error::msg)?;
+            let password = read_password(password_stdin)?;
+            let spec = AccountSpec {
+                display_name: display_name.unwrap_or_else(|| username.clone()),
+                username,
+                email,
+                password,
+                max_space,
+            };
+            let account = tokio::task::spawn_blocking(move || {
+                psh_provision::build_account(&spec, SystemClock.now())
+            })
+            .await??;
+            let user = admin.create_account(account).await?;
+            println!(
+                "created {} <{}> ({})",
+                user.username,
+                user.email,
+                size::format(user.max_space)
+            );
+        }
+        UserCommand::List => {
+            let users = admin.users().await?;
+            if users.is_empty() {
+                println!("no accounts; create one with `psh user create <username>`");
+            }
+            for user in users {
+                println!(
+                    "{:<24} {:<36} {:>10} used of {:>10}{}{}",
+                    user.username,
+                    user.email,
+                    size::format(user.used_space),
+                    size::format(user.max_space),
+                    if user.has_totp() { "  totp" } else { "" },
+                    if user.disabled { "  disabled" } else { "" },
+                );
+            }
+        }
+        UserCommand::Delete { username, yes } => {
+            if !yes && !confirm(&format!("Delete {username} and all of its data?"))? {
+                bail!("aborted");
+            }
+            admin.delete(&username).await?;
+            println!("deleted {username}");
+        }
+        UserCommand::Disable { username } => {
+            admin.set_disabled(&username, true).await?;
+            println!("disabled {username}");
+        }
+        UserCommand::Enable { username } => {
+            admin.set_disabled(&username, false).await?;
+            println!("enabled {username}");
+        }
+        UserCommand::SignOut { username } => {
+            let ended = admin.revoke_sessions(&username).await?;
+            println!("ended {ended} session(s) of {username}");
+        }
+        UserCommand::Totp(TotpCommand::Enable { username }) => {
+            let enrollment = admin
+                .enable_totp(&username, &config.instance.domain)
+                .await?;
+            println!("TOTP enabled for {username}. Add this to an authenticator app:");
+            println!("{}", enrollment.uri);
+        }
+        UserCommand::Totp(TotpCommand::Disable { username }) => {
+            admin.disable_totp(&username).await?;
+            println!("TOTP disabled for {username}");
+        }
+    }
+    services.store.close().await;
+    Ok(())
+}
+
+fn read_password(from_stdin: bool) -> anyhow::Result<Zeroizing<String>> {
+    if from_stdin || !std::io::stdin().is_terminal() {
+        let mut password = Zeroizing::new(String::new());
+        std::io::stdin().read_to_string(&mut password)?;
+        let trimmed = Zeroizing::new(password.trim_end_matches(['\r', '\n']).to_owned());
+        if trimmed.is_empty() {
+            bail!("empty password on standard input");
+        }
+        return Ok(trimmed);
+    }
+    let first = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    let second = Zeroizing::new(rpassword::prompt_password("Repeat password: ")?);
+    if *first != *second {
+        bail!("passwords do not match");
+    }
+    if first.is_empty() {
+        bail!("password must not be empty");
+    }
+    Ok(first)
+}
+
+fn confirm(question: &str) -> anyhow::Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("refusing to delete without --yes when not on a terminal");
+    }
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}

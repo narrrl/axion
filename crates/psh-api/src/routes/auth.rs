@@ -1,0 +1,138 @@
+//! `auth/v4/*`
+
+use axum::Router;
+use axum::routing::{get, post};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use psh_domain::ids::{HandshakeId, SessionUid};
+use psh_domain::services::auth::AuthAttempt;
+use psh_wire::auth::{
+    AuthRequest, AuthResponse, InfoRequest, InfoResponse, ModulusResponse, RefreshRequest,
+    RefreshResponse, ScopesResponse, SecondFactorRequest, TwoFactorInfo,
+};
+use psh_wire::envelope::Empty;
+use psh_wire::{Ok, flag};
+
+use crate::error::{ApiError, ApiResult};
+use crate::extract::{Authed, Client, SessionUidHeader, WireJson, base64_field};
+use crate::state::AppState;
+use axum::Json;
+use axum::extract::State;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/auth/v4/info", post(info))
+        .route("/auth/v4", post(authenticate).delete(logout))
+        .route("/auth/v4/2fa", post(second_factor))
+        .route("/auth/v4/scopes", get(scopes))
+        .route("/auth/v4/refresh", post(refresh))
+        .route("/auth/v4/modulus", get(modulus))
+}
+
+type Reply<T> = ApiResult<Json<Ok<T>>>;
+
+fn reply<T>(body: T) -> Reply<T> {
+    Result::Ok(Json(Ok::new(body)))
+}
+
+async fn info(
+    State(state): State<AppState>,
+    _client: Client,
+    WireJson(request): WireJson<InfoRequest>,
+) -> Reply<InfoResponse> {
+    let outcome = state.auth.info(&request.username).await?;
+    reply(InfoResponse {
+        version: outcome.version,
+        modulus: psh_srp::SIGNED_MODULUS.to_owned(),
+        server_ephemeral: BASE64.encode(&outcome.server_ephemeral),
+        salt: BASE64.encode(&outcome.salt),
+        srp_session: outcome.handshake.into_string(),
+    })
+}
+
+async fn authenticate(
+    State(state): State<AppState>,
+    Client(client): Client,
+    WireJson(request): WireJson<AuthRequest>,
+) -> Reply<AuthResponse> {
+    let attempt = AuthAttempt {
+        client_ephemeral: base64_field("ClientEphemeral", &request.client_ephemeral)?,
+        client_proof: base64_field("ClientProof", &request.client_proof)?,
+        handshake: HandshakeId::new(request.srp_session),
+        username: request.username,
+    };
+    let login = state.auth.authenticate(attempt, client).await?;
+    reply(AuthResponse {
+        uid: login.uid.to_string(),
+        user_id: login.user_id.into_string(),
+        server_proof: BASE64.encode(&login.server_proof),
+        access_token: login.tokens.access_token.to_string(),
+        refresh_token: login.tokens.refresh_token.to_string(),
+        token_type: "Bearer",
+        expires_in: login.tokens.expires_in.as_secs(),
+        scope: login.scopes.join(" "),
+        scopes: login.scopes,
+        password_mode: 1,
+        two_factor: TwoFactorInfo {
+            enabled: flag(login.totp_enabled),
+            totp: flag(login.totp_enabled),
+        },
+    })
+}
+
+async fn second_factor(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    WireJson(request): WireJson<SecondFactorRequest>,
+) -> Reply<ScopesResponse> {
+    let scopes = state
+        .auth
+        .second_factor(&ctx, &request.two_factor_code)
+        .await?;
+    reply(ScopesResponse { scopes })
+}
+
+async fn scopes(Authed(ctx): Authed) -> Reply<ScopesResponse> {
+    reply(ScopesResponse {
+        scopes: ctx.scope_names(),
+    })
+}
+
+async fn logout(State(state): State<AppState>, Authed(ctx): Authed) -> Reply<Empty> {
+    state.auth.logout(&ctx).await?;
+    reply(Empty {})
+}
+
+async fn refresh(
+    State(state): State<AppState>,
+    SessionUidHeader(uid): SessionUidHeader,
+    WireJson(request): WireJson<RefreshRequest>,
+) -> Reply<RefreshResponse> {
+    if request
+        .grant_type
+        .as_deref()
+        .is_some_and(|grant| grant != "refresh_token")
+    {
+        return Err(ApiError::BadRequest("unsupported GrantType".into()));
+    }
+    let outcome = state
+        .auth
+        .refresh(&SessionUid::new(uid), &request.refresh_token)
+        .await?;
+    reply(RefreshResponse {
+        uid: outcome.uid.to_string(),
+        access_token: outcome.tokens.access_token.to_string(),
+        refresh_token: outcome.tokens.refresh_token.to_string(),
+        token_type: "Bearer",
+        expires_in: outcome.tokens.expires_in.as_secs(),
+        scope: outcome.scopes.join(" "),
+        scopes: outcome.scopes,
+    })
+}
+
+async fn modulus() -> Reply<ModulusResponse> {
+    reply(ModulusResponse {
+        modulus: psh_srp::SIGNED_MODULUS.to_owned(),
+        modulus_id: psh_srp::MODULUS_ID.to_owned(),
+    })
+}

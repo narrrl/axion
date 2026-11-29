@@ -1,0 +1,82 @@
+# proton-drive-selfhosted
+
+A self-hosted server that speaks the Proton Drive API, so apps built on
+[proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
+([proton-drive-linux](https://github.com/narrrl/proton-drive-linux),
+[Proton Gallery](https://github.com/narrrl/proton-gallery),
+[Proton Stream](https://github.com/narrrl/proton-stream)) can run against
+your own hardware.
+
+> [!NOTE]
+> Unofficial and not affiliated with or endorsed by Proton. It does not
+> connect to Proton in any way.
+
+Why:
+
+- **Diagnostics.** Every request is logged server-side with route, status,
+  Proton code, latency and session, so client bugs become visible.
+- **Performance work.** A controllable server on the LAN instead of a remote
+  one; fault-injection profiles are planned.
+- **Search and other extras** under an `x/v1/` extension namespace that apps
+  detect at runtime.
+- **Self-hosting.** Your data stays end-to-end encrypted: the server stores
+  ciphertext and never sees a password or passphrase.
+
+## Status
+
+Milestones 1 and 2 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
+(SRP, TOTP, refresh, logout), account endpoints, and the drive folder tree
+with its event stream (volumes, shares, folders, rename, move, name
+conflicts). Both pass the conformance suite against the published
+`proton-sdk` and `proton-drive-rs` crates. Files and blocks are next, then
+trash and devices. See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
+
+## Quick start
+
+```sh
+cargo run -- user create alice          # prompts for a password
+cargo run -- serve                      # http://127.0.0.1:8080/
+```
+
+Point a client at it:
+
+```rust
+let config = ProtonClientConfiguration::new("external-drive-myapp@1.0.0")
+    .with_base_url("http://127.0.0.1:8080/");
+```
+
+Plain HTTP is fine on localhost. For anything else, put it behind TLS with
+a publicly trusted certificate (clients use the webpki root store, so
+self-signed certificates are rejected): see `deploy/compose.yaml`, which
+runs it behind Caddy.
+
+## Commands
+
+| Command | |
+|---|---|
+| `psh serve` | Run the server |
+| `psh config` | Print the effective configuration |
+| `psh user create <name> [--email] [--quota "100 GiB"] [--password-stdin]` | Provision an account |
+| `psh user list` | List accounts |
+| `psh user delete <name> [--yes]` | Delete an account and its data |
+| `psh user disable/enable <name>` | Block or allow sign-ins |
+| `psh user sign-out <name>` | End all sessions |
+| `psh user totp enable/disable <name>` | Manage two-factor authentication |
+
+Configuration: `deploy/psh.example.toml`, or `PSH_<SECTION>__<KEY>`
+environment variables.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`cargo test -p psh-conformance` starts real servers and drives them with the
+SDK. Run it after every SDK bump.
+
+## License
+
+MIT

@@ -1,0 +1,201 @@
+//! Sign-in, key unlock, refresh, second factor and logout, through the
+//! published `proton-sdk` over HTTP.
+
+use std::time::Duration;
+
+use proton_sdk::account::AccountClient;
+use proton_sdk::error::ProtonError;
+use proton_sdk::login::{self, LoginError, Step};
+use proton_sdk::session::ProtonApiSession;
+use psh_conformance::Instance;
+use psh_server::config::Config;
+
+const PASSWORD: &str = "correct horse battery staple";
+
+/// Sign in a single-password account and unlock its keys.
+async fn sign_in(instance: &Instance, username: &str) -> login::Unlocked {
+    let step = login::begin(instance.client_config(), username, PASSWORD, None)
+        .await
+        .expect("begin sign-in");
+    let Step::Unlock(pending) = step else {
+        panic!("expected a single-password account to go straight to unlock");
+    };
+    pending.unlock().await.expect("unlock keys")
+}
+
+#[tokio::test]
+async fn sdk_signs_in_and_unlocks_the_key_chain() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+
+    let unlocked = sign_in(&instance, "alice").await;
+    assert_eq!(unlocked.key_salts.len(), 1);
+    assert_eq!(unlocked.key_passphrases.len(), 1);
+
+    let account =
+        AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases.clone());
+    let address = account.default_address().await.expect("default address");
+    assert_eq!(address.email, "alice@conformance.test");
+    let keys = account
+        .address_private_keys(&address.id)
+        .await
+        .expect("address key opens through its token");
+    assert_eq!(keys.len(), 1);
+
+    let quota = account.quota().await.unwrap();
+    assert_eq!(quota.max_space, 5 << 30);
+    assert_eq!(quota.used_space, 0);
+
+    let public = account.public_keys("alice@conformance.test").await;
+    assert_eq!(public.len(), 1, "own address public key resolves");
+}
+
+#[tokio::test]
+async fn username_is_case_insensitive_and_email_works() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    sign_in(&instance, "  ALICE ").await;
+    sign_in(&instance, "alice@conformance.test").await;
+}
+
+#[tokio::test]
+async fn wrong_password_and_unknown_user_are_rejected_alike() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    for (user, password) in [("alice", "wrong"), ("nobody", PASSWORD)] {
+        let result = login::begin(instance.client_config(), user, password, None).await;
+        match result {
+            Err(LoginError::Rejected(api)) => assert_eq!(api.http_status, 422),
+            Err(other) => panic!("{user}: expected Rejected, got {other}"),
+            Ok(_) => panic!("{user}: sign-in should fail"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn expired_access_token_is_refreshed_transparently() {
+    let mut config = Config::default();
+    config.auth.access_token_ttl = Duration::from_secs(1);
+    let instance = Instance::start_with(config).await;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = sign_in(&instance, "alice").await;
+    let before = unlocked.session.current_tokens().await;
+
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let account =
+        AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases.clone());
+    account
+        .quota()
+        .await
+        .expect("request succeeds after a refresh");
+
+    let after = unlocked.session.current_tokens().await;
+    assert_ne!(before.access_token, after.access_token);
+    assert_ne!(before.refresh_token, after.refresh_token);
+
+    // As on Proton, a refreshed session no longer reads key salts.
+    let fresh = AccountClient::new(&unlocked.session, PASSWORD.as_bytes().to_vec());
+    match fresh.key_salts().await {
+        Err(ProtonError::Api(api)) => assert_eq!(api.http_status, 403),
+        other => panic!("expected 403, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn resumed_session_keeps_working() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = sign_in(&instance, "alice").await;
+    let params = unlocked.resume_parameters().await;
+    drop(unlocked);
+
+    let session = ProtonApiSession::resume(instance.client_config(), params).expect("resume");
+    let account = AccountClient::new(&session, PASSWORD.as_bytes().to_vec());
+    account.quota().await.expect("resumed session is valid");
+}
+
+#[tokio::test]
+async fn totp_second_factor() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let enrollment = instance
+        .services
+        .admin
+        .enable_totp("alice", "conformance.test")
+        .await
+        .unwrap();
+
+    let step = login::begin(instance.client_config(), "alice", PASSWORD, None)
+        .await
+        .unwrap();
+    let Step::SecondFactor(pending) = step else {
+        panic!("expected a second-factor step");
+    };
+    assert!(pending.session().second_factor_methods().totp);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let code = psh_domain::totp::code_at_step(
+        &enrollment.secret,
+        psh_domain::totp::step_of(psh_domain::time::UnixTime(now)),
+    );
+    let Step::Unlock(pending) = pending.second_factor(&code).await.expect("code accepted") else {
+        panic!("expected unlock after the second factor");
+    };
+    pending.unlock().await.expect("keys unlock after 2FA");
+}
+
+#[tokio::test]
+async fn wrong_totp_code_ends_the_attempt() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    instance
+        .services
+        .admin
+        .enable_totp("alice", "conformance.test")
+        .await
+        .unwrap();
+    let Step::SecondFactor(pending) =
+        login::begin(instance.client_config(), "alice", PASSWORD, None)
+            .await
+            .unwrap()
+    else {
+        panic!("expected a second-factor step");
+    };
+    assert!(matches!(
+        pending.second_factor("000000").await,
+        Err(LoginError::WrongCode(_))
+    ));
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = sign_in(&instance, "alice").await;
+    unlocked.session.end().await.expect("logout");
+    let account = AccountClient::new(&unlocked.session, PASSWORD.as_bytes().to_vec());
+    assert!(account.quota().await.is_err());
+}
+
+#[tokio::test]
+async fn disabled_account_is_signed_out() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = sign_in(&instance, "alice").await;
+    instance
+        .services
+        .admin
+        .set_disabled("alice", true)
+        .await
+        .unwrap();
+    let account = AccountClient::new(&unlocked.session, PASSWORD.as_bytes().to_vec());
+    assert!(account.quota().await.is_err());
+    assert!(
+        login::begin(instance.client_config(), "alice", PASSWORD, None)
+            .await
+            .is_err()
+    );
+}

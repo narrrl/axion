@@ -1,0 +1,29 @@
+# proton-drive-selfhosted configuration.
+#
+# Every key can also be set with an environment variable: PSH_<SECTION>__<KEY>,
+# e.g. PSH_SERVER__LISTEN=0.0.0.0:8080.
+
+[server]
+# Bind behind a TLS-terminating reverse proxy (see compose.yaml). Clients
+# accept certificates from public CAs only (webpki roots); self-signed
+# certificates do not work. Plain HTTP is fine on localhost for development.
+listen = "127.0.0.1:8080"
+shutdown_grace = "10s"
+
+[storage]
+# Holds psh.sqlite. Back it up with `sqlite3 psh.sqlite ".backup psh.bak"`.
+data_dir = "./data"
+
+[instance]
+# Default address domain for `psh user create` and the TOTP issuer label.
+domain = "drive.example.org"
+default_quota = "50 GiB"
+
+[auth]
+access_token_ttl = "1h"
+refresh_token_ttl = "180days"
+
+[log]
+# "pretty" for terminals, "json" for log collectors.
+format = "pretty"
+filter = "info,sqlx=warn,pgp=error"

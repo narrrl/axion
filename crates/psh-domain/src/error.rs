@@ -1,0 +1,54 @@
+//! Domain errors. `psh-api` maps each variant to an HTTP status and a Proton
+//! response code; nothing else should need to.
+
+use crate::ids::LinkId;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Wrong username, password or second-factor code. Deliberately vague.
+    #[error("incorrect login credentials")]
+    InvalidCredentials,
+    /// No valid access token for the session.
+    #[error("invalid access token")]
+    Unauthorized,
+    /// The session is valid but lacks a scope the operation needs.
+    #[error("access token lacks the {0} scope")]
+    InsufficientScope(&'static str),
+    #[error("invalid refresh token")]
+    InvalidRefreshToken,
+    #[error("account is disabled")]
+    AccountDisabled,
+    #[error("{0} does not exist")]
+    NotFound(&'static str),
+    #[error("{0} already exists")]
+    AlreadyExists(String),
+    /// A sibling already holds the name. Carries the sibling so clients can
+    /// resolve the conflict.
+    #[error("a node with this name already exists")]
+    NameConflict { existing: LinkId },
+    /// The client acted on state that changed under it (e.g. a stale
+    /// `OriginalHash`); it should refetch and retry.
+    #[error("{0}")]
+    StaleState(String),
+    /// The request is well formed but not possible in the current state, such
+    /// as moving a folder into itself.
+    #[error("{0}")]
+    IncompatibleState(String),
+    #[error("{0}")]
+    InvalidValue(String),
+    /// An adapter failed. The message is for logs, never for clients.
+    #[error("internal error: {0}")]
+    Internal(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl Error {
+    pub fn internal(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::Internal(error.into())
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::InvalidValue(message.into())
+    }
+}

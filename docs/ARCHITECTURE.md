@@ -1,0 +1,154 @@
+# Architecture
+
+proton-drive-selfhosted is a server that speaks the Proton Drive API wire
+protocol. Clients built on [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
+point their base URL at it and work unchanged.
+
+## Principles
+
+1. **The SDK is the contract.** Correctness means "the published `proton-sdk`
+   and `proton-drive-rs` crates work against this server". The
+   `psh-conformance` suite drives a real server with them over HTTP.
+2. **The server is an opaque store.** Drive is end-to-end encrypted. Keys,
+   names, extended attributes, passphrases, signatures and block contents
+   arrive encrypted and leave unchanged. The server never holds a passphrase.
+   It computes only what Proton's servers compute: SRP, sessions, name-hash
+   uniqueness, block verification, quota and events.
+3. **Hexagonal layering.** Wire types, use cases and storage are separate
+   crates with one-way dependencies, so each one is testable alone and a
+   second storage backend (Postgres) slots in behind the same traits.
+
+## Crates
+
+```
+psh-wire ─────────────┐
+psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
+               ▲   ▲                       │
+               │   └── psh-store ◄─────────┤
+               └────── psh-provision ◄─────┘
+                                 psh-conformance (tests only)
+```
+
+| Crate | Role | Depends on |
+|---|---|---|
+| `psh-wire` | Serde types for every request and response, the `{"Code": …}` envelope, response codes. No logic. | serde |
+| `psh-srp` | Server side of Proton's SRP-6a variant, and the signed modulus. | num-bigint, sha2 |
+| `psh-domain` | Entities, **ports** (storage and clock traits) and **services** (use cases). Knows nothing about HTTP or SQL. | psh-srp |
+| `psh-store` | SQLite adapter for the ports (sqlx, WAL, migrations in `migrations/`). | psh-domain |
+| `psh-provision` | Generates a new account's key material locally with rPGP and the SDK's own derivation functions. | proton-sdk |
+| `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
+| `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
+| `psh-conformance` | Starts real servers and drives them with the SDK. | proton-sdk, psh-server |
+
+## Request flow
+
+```
+HTTP ─► log_requests (request ID, one log line per request)
+     ─► require_app_version (x-pm-appversion, as Proton)
+     ─► route ─► extractors (WireJson, Client, Authed)
+              ─► service method (psh-domain)
+              ─► port (psh-store)
+     ◄─ psh-wire response, or ApiError ─► Proton envelope
+```
+
+Every error is turned into a Proton envelope in one place
+(`psh-api/src/error.rs`). Unknown endpoints return a Proton-shaped 404 and a
+`warn` log line, so a client exercising an unimplemented endpoint shows up in
+the logs immediately.
+
+## Authentication
+
+Proton clients only accept an SRP modulus that is clear-signed by Proton's
+hard-coded `proton@srp.modulus` key, so the server cannot mint its own group.
+It serves one of Proton's published signed moduli verbatim. The modulus is a
+public parameter; the per-user verifier, which never leaves the server, is
+what protects the account. A later SDK option (`trusted_modulus_key`) could
+let an instance use its own group.
+
+- `auth/v4/info` opens a single-use handshake (5 min). Unknown usernames get
+  a decoy handshake with a stable fake salt, so probing cannot tell which
+  accounts exist.
+- `auth/v4` checks `M1` in constant time, returns `M2`, and creates a session.
+  Tokens are random 256-bit values stored only as SHA-256 hashes.
+- The `locked` scope (needed for `core/v4/keys/salts`) lasts 10 minutes after
+  a password sign-in and ends at the first refresh, as on Proton.
+- `auth/v4/refresh` rotates both tokens with a compare-and-swap, so two
+  clients racing with the same refresh token cannot both win.
+- TOTP: RFC 6238, ±1 step, replays rejected by recording the last used step.
+  A wrong code ends the half-made session.
+
+## Accounts
+
+There is no sign-up endpoint in the client SDKs, and the server should never
+see a password. The operator provisions accounts with `psh user create`,
+which generates locally:
+
+- the SRP salt and verifier;
+- a user key locked with `bcrypt(password, key_salt)`, the derivation clients
+  use (`proton_sdk::crypto::derive_key_passphrase`);
+- an address key locked with a random passphrase, encrypted to and signed by
+  the user key (`Token`, `Signature`).
+
+The password is zeroised afterwards. Accounts are single-password
+(`PasswordMode = 1`).
+
+## Drive tree
+
+A user has one active regular volume. Clients create it themselves on first
+use (`POST drive/volumes` after `v2/shares/my-files` answers `2501`), with
+the root share key, root folder key and name all made client-side. The
+server stores:
+
+- `volumes` → `shares` (the root share, key locked to an address key) →
+  `links`, the folders and files. A link holds its encrypted name, node key
+  and passphrase as the client sent them, plus `name_hash`, the HMAC of the
+  name under the parent's hash key.
+- Uniqueness of names is a partial unique index on `(parent_id, name_hash)`
+  over drafts and active links, so trashed links free their name.
+- Listing order is the internal `seq` (rowid); clients only see random IDs,
+  and `AnchorID` paging resumes after a link's `seq`.
+
+Writes are `BEGIN IMMEDIATE` transactions: the checks a change depends on
+(parent is an active folder, name is free, a move does not create a cycle,
+`OriginalHash` still matches) and the change cannot interleave with another
+writer.
+
+### Events
+
+Every change appends a row to `volume_events` in the same transaction, so
+the stream cannot miss or invent a change. Event IDs are random; `seq` gives
+the order. `GET v2/volumes/{vid}/events/{cursor}` returns up to 150 events
+after the cursor with `More`; an unknown cursor returns `Refresh: true` and
+the latest ID, which clients answer with a full resync. Retention and
+pruning come later; until then every event is kept.
+
+## Observability
+
+- One structured log line per request: method, route template, status,
+  Proton code, latency, session UID, app version, request ID. Paths are
+  logged as route templates and unmatched paths are redacted, so IDs, tokens
+  and bodies never reach logs.
+- `x-request-id` is accepted from clients and echoed, so app logs and server
+  logs can be joined.
+- `GET /healthz` checks the database; `GET /x/v1/capabilities` tells clients
+  they talk to a self-hosted instance and which features it has.
+- `log.format = "json"` for log collectors.
+
+Planned: Prometheus `/metrics`, OpenTelemetry export, and fault-injection
+profiles (latency presets, 429/503 with `Retry-After`, token expiry, event
+delays) that mirror the proton-drive-linux simulation's fault catalogue.
+
+## Extensions
+
+Endpoints Proton does not have live under `/x/v1/`. Real Proton answers them
+with an error, so apps can probe `x/v1/capabilities` and switch features on
+only against a self-hosted instance.
+
+### Search
+
+The server never sees plaintext names or content, so it cannot index them
+without breaking end-to-end encryption. The design is a client-built index:
+apps index locally, encrypt the index with a key only they hold, and sync it
+through an `x/v1` blob endpoint, so search works across devices without
+trusting the server. A server-side indexer holding an unlocked key would be
+an explicit per-account opt-in, never a default.

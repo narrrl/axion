@@ -1,0 +1,88 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/psh-wire",
+    "crates/psh-srp",
+    "crates/psh-domain",
+    "crates/psh-store",
+    "crates/psh-provision",
+    "crates/psh-api",
+    "crates/psh-server",
+    "crates/psh-conformance",
+]
+default-members = ["crates/psh-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+authors = ["Nils Pukropp <contact@narl.io>"]
+repository = "https://github.com/narrrl/proton-selfhosted"
+publish = false
+
+[workspace.dependencies]
+# Internal crates.
+psh-wire = { path = "crates/psh-wire" }
+psh-srp = { path = "crates/psh-srp" }
+psh-domain = { path = "crates/psh-domain" }
+psh-store = { path = "crates/psh-store" }
+psh-provision = { path = "crates/psh-provision" }
+psh-api = { path = "crates/psh-api" }
+psh-server = { path = "crates/psh-server" }
+
+# The client SDK the server must stay compatible with. Used by the
+# provisioning crate (key material is generated with the exact primitives the
+# clients unlock it with) and by the conformance suite.
+proton-sdk = "0.12.11"
+proton-drive-rs = "0.12.11"
+
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+figment = { version = "0.10", features = ["toml", "env"] }
+getrandom = "0.3"
+hex = "0.4"
+hmac = "0.12"
+humantime-serde = "1"
+num-bigint = "0.4"
+num-traits = "0.2"
+rand = "0.8"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+zeroize = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Dependencies build optimised even in dev and test: bcrypt, big-integer
+# arithmetic and rPGP key generation are orders of magnitude slower
+# unoptimised, which would make every SRP handshake in the test suite crawl.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The conformance tests poll the SDK's large futures on the test thread's
+# 2 MiB stack; unoptimised, a deep path walk overflows it.
+[profile.dev.package.psh-conformance]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
