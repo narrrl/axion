@@ -11,20 +11,21 @@ use psh_domain::time::UnixTime;
 
 use crate::SqliteStore;
 
-const T0: UnixTime = UnixTime(1_700_000_000);
+pub(crate) const T0: UnixTime = UnixTime(1_700_000_000);
 
-struct Fixture {
-    store: SqliteStore,
-    user: UserId,
-    volume: VolumeId,
-    root: LinkId,
+/// A user with an empty regular volume; shared with the other store tests.
+pub(crate) struct Fixture {
+    pub(crate) store: SqliteStore,
+    pub(crate) user: UserId,
+    pub(crate) volume: VolumeId,
+    pub(crate) root: LinkId,
 }
 
-fn hash(n: u8) -> String {
+pub(crate) fn hash(n: u8) -> String {
     format!("{n:02x}").repeat(32)
 }
 
-async fn fixture() -> Fixture {
+pub(crate) async fn fixture() -> Fixture {
     let store = SqliteStore::open_url("sqlite::memory:").await.unwrap();
     let account = test_account("alice", b"pw");
     store.create_account(&account).await.unwrap();
@@ -90,7 +91,7 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn new_file(parent: &LinkId, n: u8, client: &str) -> NewFile {
+pub(crate) fn new_file(parent: &LinkId, n: u8, client: &str) -> NewFile {
     NewFile {
         parent_id: parent.clone(),
         name: "name".into(),
@@ -136,7 +137,7 @@ fn seal() -> Seal {
 }
 
 impl Fixture {
-    async fn draft(&self, n: u8) -> (LinkId, RevisionId) {
+    pub(crate) async fn draft(&self, n: u8) -> (LinkId, RevisionId) {
         let link = LinkId::generate();
         let revision = RevisionId::generate();
         self.store
@@ -153,7 +154,7 @@ impl Fixture {
     }
 
     /// Prepare, store and seal blocks of `sizes` on a draft revision.
-    async fn upload(&self, link: &LinkId, revision: &RevisionId, sizes: &[i64]) {
+    pub(crate) async fn upload(&self, link: &LinkId, revision: &RevisionId, sizes: &[i64]) {
         let blocks: Vec<_> = sizes
             .iter()
             .enumerate()
@@ -173,13 +174,13 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn used_space(&self) -> (i64, i64) {
+    pub(crate) async fn used_space(&self) -> (i64, i64) {
         let user = self.store.user(&self.user).await.unwrap().unwrap();
         let volume = self.store.volume(&self.volume).await.unwrap().unwrap();
         (user.used_space, volume.used_space)
     }
 
-    async fn file(&self, link: &LinkId) -> Link {
+    pub(crate) async fn file(&self, link: &LinkId) -> Link {
         self.store
             .links(&self.volume, std::slice::from_ref(link))
             .await

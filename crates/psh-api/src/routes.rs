@@ -2,10 +2,12 @@
 
 mod auth;
 mod core;
+mod devices;
 mod drive;
 mod ext;
 mod files;
 mod storage;
+mod trash;
 
 use axum::Router;
 use axum::extract::Request;
@@ -24,6 +26,8 @@ pub fn router(state: AppState) -> Router {
         .merge(core::routes())
         .merge(drive::routes())
         .merge(files::routes())
+        .merge(trash::routes())
+        .merge(devices::routes())
         .merge(ext::routes())
         .fallback(not_implemented)
         .method_not_allowed_fallback(not_implemented)

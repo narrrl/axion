@@ -9,9 +9,11 @@
 //! exercised by this crate's tests instead.
 
 mod accounts;
+mod devices;
 mod drive;
 mod files;
 mod sessions;
+mod trash;
 
 use std::path::Path;
 use std::str::FromStr;

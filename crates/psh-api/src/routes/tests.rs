@@ -10,8 +10,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use psh_domain::ports::AccountStore;
 use psh_domain::services::account::AccountService;
 use psh_domain::services::auth::{AuthConfig, AuthService};
+use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
+use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::testing::{client_proofs, test_account};
 use psh_domain::time::SystemClock;
@@ -46,6 +48,13 @@ async fn app() -> axum::Router {
             store.clone(),
             Arc::new(psh_blobs::MemoryBlobs::new()),
             StorageTokens::new([2; 32]),
+            Arc::new(SystemClock),
+        ),
+        trash: TrashService::new(store.clone(), store.clone(), Arc::new(SystemClock)),
+        devices: DeviceService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
             Arc::new(SystemClock),
         ),
         accounts: AccountService::new(store),
@@ -265,7 +274,7 @@ async fn bad_json_is_an_envelope() {
 #[tokio::test]
 async fn unknown_endpoints_and_methods_are_envelopes() {
     let app = app().await;
-    let (status, _, body) = Call::new("GET", "/drive/devices").send(&app).await;
+    let (status, _, body) = Call::new("GET", "/drive/photos/volumes").send(&app).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["Code"], 404);
     let (status, _, body) = Call::new("PUT", "/core/v4/users").send(&app).await;

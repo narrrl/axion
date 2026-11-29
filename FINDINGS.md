@@ -80,6 +80,25 @@ never creates the volume on its own.
   SDK's `BlockDto` requires; the SDK reads it with a block-less DTO for that
   reason. Listing pages are 50 blocks, fetched up to 6 at a time.
 
+### Trash and devices (M4)
+
+- Batch trash, restore and delete report per link only for links the
+  server names in `Responses`; a link left out produces no outcome at all
+  in `trash_nodes`, so a server must answer for every requested link.
+- `enumerate_trash_node_uids` stops on a short page or on a full page with
+  nothing new, so a server that ignores `Page` cannot loop it. It reads
+  only `LinkIDs`; `ParentIDs` is optional.
+- `empty_trash` accepts HTTP 202 as success because Proton empties
+  asynchronously; a listing right after may still show links there.
+- A device's name is its root folder's name, encrypted to the device's
+  share key, so `enumerate_devices` needs `GET shares/{id}` for each
+  device. Renaming re-encrypts under the current name's session key and
+  sends empty `Hash`/`OriginalHash` to the normal rename endpoint; a
+  server that requires a hash on every rename breaks device renames.
+- Device roots are parentless links in the regular volume. Anything that
+  assumes a volume has one parentless link (the My Files root) is wrong
+  once devices exist; `links/{lid}/context` must name the device's share.
+
 ## Performance
 
 ### Folder creation costs about 0.4 s in the client

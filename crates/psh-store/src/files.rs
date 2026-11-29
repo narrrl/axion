@@ -209,7 +209,7 @@ async fn insert_revision(
 }
 
 /// Add `delta` bytes to the used space of `volume` and its owner.
-async fn add_used_space(tx: &mut Tx, volume: &VolumeId, delta: i64) -> Result<()> {
+pub(crate) async fn add_used_space(tx: &mut Tx, volume: &VolumeId, delta: i64) -> Result<()> {
     if delta == 0 {
         return Ok(());
     }
@@ -1027,4 +1027,4 @@ impl FileStore for SqliteStore {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

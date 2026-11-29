@@ -10,12 +10,13 @@ use crate::Result;
 use bytes::Bytes;
 
 use crate::ids::{
-    BlockId, EventId, HandshakeId, LinkId, RevisionId, SessionUid, ShareId, UserId, VolumeId,
+    BlockId, DeviceId, EventId, HandshakeId, LinkId, RevisionId, SessionUid, ShareId, UserId,
+    VolumeId,
 };
 use crate::model::drive::{
-    Block, BlockUpload, Copy, Event, HashAvailability, Link, Move, NewBlock, NewFile, NewFolder,
-    NewRevision, NewThumbnail, NewVolume, Rename, Revision, Seal, SealedContent, Share, Thumbnail,
-    Volume,
+    Block, BlockUpload, Copy, Device, DeviceUpdate, Event, HashAvailability, Link, Move, NewBlock,
+    NewDevice, NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, Rename, Revision, Seal,
+    SealedContent, Share, Thumbnail, TrashedLink, Volume,
 };
 use crate::model::{Address, AddressKey, Handshake, NewAccount, Session, User, UserKey};
 use crate::secret::TokenHash;
@@ -101,6 +102,10 @@ pub trait DriveStore: Send + Sync {
     async fn volumes(&self, user: &UserId) -> Result<Vec<Volume>>;
 
     async fn share(&self, id: &ShareId) -> Result<Option<Share>>;
+
+    /// The share whose root folder `link` is under: the volume's root share
+    /// or a device's share.
+    async fn share_of(&self, volume: &VolumeId, link: &LinkId) -> Result<Option<ShareId>>;
 
     /// The links of `ids` that exist in `volume`, in request order.
     async fn links(&self, volume: &VolumeId, ids: &[LinkId]) -> Result<Vec<Link>>;
@@ -370,5 +375,65 @@ impl std::fmt::Debug for dyn AccountStore {
 impl std::fmt::Debug for dyn Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Store")
+    }
+}
+
+/// The trash. A trashed link takes its subtree with it; its descendants
+/// keep their own state, so restoring the link brings them back as they
+/// were.
+#[async_trait]
+pub trait TrashStore: Send + Sync {
+    /// Trash an active link that is not a share's root. Frees its name.
+    async fn trash_link(&self, volume: &VolumeId, link: &LinkId, now: UnixTime) -> Result<()>;
+
+    /// Bring a trashed link back to its parent, which must be an active
+    /// folder where the name is free ([`Error::NameConflict`] otherwise).
+    ///
+    /// [`Error::NameConflict`]: crate::Error::NameConflict
+    async fn restore_link(&self, volume: &VolumeId, link: &LinkId, now: UnixTime) -> Result<()>;
+
+    /// Delete a trashed link and its subtree for good. Used space shrinks
+    /// by their sealed content, and payloads nothing else refers to are
+    /// queued for deletion.
+    async fn delete_trashed(&self, volume: &VolumeId, link: &LinkId, now: UnixTime) -> Result<()>;
+
+    /// One page (0-based) of the volume's trashed links, newest first.
+    async fn trashed(
+        &self,
+        volume: &VolumeId,
+        page: usize,
+        page_size: usize,
+    ) -> Result<Vec<TrashedLink>>;
+
+    /// Delete every trashed link of the volume. Returns how many there were.
+    async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize>;
+}
+
+/// Devices registered for backups.
+#[async_trait]
+pub trait DeviceStore: Send + Sync {
+    /// Insert a device with its share and top folder.
+    async fn create_device(&self, new: &NewDevice) -> Result<()>;
+
+    /// The devices in the user's volumes, oldest first.
+    async fn devices(&self, user: &UserId) -> Result<Vec<Device>>;
+
+    async fn device(&self, id: &DeviceId) -> Result<Option<Device>>;
+
+    async fn update_device(&self, id: &DeviceId, update: &DeviceUpdate) -> Result<()>;
+
+    /// Delete a device, its share and everything under its top folder.
+    async fn delete_device(&self, id: &DeviceId, now: UnixTime) -> Result<()>;
+}
+
+impl std::fmt::Debug for dyn TrashStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn TrashStore")
+    }
+}
+
+impl std::fmt::Debug for dyn DeviceStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn DeviceStore")
     }
 }

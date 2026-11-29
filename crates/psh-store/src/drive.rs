@@ -222,6 +222,29 @@ pub(crate) async fn insert_link(tx: &mut Tx, link: &Link) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn insert_share(tx: &mut Tx, share: &Share) -> Result<()> {
+    sqlx::query(&format!(
+        "INSERT INTO shares ({SHARE_COLUMNS}) VALUES ({})",
+        placeholders(12)
+    ))
+    .bind(share.id.as_str())
+    .bind(share.volume_id.as_str())
+    .bind(share.kind as i64)
+    .bind(share.root_link_id.as_str())
+    .bind(&share.creator_email)
+    .bind(share.address_id.as_str())
+    .bind(share.address_key_id.as_str())
+    .bind(&share.armored_key)
+    .bind(&share.passphrase)
+    .bind(&share.passphrase_signature)
+    .bind(share.created_at.0)
+    .bind(share.modified_at.0)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
 pub(crate) async fn link_in(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Option<Link>> {
     sqlx::query(&format!(
         "SELECT {LINK_COLUMNS} FROM links WHERE id = ? AND volume_id = ?"
@@ -373,27 +396,7 @@ impl DriveStore for SqliteStore {
             other => other,
         })?;
 
-        let share = &new.share;
-        sqlx::query(&format!(
-            "INSERT INTO shares ({SHARE_COLUMNS}) VALUES ({})",
-            placeholders(12)
-        ))
-        .bind(share.id.as_str())
-        .bind(share.volume_id.as_str())
-        .bind(share.kind as i64)
-        .bind(share.root_link_id.as_str())
-        .bind(&share.creator_email)
-        .bind(share.address_id.as_str())
-        .bind(share.address_key_id.as_str())
-        .bind(&share.armored_key)
-        .bind(&share.passphrase)
-        .bind(&share.passphrase_signature)
-        .bind(share.created_at.0)
-        .bind(share.modified_at.0)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
-
+        insert_share(&mut tx, &new.share).await?;
         insert_link(&mut tx, &new.root).await?;
         record_event(
             &mut tx,
@@ -441,6 +444,24 @@ impl DriveStore for SqliteStore {
             .as_ref()
             .map(share_from_row)
             .transpose()
+    }
+
+    async fn share_of(&self, volume: &VolumeId, link: &LinkId) -> Result<Option<ShareId>> {
+        let id: Option<String> = sqlx::query_scalar(
+            "WITH RECURSIVE up(id, parent_id) AS ( \
+               SELECT id, parent_id FROM links WHERE id = ? AND volume_id = ? \
+               UNION ALL \
+               SELECT links.id, links.parent_id FROM links JOIN up ON links.id = up.parent_id \
+             ) SELECT shares.id FROM up JOIN shares ON shares.root_link_id = up.id \
+             WHERE up.parent_id IS NULL AND shares.volume_id = ?",
+        )
+        .bind(link.as_str())
+        .bind(volume.as_str())
+        .bind(volume.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(id.map(ShareId::new))
     }
 
     async fn links(&self, volume: &VolumeId, ids: &[LinkId]) -> Result<Vec<Link>> {
@@ -611,22 +632,35 @@ impl DriveStore for SqliteStore {
         let link = link_in(&mut tx, volume, id)
             .await?
             .ok_or(Error::NotFound("link"))?;
-        let parent = link.parent_id.as_ref().ok_or_else(|| {
-            Error::IncompatibleState("the root folder of a share cannot be renamed".into())
-        })?;
         if !link.state.holds_name() {
             return Err(Error::IncompatibleState(
                 "a trashed node cannot be renamed".into(),
             ));
         }
-        check_original_hash(&link, rename.original_hash.as_deref())?;
-        ensure_name_free(&mut tx, parent, &rename.name_hash, Some(id)).await?;
+        // A share's root has no siblings, so no name hash: devices are
+        // renamed this way.
+        let name_hash = match &link.parent_id {
+            Some(parent) => {
+                if rename.name_hash.is_empty() {
+                    return Err(Error::invalid("Hash is required"));
+                }
+                check_original_hash(&link, rename.original_hash.as_deref())?;
+                ensure_name_free(&mut tx, parent, &rename.name_hash, Some(id)).await?;
+                Some(rename.name_hash.as_str())
+            }
+            None if rename.name_hash.is_empty() => None,
+            None => {
+                return Err(Error::IncompatibleState(
+                    "the root folder of a share has no name hash; send an empty Hash".into(),
+                ));
+            }
+        };
         sqlx::query(
             "UPDATE links SET name = ?, name_hash = ?, \
              name_signature_email = COALESCE(?, name_signature_email) WHERE id = ?",
         )
         .bind(&rename.name)
-        .bind(&rename.name_hash)
+        .bind(name_hash)
         .bind(&rename.name_signature_email)
         .bind(id.as_str())
         .execute(&mut *tx)

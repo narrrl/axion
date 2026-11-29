@@ -179,6 +179,29 @@ the same transaction as the seal, revision delete or copy. `POST blocks`
 and small uploads fail with `200001` when sealed content plus all of the
 user's draft blocks would exceed `max_space`.
 
+## Trash
+
+Trashing sets one link's state to `2` and its `trashed_at`; the partial
+unique index on names only covers drafts and active links, so the name is
+free at once. Descendants are left alone: they stay reachable under their
+trashed folder and come back unchanged when it is restored, which needs the
+name to be free again. Deleting from the trash removes the link row and
+lets foreign keys cascade through the subtree, its revisions and blocks;
+the orphan trigger queues payloads, and used space drops by the subtree's
+sealed revisions in the same transaction. Events: trash and restore are
+Update (`IsTrashed` tells them apart), delete is Delete.
+
+## Devices
+
+A device (a computer a desktop client backs up) is exactly a volume's root
+share and root folder, made by the client, in the user's regular volume:
+`devices` → share of type `3` → a parentless folder whose encrypted name is
+the device's name. Clients rename a device by renaming that root with no
+name hash, since a root has no siblings. `links/{lid}/context` walks up to
+the parentless root to find which share a link belongs to, and the trash
+listing groups by that share. Deleting a device deletes its tree like the
+trash does, then its share (and with it the device row).
+
 ## Observability
 
 - One structured log line per request: method, route template, status,

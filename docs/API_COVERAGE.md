@@ -91,9 +91,30 @@ Notes:
 
 | Endpoint | State |
 |---|---|
-| `POST drive/v2/volumes/{vid}/trash_multiple`, `PUT …/trash/restore_multiple`, `POST …/trash/delete_multiple` | ⬜ |
-| `GET drive/volumes/{vid}/trash`, `DELETE drive/volumes/{vid}/trash` | ⬜ |
-| `GET/POST drive/devices`, `PUT/DELETE drive/devices/{id}` | ⬜ |
+| `POST drive/v2/volumes/{vid}/trash_multiple`, `PUT …/trash/restore_multiple`, `POST …/trash/delete_multiple` | ✅ |
+| `GET drive/volumes/{vid}/trash`, `DELETE drive/volumes/{vid}/trash` | ✅ |
+| `GET/POST drive/devices`, `PUT/DELETE drive/devices/{id}` | ✅ |
+
+Notes:
+
+- Trashing marks one link (state `2`, `TrashTime`) and frees its name; its
+  subtree keeps its own state and comes back with it. Restoring into a
+  folder where the name was taken meanwhile is `2500` for that link.
+- The batch endpoints answer `1001` with one response per link, like
+  `move-multiple`. Trashing a trashed node or deleting an active one is
+  `2511`.
+- The trash listing pages with `Page` (0-based) and `PageSize` (default
+  500), newest first, grouped by share with `ParentIDs` alongside.
+- Emptying the trash is done before answering, so it answers `1000`
+  (Proton answers `202` and empties in the background; the SDK accepts
+  both).
+- A device is a share of type `3` in the regular volume with its own root
+  folder. Renaming one renames that root with empty `Hash` and
+  `OriginalHash`; any other root rename with a hash is `2511`. `PUT
+  devices/{id}` records `SyncState` and `LastSyncTime`; the deprecated
+  `Share.Name` is never stored, so clearing it is a no-op.
+- `links/{lid}/context` answers the device's share for links under a
+  device.
 
 ## Photos — M6, Sharing and public links — M7
 

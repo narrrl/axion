@@ -7,11 +7,11 @@
 use std::sync::Arc;
 
 use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, VolumeId};
-use crate::model::Scope;
 use crate::model::drive::{
     EventPage, FolderProperties, HashAvailability, Link, LinkState, LinkType, Move, NewFolder,
     NewVolume, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
 };
+use crate::model::{Address, Scope};
 use crate::ports::{AccountStore, DriveStore};
 use crate::services::auth::AuthContext;
 use crate::time::Clock;
@@ -110,18 +110,13 @@ impl DriveService {
             armored(field, value)?;
         }
 
-        let address = self
-            .accounts
-            .addresses(ctx.user_id())
-            .await?
-            .into_iter()
-            .find(|a| a.id == request.address_id && a.enabled)
-            .ok_or(Error::NotFound("address"))?;
-        let key = match &request.address_key_id {
-            Some(id) => address.keys.iter().find(|k| &k.id == id && k.active),
-            None => address.keys.iter().find(|k| k.primary && k.active),
-        }
-        .ok_or(Error::NotFound("address key"))?;
+        let (address, key) = address_key(
+            self.accounts.as_ref(),
+            ctx,
+            &request.address_id,
+            request.address_key_id.as_ref(),
+        )
+        .await?;
 
         let now = self.clock.now();
         let volume_id = VolumeId::generate();
@@ -146,7 +141,7 @@ impl DriveService {
                 root_link_id: root_id.clone(),
                 creator_email: address.email.clone(),
                 address_id: address.id.clone(),
-                address_key_id: key.id.clone(),
+                address_key_id: key,
                 armored_key: request.share_key,
                 passphrase: request.share_passphrase,
                 passphrase_signature: request.share_passphrase_signature,
@@ -197,13 +192,7 @@ impl DriveService {
     /// `NotFound` for a new account, which tells clients to create one.
     pub async fn my_files(&self, ctx: &AuthContext) -> Result<ShareView> {
         ctx.require(Scope::Full)?;
-        let volume = self
-            .drive
-            .volumes(ctx.user_id())
-            .await?
-            .into_iter()
-            .find(|v| v.kind == VolumeType::Regular && v.state == VolumeState::Active)
-            .ok_or(Error::NotFound("volume"))?;
+        let volume = regular_volume(self.drive.as_ref(), ctx).await?;
         self.view(volume).await
     }
 
@@ -289,8 +278,7 @@ impl DriveService {
     }
 
     /// `GET volumes/{id}/links/{id}/context`: the highest share the link is
-    /// reached through. Without sharing that is always the volume's root
-    /// share.
+    /// reached through: the volume's root share, or a device's share.
     pub async fn context_share(
         &self,
         ctx: &AuthContext,
@@ -299,8 +287,10 @@ impl DriveService {
     ) -> Result<ShareId> {
         ctx.require(Scope::Full)?;
         let volume = self.own_volume(ctx, volume).await?;
-        self.link(&volume.id, link).await?;
-        Ok(volume.share_id)
+        self.drive
+            .share_of(&volume.id, link)
+            .await?
+            .ok_or(Error::NotFound("link"))
     }
 
     /// `POST v2/volumes/{id}/folders`
@@ -339,8 +329,18 @@ impl DriveService {
         mut rename: Rename,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        rename.name_hash = name_hash(&rename.name_hash)?;
-        rename.original_hash = rename.original_hash.as_deref().map(name_hash).transpose()?;
+        // A share root (a device's top folder) is renamed with empty hashes.
+        if !rename.name_hash.trim().is_empty() {
+            rename.name_hash = name_hash(&rename.name_hash)?;
+        } else {
+            rename.name_hash.clear();
+        }
+        rename.original_hash = rename
+            .original_hash
+            .as_deref()
+            .filter(|h| !h.trim().is_empty())
+            .map(name_hash)
+            .transpose()?;
         armored("Name", &rename.name)?;
         if let Some(address) = &rename.name_signature_email {
             email("NameSignatureEmail", address)?;
@@ -429,19 +429,11 @@ impl DriveService {
     }
 
     async fn own_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
-        self.drive
-            .volume(id)
-            .await?
-            .filter(|v| &v.user_id == ctx.user_id())
-            .ok_or(Error::NotFound("volume"))
+        own_volume(self.drive.as_ref(), ctx, id).await
     }
 
     async fn writable_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {
-        let volume = self.own_volume(ctx, id).await?;
-        if volume.state != VolumeState::Active {
-            return Err(Error::IncompatibleState("the volume is locked".into()));
-        }
-        Ok(volume)
+        writable_volume(self.drive.as_ref(), ctx, id).await
     }
 
     async fn root_share(&self, volume: &Volume) -> Result<Share> {
@@ -483,6 +475,66 @@ impl DriveService {
             .await?
             .ok_or_else(|| Error::internal(format!("volume {volume} has no events")))
     }
+}
+
+/// The caller's volume `id`; another user's is reported missing.
+pub(crate) async fn own_volume(
+    drive: &dyn DriveStore,
+    ctx: &AuthContext,
+    id: &VolumeId,
+) -> Result<Volume> {
+    drive
+        .volume(id)
+        .await?
+        .filter(|v| &v.user_id == ctx.user_id())
+        .ok_or(Error::NotFound("volume"))
+}
+
+/// The caller's volume `id`, if it accepts changes.
+pub(crate) async fn writable_volume(
+    drive: &dyn DriveStore,
+    ctx: &AuthContext,
+    id: &VolumeId,
+) -> Result<Volume> {
+    let volume = own_volume(drive, ctx, id).await?;
+    if volume.state != VolumeState::Active {
+        return Err(Error::IncompatibleState("the volume is locked".into()));
+    }
+    Ok(volume)
+}
+
+/// The caller's active regular volume, which holds My Files and devices.
+pub(crate) async fn regular_volume(drive: &dyn DriveStore, ctx: &AuthContext) -> Result<Volume> {
+    drive
+        .volumes(ctx.user_id())
+        .await?
+        .into_iter()
+        .find(|v| v.kind == VolumeType::Regular && v.state == VolumeState::Active)
+        .ok_or(Error::NotFound("volume"))
+}
+
+/// One of the caller's enabled addresses and an active key of it (the
+/// primary one unless `key` names another), for locking a new share to.
+pub(crate) async fn address_key(
+    accounts: &dyn AccountStore,
+    ctx: &AuthContext,
+    address: &AddressId,
+    key: Option<&AddressKeyId>,
+) -> Result<(Address, AddressKeyId)> {
+    let address = accounts
+        .addresses(ctx.user_id())
+        .await?
+        .into_iter()
+        .find(|a| &a.id == address && a.enabled)
+        .ok_or(Error::NotFound("address"))?;
+    let key = match key {
+        Some(id) => address.keys.iter().find(|k| &k.id == id && k.active),
+        None => address.keys.iter().find(|k| k.primary && k.active),
+    }
+    .ok_or(Error::NotFound("address key"))?
+    .id
+    .clone();
+    Ok((address, key))
 }
 
 fn validate_move(mut change: Move) -> Result<Move> {

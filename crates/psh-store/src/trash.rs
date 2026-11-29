@@ -1,0 +1,208 @@
+//! [`TrashStore`] over SQLite.
+//!
+//! Trashing marks one link; its descendants keep their state and simply sit
+//! under a trashed folder. Deleting removes the link row and lets foreign
+//! keys cascade through the subtree, its revisions and blocks; the
+//! `blocks_orphan` trigger queues the payloads.
+
+use async_trait::async_trait;
+use psh_domain::ids::{LinkId, ShareId, VolumeId};
+use psh_domain::model::drive::{EventType, LinkState, TrashedLink};
+use psh_domain::ports::TrashStore;
+use psh_domain::time::UnixTime;
+use psh_domain::{Error, Result};
+use sqlx::Row;
+
+use crate::drive::{Tx, ensure_name_free, link_in, placeholders, record_event, target_folder};
+use crate::files::add_used_space;
+use crate::{SqliteStore, db_error};
+
+/// Delete `link` and everything under it, giving back the space their
+/// sealed revisions took and recording a delete event.
+pub(crate) async fn delete_subtree(
+    tx: &mut Tx,
+    volume: &VolumeId,
+    link: &LinkId,
+    now: UnixTime,
+) -> Result<()> {
+    let size: i64 = sqlx::query_scalar(
+        "WITH RECURSIVE sub(id) AS ( \
+           SELECT id FROM links WHERE id = ? AND volume_id = ? \
+           UNION ALL \
+           SELECT links.id FROM links JOIN sub ON links.parent_id = sub.id \
+         ) SELECT COALESCE(SUM(revisions.size), 0) FROM revisions \
+         JOIN sub ON revisions.link_id = sub.id WHERE revisions.state IN (1, 2)",
+    )
+    .bind(link.as_str())
+    .bind(volume.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    // The event reads the link, so it goes first.
+    record_event(tx, volume, EventType::Delete, link, now).await?;
+    sqlx::query("DELETE FROM links WHERE id = ? AND volume_id = ?")
+        .bind(link.as_str())
+        .bind(volume.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    add_used_space(tx, volume, -size).await
+}
+
+async fn trashed_link(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<()> {
+    let link = link_in(tx, volume, id)
+        .await?
+        .ok_or(Error::NotFound("link"))?;
+    if link.state != LinkState::Trashed {
+        return Err(Error::IncompatibleState(
+            "the node is not in the trash".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl TrashStore for SqliteStore {
+    async fn trash_link(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
+        let mut tx = self.write().await?;
+        let link = link_in(&mut tx, volume, id)
+            .await?
+            .ok_or(Error::NotFound("link"))?;
+        if link.parent_id.is_none() {
+            return Err(Error::IncompatibleState(
+                "the root folder of a share cannot be trashed".into(),
+            ));
+        }
+        if link.state != LinkState::Active {
+            return Err(Error::IncompatibleState(
+                "only an active node can be trashed".into(),
+            ));
+        }
+        sqlx::query("UPDATE links SET state = 2, trashed_at = ? WHERE id = ?")
+            .bind(now.0)
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        record_event(&mut tx, volume, EventType::Update, id, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn restore_link(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
+        let mut tx = self.write().await?;
+        let link = link_in(&mut tx, volume, id)
+            .await?
+            .ok_or(Error::NotFound("link"))?;
+        if link.state != LinkState::Trashed {
+            return Err(Error::IncompatibleState(
+                "the node is not in the trash".into(),
+            ));
+        }
+        let parent = link
+            .parent_id
+            .as_ref()
+            .ok_or_else(|| Error::internal("a trashed link has no parent"))?;
+        target_folder(&mut tx, volume, parent).await?;
+        let name_hash = link
+            .name_hash
+            .as_deref()
+            .ok_or_else(|| Error::internal("a trashed link has no name hash"))?;
+        ensure_name_free(&mut tx, parent, name_hash, Some(id)).await?;
+        sqlx::query("UPDATE links SET state = 1, trashed_at = NULL WHERE id = ?")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        record_event(&mut tx, volume, EventType::Update, id, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn delete_trashed(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
+        let mut tx = self.write().await?;
+        trashed_link(&mut tx, volume, id).await?;
+        delete_subtree(&mut tx, volume, id, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn trashed(
+        &self,
+        volume: &VolumeId,
+        page: usize,
+        page_size: usize,
+    ) -> Result<Vec<TrashedLink>> {
+        let rows = sqlx::query(
+            "SELECT id, parent_id FROM links WHERE volume_id = ? AND state = 2 \
+             ORDER BY trashed_at DESC, seq DESC LIMIT ? OFFSET ?",
+        )
+        .bind(volume.as_str())
+        .bind(i64::try_from(page_size).unwrap_or(i64::MAX))
+        .bind(i64::try_from(page.saturating_mul(page_size)).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // The share of each: walk up from every trashed link to its root.
+        let sql = format!(
+            "WITH RECURSIVE up(start, id, parent_id) AS ( \
+               SELECT id, id, parent_id FROM links WHERE id IN ({}) \
+               UNION ALL \
+               SELECT up.start, links.id, links.parent_id FROM links \
+               JOIN up ON links.id = up.parent_id \
+             ) SELECT up.start, shares.id AS share_id FROM up \
+             JOIN shares ON shares.root_link_id = up.id \
+             WHERE up.parent_id IS NULL AND shares.volume_id = ?",
+            placeholders(rows.len())
+        );
+        let mut query = sqlx::query(&sql);
+        for row in &rows {
+            query = query.bind(row.get::<String, _>("id"));
+        }
+        let shares = query
+            .bind(volume.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+
+        rows.iter()
+            .map(|row| {
+                let id: String = row.get("id");
+                let share = shares
+                    .iter()
+                    .find(|s| s.get::<String, _>("start") == id)
+                    .ok_or_else(|| Error::internal("a trashed link is under no share"))?;
+                Ok(TrashedLink {
+                    share_id: ShareId::new(share.get::<String, _>("share_id")),
+                    parent_id: row.get::<Option<String>, _>("parent_id").map(LinkId::new),
+                    link_id: LinkId::new(id),
+                })
+            })
+            .collect()
+    }
+
+    async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize> {
+        let mut tx = self.write().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM links WHERE volume_id = ? AND state = 2 ORDER BY seq",
+        )
+        .bind(volume.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let count = ids.len();
+        for id in ids {
+            let id = LinkId::new(id);
+            // A trashed link inside a trashed folder may be gone already.
+            if link_in(&mut tx, volume, &id).await?.is_some() {
+                delete_subtree(&mut tx, volume, &id, now).await?;
+            }
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests;

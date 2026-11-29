@@ -24,12 +24,13 @@ Why:
 
 ## Status
 
-Milestones 1 to 3 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
+Milestones 1 to 4 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
 (SRP, TOTP, refresh, logout), account endpoints, the drive folder tree with
-its event stream, and files: uploads (block and single-request small
-uploads), downloads, revisions, thumbnails, copies, folder sizes and quota.
-All pass the conformance suite against the published `proton-sdk` and
-`proton-drive-rs` crates. Trash and devices are next. See
+its event stream, files (block and single-request small uploads,
+downloads, revisions, thumbnails, copies, folder sizes, quota), the trash
+and devices. All pass the conformance suite against the published
+`proton-sdk` and `proton-drive-rs` crates. Next is pointing
+proton-drive-linux at a self-hosted instance. See
 [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
 
 ## Quick start

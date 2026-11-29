@@ -12,8 +12,10 @@ use psh_domain::ids::random_bytes;
 use psh_domain::services::account::AccountService;
 use psh_domain::services::admin::AdminService;
 use psh_domain::services::auth::{AuthConfig, AuthService};
+use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
+use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::time::SystemClock;
 use psh_store::SqliteStore;
@@ -34,6 +36,8 @@ pub struct Services {
     pub accounts: AccountService,
     pub drive: DriveService,
     pub files: FileService,
+    pub trash: TrashService,
+    pub devices: DeviceService,
     pub admin: AdminService,
     public_url: Option<Arc<str>>,
 }
@@ -66,6 +70,13 @@ impl Services {
         let arc = Arc::new(store.clone());
         Ok(Self {
             drive: DriveService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            trash: TrashService::new(arc.clone(), arc.clone(), Arc::new(SystemClock)),
+            devices: DeviceService::new(
+                arc.clone(),
+                arc.clone(),
+                arc.clone(),
+                Arc::new(SystemClock),
+            ),
             files: FileService::new(
                 arc.clone(),
                 arc.clone(),
@@ -88,6 +99,8 @@ impl Services {
             accounts: self.accounts.clone(),
             drive: self.drive.clone(),
             files: self.files.clone(),
+            trash: self.trash.clone(),
+            devices: self.devices.clone(),
             public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),

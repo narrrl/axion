@@ -13,10 +13,12 @@
 pub mod auth;
 pub mod code;
 pub mod core;
+pub mod devices;
 pub mod drive;
 pub mod envelope;
 pub mod extensions;
 pub mod files;
+pub mod trash;
 
 pub use code::Code;
 pub use envelope::{ErrorBody, Ok};

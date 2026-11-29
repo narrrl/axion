@@ -20,6 +20,8 @@ const FEATURES: &[&str] = &[
     "drive.tree",
     "drive.events",
     "drive.files",
+    "drive.trash",
+    "drive.devices",
 ];
 
 pub fn routes() -> Router<AppState> {

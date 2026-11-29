@@ -76,6 +76,10 @@ entity_id!(
     /// A position in a volume's event stream (`EventID` on the wire).
     EventId
 );
+entity_id!(
+    /// A computer registered for backups (`DeviceID` on the wire).
+    DeviceId
+);
 
 /// A session's `UID`: 32 lowercase hex characters, as Proton's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

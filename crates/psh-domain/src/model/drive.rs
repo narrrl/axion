@@ -8,7 +8,8 @@
 //! without revealing them.
 
 use crate::ids::{
-    AddressId, AddressKeyId, BlockId, EventId, LinkId, RevisionId, ShareId, UserId, VolumeId,
+    AddressId, AddressKeyId, BlockId, DeviceId, EventId, LinkId, RevisionId, ShareId, UserId,
+    VolumeId,
 };
 use crate::time::UnixTime;
 
@@ -421,4 +422,43 @@ pub struct PendingHash {
 pub struct HashAvailability {
     pub available: Vec<String>,
     pub pending: Vec<PendingHash>,
+}
+
+/// A link in the trash, with the share it belongs to (the share whose root
+/// folder it is under).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashedLink {
+    pub link_id: LinkId,
+    pub parent_id: Option<LinkId>,
+    pub share_id: ShareId,
+}
+
+/// A computer registered for backups. Its top folder is the root of its own
+/// share in the user's regular volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: DeviceId,
+    pub volume_id: VolumeId,
+    pub share_id: ShareId,
+    pub root_link_id: LinkId,
+    /// Proton's `DeviceType`: 1 Windows, 2 macOS, 3 Linux.
+    pub kind: u8,
+    pub sync_state: i64,
+    pub created_at: UnixTime,
+    pub last_sync_time: Option<UnixTime>,
+}
+
+/// A device with its share and top folder, all made by the client.
+#[derive(Debug, Clone)]
+pub struct NewDevice {
+    pub device: Device,
+    pub share: Share,
+    pub root: Link,
+}
+
+/// Changes to a device's sync bookkeeping.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceUpdate {
+    pub sync_state: Option<i64>,
+    pub last_sync_time: Option<UnixTime>,
 }
