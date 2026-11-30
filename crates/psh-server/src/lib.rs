@@ -3,5 +3,6 @@
 
 pub mod config;
 pub mod diagnose;
+pub mod ops;
 pub mod server;
 pub mod size;

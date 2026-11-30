@@ -304,6 +304,7 @@ Notes:
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
+| `GET`/`PUT`/`DELETE faults` (metrics listener, `metrics.fault_control` only) | ✅ |
 
 Notes:
 
@@ -311,6 +312,10 @@ Notes:
   on the API port. Labels are route templates, status and Proton code, so
   they carry no IDs or names; `metrics.rs` in the conformance suite checks
   that SDK traffic shows up there and that the API port does not serve it.
+- `/faults` is not part of any Proton API and no SDK calls it; it is for
+  whoever drives a test. `fault_control.rs` switches faults on and off
+  under a signed-in SDK client and checks the routes are absent unless
+  configured, and never on the API port.
 - The SDK has no client for `x/v1`; the conformance tests call these
   endpoints through its authenticated `ApiHttpClient`, as an app would.
 - Search indexes are opaque, client-encrypted blobs, at most 32 MiB each

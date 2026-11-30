@@ -85,6 +85,11 @@ pub struct MetricsConfig {
     /// `127.0.0.1:9464`. Unset, no metrics listener runs. Keep it off the
     /// public API address: the counters describe the whole instance.
     pub listen: Option<SocketAddr>,
+    /// Also serve `GET`/`PUT`/`DELETE /faults` on the metrics listener, to
+    /// change the fault profile while the server runs. It has no
+    /// authentication: only turn it on for a test instance whose metrics
+    /// address nobody else can reach.
+    pub fault_control: bool,
 }
 
 /// Fault injection, for testing apps against a slow or failing server.
@@ -187,6 +192,42 @@ impl FaultsConfig {
             storage: self.storage,
             seed: self.seed,
         })
+    }
+}
+
+impl FaultsConfig {
+    /// The `[faults]` table that gives `profile`, for showing the profile in
+    /// force. Latency that matches a preset is named by it.
+    pub fn from_profile(profile: &FaultProfile) -> Self {
+        let latency = match profile.latency {
+            l if l == Latency::default() => LatencyConfig::Preset("off".into()),
+            l if l == Latency::LAN => LatencyConfig::Preset("lan".into()),
+            l if l == Latency::WIFI => LatencyConfig::Preset("wifi".into()),
+            l if l == Latency::MOBILE => LatencyConfig::Preset("mobile".into()),
+            Latency { base, jitter } => LatencyConfig::Custom { base, jitter },
+        };
+        Self {
+            latency,
+            unavailable: TriggerConfig::from(profile.unavailable),
+            throttle: TriggerConfig::from(profile.throttle),
+            retry_after: profile.retry_after,
+            expire_token: TriggerConfig::from(profile.expire_token),
+            stall: TriggerConfig::from(profile.stall),
+            stall_for: profile.stall_for,
+            drop_response: TriggerConfig::from(profile.drop_response),
+            storage: profile.storage,
+            seed: profile.seed,
+        }
+    }
+}
+
+impl From<Trigger> for TriggerConfig {
+    fn from(trigger: Trigger) -> Self {
+        match trigger {
+            Trigger::Never => Self::default(),
+            Trigger::Rate(rate) => Self { rate, every: 0 },
+            Trigger::Every(every) => Self { rate: 0.0, every },
+        }
     }
 }
 
@@ -311,6 +352,44 @@ mod tests {
         assert_eq!(profile.latency.jitter, Duration::ZERO);
 
         assert!(!Config::default().faults.profile().unwrap().is_active());
+    }
+
+    #[test]
+    fn a_profile_round_trips_through_its_table() {
+        let config = FaultsConfig {
+            latency: LatencyConfig::Preset("mobile".into()),
+            throttle: TriggerConfig {
+                rate: 0.0,
+                every: 3,
+            },
+            drop_response: TriggerConfig {
+                rate: 0.25,
+                every: 0,
+            },
+            seed: Some(7),
+            ..FaultsConfig::default()
+        };
+        let profile = config.profile().unwrap();
+        let back = FaultsConfig::from_profile(&profile);
+        assert_eq!(back.latency, config.latency);
+        assert_eq!(back.throttle, config.throttle);
+        assert_eq!(back.drop_response, config.drop_response);
+        assert_eq!(back.profile().unwrap().seed, Some(7));
+
+        let custom = FaultProfile {
+            latency: Latency {
+                base: Duration::from_millis(5),
+                jitter: Duration::ZERO,
+            },
+            ..FaultProfile::default()
+        };
+        assert_eq!(
+            FaultsConfig::from_profile(&custom).latency,
+            LatencyConfig::Custom {
+                base: Duration::from_millis(5),
+                jitter: Duration::ZERO
+            }
+        );
     }
 
     #[test]

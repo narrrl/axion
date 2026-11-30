@@ -40,6 +40,12 @@ filter = "info,sqlx=warn,pgp=error"
 # (loopback or an internal network): the counters describe the whole
 # instance. Unset, no metrics listener runs.
 # listen = "127.0.0.1:9464"
+# Also serve GET/PUT/DELETE /faults there, to change the [faults] profile
+# while the server runs, e.g.
+#   curl -X PUT -H 'Content-Type: application/json' \
+#     -d '{"latency": "mobile"}' 127.0.0.1:9464/faults
+# It has no authentication: only on a test instance with a private address.
+# fault_control = false
 
 [faults]
 # Fault injection, for testing apps against a slow or failing server. Off by

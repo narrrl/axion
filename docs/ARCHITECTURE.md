@@ -271,9 +271,16 @@ share passphrase and the shared node's passphrase and name
   `psh_faults_injected_total` counts it. `Services::faults` can replace the
   profile while the server runs, which the conformance tests use to sign in
   cleanly first.
+- With `metrics.fault_control = true`, the metrics listener also serves
+  `/faults` (`psh-server/src/ops.rs`): `GET` shows the profile in force as
+  a `[faults]` table in JSON, `PUT` replaces it (keys left out take their
+  defaults; a bad profile is a `400` and changes nothing), and `DELETE`
+  turns every fault off. Replacing the profile restarts the `every`
+  counters and the seeded sequence. The routes have no authentication, so
+  they are off by default and only for a metrics address nobody else can
+  reach.
 
-Planned: OpenTelemetry export, and switching fault profiles at runtime
-through the metrics listener.
+Planned: OpenTelemetry export.
 
 ## Extensions
 

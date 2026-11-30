@@ -53,6 +53,8 @@ pub struct Services {
     pub metrics: Metrics,
     /// The configured fault profile; inactive unless `[faults]` sets one.
     pub faults: Faults,
+    /// Whether the metrics listener also serves `/faults`.
+    fault_control: bool,
     public_url: Option<Arc<str>>,
 }
 
@@ -133,6 +135,7 @@ impl Services {
             diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
             metrics: Metrics::default(),
             faults,
+            fault_control: config.metrics.fault_control,
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),
@@ -161,13 +164,19 @@ impl Services {
         })
     }
 
-    /// `/metrics`, for the metrics listener.
+    /// `/metrics`, and `/faults` if `metrics.fault_control` is on, for the
+    /// metrics listener.
     pub fn metrics_router(&self) -> axum::Router {
-        psh_api::metrics_router(
+        let router = psh_api::metrics_router(
             self.metrics.clone(),
             Some(self.diagnostics.clone()),
             ServerInfo::default(),
-        )
+        );
+        if self.fault_control {
+            router.merge(crate::ops::fault_routes(self.faults.clone()))
+        } else {
+            router
+        }
     }
 }
 
