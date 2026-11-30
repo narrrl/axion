@@ -4,7 +4,6 @@
 use std::time::{Duration, Instant};
 
 use proton_drive_rs::ProtonDriveClient;
-use proton_drive_rs::proton_sdk::api::ResponseCode;
 use proton_drive_rs::proton_sdk::config::RetryPolicy;
 use proton_drive_rs::proton_sdk::error::ProtonError;
 use proton_drive_rs::proton_sdk::ids::NodeUid;
@@ -175,10 +174,9 @@ async fn latency_slows_every_request() {
 }
 
 /// An app's folder creation that times out after the server applied it.
-/// proton-sdk 0.12.11 retries the timed-out POST, so the app gets a name
-/// conflict for a folder it made itself; the conflict names that folder, so
-/// the app can recover. A client that does not retry a timed-out write gets
-/// the timeout instead. Either way the folder exists once. See FINDINGS.md.
+/// proton-sdk 0.13 reports the timeout instead of sending the POST again
+/// (0.12.11 retried it into a name conflict with its own folder), and the
+/// folder exists once. See FINDINGS.md.
 #[tokio::test]
 async fn a_timed_out_creation_still_creates_the_folder_once() {
     let instance = Instance::start().await;
@@ -220,15 +218,9 @@ async fn a_timed_out_creation_still_creates_the_folder_once() {
         .await
         .unwrap();
     let nodes = drive.enumerate_nodes(&uids).await.unwrap();
-    let reports: Vec<_> = nodes.iter().filter(|n| n.name == "Reports").collect();
-    assert_eq!(reports.len(), 1);
+    assert_eq!(nodes.iter().filter(|n| n.name == "Reports").count(), 1);
     match outcome {
-        Err(ProtonError::Api(error)) => {
-            assert_eq!(error.code, ResponseCode::AlreadyExists);
-            let conflict = error.details.as_ref().unwrap()["ConflictLinkID"].as_str();
-            assert_eq!(conflict, Some(reports[0].uid.link_id.to_string().as_str()));
-        }
         Err(ProtonError::Transport(error)) => assert!(error.is_timeout(), "{error:?}"),
-        other => panic!("expected a conflict or a timeout, got {other:?}"),
+        other => panic!("expected a timeout, got {other:?}"),
     }
 }

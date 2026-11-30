@@ -14,7 +14,7 @@ cannot sign its own modulus, so it serves one of Proton's published, signed
 moduli verbatim. The modulus is a public parameter; this gives Proton no
 access to anything, and each user's verifier stays on the server.
 
-The SDK branch `fix/selfhosted-findings` adds
+proton-sdk 0.13 adds
 `ProtonClientConfiguration::with_trusted_modulus_key`, checked at sign-in
 and for public links. Using it here needs more than serving another
 modulus: each user's verifier is computed over N, so the modulus has to be
@@ -27,7 +27,7 @@ The SDK uses reqwest with rustls and `webpki-roots`, with no pinning. Plain
 `http://` works; self-signed certificates are rejected. Deployments need a
 public certificate (the compose file puts Caddy in front).
 
-The SDK branch `fix/selfhosted-findings` adds
+proton-sdk 0.13 adds
 `ProtonClientConfiguration::with_extra_root_certificate` for PEM roots on
 top of the web PKI ones, so an instance behind a private CA works without a
 public certificate once the apps expose the setting.
@@ -41,9 +41,8 @@ derivation functions.
 ### Public-link URLs hard-code `drive.proton.me`
 
 `proton-drive-rs` 0.12.11 builds bookmark URLs with a fixed host; links it
-creates take the server's `PublicUrl`. The SDK branch
-`fix/selfhosted-findings` adds `ProtonDriveClient::with_public_link_base`
-(see Sharing below).
+creates take the server's `PublicUrl`. 0.13 adds
+`ProtonDriveClient::with_public_link_base` (see Sharing below).
 
 ### Apps have nowhere to store the server
 
@@ -73,11 +72,10 @@ create` builds the photos volume's keys with the same SDK function that
 makes My Files (`crypto::build_volume_creation_material`), and `psh user
 photos` does it for older accounts with their password.
 
-The SDK branch `fix/selfhosted-findings` ports it: `upload_photo` and
+proton-drive-rs 0.13 ports it: `upload_photo` and
 `ProtonPhotosClient::get_or_create_photos_root` create the volume when the
 account has none, so a fresh Proton account used only from the apps gets
-one too. Test: `the_first_photo_creates_the_photos_volume`, ignored until
-the SDK release, passes against the branch.
+one too. Test: `the_first_photo_creates_the_photos_volume`.
 
 ### Error codes the SDK reacts to
 
@@ -185,8 +183,8 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
 
 ### Sharing (M7)
 
-- **Renaming a shared node breaks its name for members** (fixed on the SDK
-  branch `fix/selfhosted-findings`, not yet released).
+- **Renaming a shared node breaks its name for members** (fixed in
+  proton-drive-rs 0.13).
   `ProtonDriveClient::rename_node` in 0.12.11 encrypts the new name under a
   fresh session key (the TS SDK reuses the name's session key). The share's
   `NameKeyPacket` then no longer opens the name, and a member's `get_node`
@@ -194,8 +192,7 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   re-encrypts its name the same way. The server cannot repair this. The
   fix encrypts the new name under the session key recovered from the
   current name, for renames and moves alike; it matters on Proton too.
-  Test: `members_read_a_shared_folder_renamed_by_its_owner`, ignored until
-  the SDK release, passes against the branch.
+  Test: `members_read_a_shared_folder_renamed_by_its_owner`.
 - `rename_node` refuses, client-side, to rename a node without a parent
   ("cannot rename the root node"), which is how a member sees the shared
   node. Members therefore never rename it; the server refuses anyway.
@@ -232,13 +229,12 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   (`drive_items`), so a member of another user's album gets
   `failed to decrypt: missing key` on any photo in it. Listing works:
   `photos/albums/shared-with-me` and the album's children need no key.
-  The SDK branch `fix/selfhosted-findings` indexes albums and photos from
-  `v2/sharedwithme` as well and, on the photos path, opens a parentless
-  node other than the own photos root with its membership share. This
-  matters on Proton too, where shared albums fail the same way. Against
-  the branch, saving photos from a shared album passes end to end
-  (`a_member_saves_photos_from_a_shared_album`, ignored until the SDK
-  release; the canary next to it fails once the pinned SDK has the fix).
+  proton-drive-rs 0.13 indexes albums and photos from `v2/sharedwithme`
+  as well and, on the photos path, opens a parentless node other than the
+  own photos root with its membership share. This matters on Proton too,
+  where shared albums fail the same way. With 0.13, saving photos from a
+  shared album passes end to end
+  (`a_member_saves_photos_from_a_shared_album`).
 - Saving a photo from a shared album sends `Photos.RelatedPhotos: []` for
   a photo with no related photos. The server first refused that as an
   empty batch; an empty list is the normal case and only the upper bound
@@ -297,9 +293,10 @@ first attempt made. `faults.rs::a_timed_out_creation_still_creates_the_folder_on
 reproduces it with a 500 ms timeout and a 1.5 s stall.
 
 The same happens on real Proton whenever a write is slow (large batches, a
-loaded backend, a mobile link). Fixed on the SDK branch: a timed-out write is
-no longer retried unless the connection was never made, so the app sees the
-timeout and can check what happened. Apps should treat a timeout on a write
+loaded backend, a mobile link). Fixed in proton-sdk 0.13: a timed-out write
+is no longer retried unless the connection was never made, so the app sees
+the timeout and can check what happened. Block uploads, which are safe to
+repeat, still retry. Apps should treat a timeout on a write
 as "unknown outcome", and a `2500` right after a retry as possibly their own
 change.
 

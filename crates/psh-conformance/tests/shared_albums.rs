@@ -1,13 +1,9 @@
 //! Shared albums through `ProtonPhotosClient`: an owner shares an album and
-//! a member lists it and its photos.
-//!
-//! proton-drive-rs 0.12.11 cannot decrypt an album another user shares (see
-//! FINDINGS.md), so saving its photos — the cross-volume copy, then
-//! `transfer-multiple` and the album delete that names photos living only
-//! in the album — runs in the ignored test below, which passes against the
-//! SDK fix; the canary fails once the pinned SDK carries it.
+//! a member lists it, opens its photos and saves them to their own library
+//! (the cross-volume copy, then `transfer-multiple` and the album delete
+//! that names photos living only in the album). Opening another user's album
+//! needs proton-drive-rs 0.13 or later; see FINDINGS.md.
 
-use proton_drive_rs::proton_sdk::error::ProtonError;
 use proton_drive_rs::proton_sdk::ids::NodeUid;
 use proton_drive_rs::{MemberRole, PhotoUploadMetadata, ProtonPhotosClient};
 use psh_conformance::Instance;
@@ -139,7 +135,6 @@ async fn a_member_lists_a_shared_album_and_its_photos() {
 }
 
 #[tokio::test]
-#[ignore = "needs proton-drive-rs after 0.12.11, which opens albums another user shares; see FINDINGS.md"]
 async fn a_member_saves_photos_from_a_shared_album() {
     let instance = Instance::start().await;
     let (_alice, bob, _album, beach) = shared_album(&instance).await;
@@ -181,18 +176,4 @@ async fn a_member_saves_photos_from_a_shared_album() {
     assert_eq!(outcomes.len(), 1);
     assert!(outcomes[0].1.is_err());
     assert_eq!(bob.enumerate_timeline().await.unwrap().len(), 1);
-}
-
-/// What the SDK answers when Bob opens a photo of Alice's shared album.
-#[tokio::test]
-async fn the_sdk_cannot_yet_open_a_photo_of_a_shared_album() {
-    let instance = Instance::start().await;
-    let (_alice, bob, _album, beach) = shared_album(&instance).await;
-    match bob.download_photo(&beach).await {
-        Err(ProtonError::InvalidOperation(message)) => {
-            assert!(message.contains("missing key"), "{message}")
-        }
-        Ok(_) => panic!("the SDK opens shared albums now: drop this test and run the ignored one"),
-        Err(other) => panic!("unexpected error {other:?}"),
-    }
 }

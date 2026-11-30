@@ -64,7 +64,7 @@ Proton clients only accept an SRP modulus that is clear-signed by Proton's
 hard-coded `proton@srp.modulus` key, so the server cannot mint its own group.
 It serves one of Proton's published signed moduli verbatim. The modulus is a
 public parameter; the per-user verifier, which never leaves the server, is
-what protects the account. A later SDK option (`trusted_modulus_key`) could
+what protects the account. proton-sdk 0.13's `trusted_modulus_key` option could
 let an instance use its own group.
 
 - `auth/v4/info` opens a single-use handshake (5 min). Unknown usernames get

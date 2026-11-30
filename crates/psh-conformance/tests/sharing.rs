@@ -211,12 +211,11 @@ async fn non_admins_cannot_manage_a_share() {
     assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
 }
 
-/// proton-drive-rs 0.12.11 encrypts a renamed or moved node's name under a
-/// fresh session key, so the share's `NameKeyPacket` no longer opens it and
-/// members lose the name (upstream reuses the name's session key). The server
-/// cannot repair this; the SDK fix makes this test pass.
+/// A rename or move must encrypt the new name under the name's existing
+/// session key, or the share's `NameKeyPacket` no longer opens it and members
+/// lose the name. proton-drive-rs 0.12.11 used a fresh key; 0.13 keeps it.
+/// The server cannot repair this. See FINDINGS.md.
 #[tokio::test]
-#[ignore = "needs proton-drive-rs after 0.12.11, which keeps the name's session key; see FINDINGS.md"]
 async fn members_read_a_shared_folder_renamed_by_its_owner() {
     let (_instance, alice, bob) = alice_and_bob().await;
     let root = alice.get_my_files_folder().await.unwrap();

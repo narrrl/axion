@@ -285,7 +285,6 @@ async fn an_older_account_gets_a_photos_volume_later() {
 /// The first photo of an account without a photos volume creates one
 /// (`POST photos/volumes`), as C# `GetOrCreatePhotosFolderAsync` does.
 #[tokio::test]
-#[ignore = "needs proton-drive-rs after 0.12.11, which creates photos volumes; see FINDINGS.md"]
 async fn the_first_photo_creates_the_photos_volume() {
     let instance = Instance::start().await;
     instance.create_user_without_photos("alice", PASSWORD).await;

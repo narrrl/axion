@@ -1,6 +1,6 @@
 # API coverage
 
-Endpoints the SDK (`proton-sdk` / `proton-drive-rs` 0.12.x) calls, and their
+Endpoints the SDK (`proton-sdk` / `proton-drive-rs` 0.13) calls, and their
 state here. Paths are relative to the base URL. ✅ implemented and covered by
 conformance tests, ⬜ not yet.
 
@@ -141,15 +141,14 @@ server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 | `POST`/`DELETE drive/photos/volumes/{vid}/links/{lid}/tags` | ✅ |
 | `GET drive/photos/albums/shared-with-me` | ✅ |
 | `POST drive/recently-accessed-items`, `POST drive/photos/recently-accessed-items` | ✅ |
-| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | 🟡 store tests; SDK conformance test passes against the unreleased SDK fix (ignored until released) |
+| `PUT drive/photos/volumes/{vid}/links/transfer-multiple`, photo copy across volumes | ✅ |
 
 Notes:
 
-- proton-drive-rs 0.12.11 reads photos volumes but cannot create one, so
-  `psh user create` makes it with the account (the provisioning tool holds
-  the keys while it runs). The next SDK release creates it on the first
-  photo upload (`the_first_photo_creates_the_photos_volume`, ignored until
-  then). `psh user photos <name>` does the same later for an account made
+- `psh user create` makes the photos volume with the account (the
+  provisioning tool holds the keys while it runs), because proton-drive-rs
+  before 0.13 reads photos volumes but cannot create one. 0.13 creates it on
+  the first photo upload (`the_first_photo_creates_the_photos_volume`). `psh user photos <name>` does the same later for an account made
   before, given its password. `POST photos/volumes` takes the same keys
   over the API; a second one is `2500`.
 - A photo is a file in the photos root. Sealing a revision with a `Photo`
@@ -233,7 +232,7 @@ Notes:
 | Visitor writes (editable public links) | ⬜ (no SDK caller) |
 | `GET drive/v2/shared-bookmarks`, `POST`/`DELETE drive/v2/urls/{token}/bookmark` | ✅ |
 | Shared albums: listing, album children for members | ✅ |
-| Saving photos from a shared album (copy, `transfer-multiple`) | 🟡 store tests; SDK conformance test passes against the unreleased SDK fix (ignored until released) |
+| Saving photos from a shared album (copy, `transfer-multiple`) | ✅ |
 
 Notes:
 

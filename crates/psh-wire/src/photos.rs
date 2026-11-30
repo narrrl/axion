@@ -12,8 +12,8 @@ use crate::files::File;
 // ---- Volume ---------------------------------------------------------------
 
 /// `POST photos/volumes` (upstream `CreatePhotoShareRequestDto`, C#
-/// `PhotosVolumeCreationRequest`). proton-drive-rs sends it from the release
-/// after 0.12.11; `psh user create` makes the same keys up front.
+/// `PhotosVolumeCreationRequest`). proton-drive-rs sends it from 0.13 on;
+/// `psh user create` makes the same keys up front.
 #[derive(Debug, Deserialize)]
 pub struct CreatePhotoVolumeRequest {
     #[serde(rename = "Share")]
