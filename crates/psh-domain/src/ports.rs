@@ -420,6 +420,20 @@ pub trait TrashStore: Send + Sync {
 
     /// Delete every trashed link of the volume. Returns how many there were.
     async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize>;
+
+    /// Delete, skipping the trash, links a public link visitor made, each on
+    /// its own: it must have been made by `session` at or after `since`; a
+    /// folder must be empty, and every revision of a file must be the
+    /// session's. `PermissionDenied` or `IncompatibleState` otherwise. One
+    /// outcome per link, in order.
+    async fn remove_visitor_links(
+        &self,
+        volume: &VolumeId,
+        links: &[LinkId],
+        session: &SessionUid,
+        since: UnixTime,
+        now: UnixTime,
+    ) -> Result<Vec<(LinkId, Result<()>)>>;
 }
 
 /// Devices registered for backups.

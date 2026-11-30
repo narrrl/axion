@@ -86,8 +86,9 @@ pub struct CreateFileRequest {
     pub content_key_packet: String,
     #[serde(rename = "ContentKeyPacketSignature")]
     pub content_key_packet_signature: String,
-    #[serde(rename = "SignatureAddress", alias = "SignatureEmail")]
-    pub signature_address: String,
+    /// `null` from a public link's anonymous visitor.
+    #[serde(rename = "SignatureAddress", alias = "SignatureEmail", default)]
+    pub signature_address: Option<String>,
     #[serde(rename = "ClientUID", default)]
     pub client_uid: Option<String>,
     #[serde(rename = "IntendedUploadSize", default)]
@@ -218,8 +219,9 @@ pub struct SmallUploadResponse {
 /// `POST blocks`; SDK `BlockUploadPreparationRequest`.
 #[derive(Debug, Deserialize)]
 pub struct RequestUploadRequest {
-    #[serde(rename = "AddressID")]
-    pub address_id: String,
+    /// `null` from a public link's anonymous visitor.
+    #[serde(rename = "AddressID", default)]
+    pub address_id: Option<String>,
     #[serde(rename = "VolumeID")]
     pub volume_id: String,
     #[serde(rename = "LinkID")]
@@ -294,8 +296,9 @@ pub struct UploadLink {
 pub struct CommitRevisionRequest {
     #[serde(rename = "ManifestSignature")]
     pub manifest_signature: String,
-    #[serde(rename = "SignatureAddress", alias = "SignatureEmail")]
-    pub signature_address: String,
+    /// `null` from a public link's anonymous visitor.
+    #[serde(rename = "SignatureAddress", alias = "SignatureEmail", default)]
+    pub signature_address: Option<String>,
     #[serde(rename = "ChecksumVerified", default)]
     pub checksum_verified: bool,
     #[serde(rename = "XAttr", default)]

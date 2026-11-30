@@ -229,7 +229,7 @@ Notes:
 | `GET`/`POST drive/shares/{sid}/urls`, `PUT`/`DELETE …/{urlid}` | ✅ |
 | Visitor `GET drive/urls/{token}/info`, `POST drive/urls/{token}/auth` | ✅ |
 | Visitor reads: `drive/unauth/v2/volumes/{vid}/links`, `…/folders/{lid}/children`, `…/files/{lid}/revisions/{rid}`, `drive/unauth/volumes/{vid}/thumbnails` | ✅ |
-| Visitor writes (editable public links) | ⬜ (no SDK caller) |
+| Visitor writes: `drive/unauth/v2/volumes/{vid}/folders`, `…/links/{lid}/rename`, `…/files`, `…/files/{lid}/revisions` (`POST`, and `PUT`/`DELETE …/{rid}`), `…/links/{lid}/revisions/{rid}/verification`, `…/delete_multiple`, `…/remove-mine`, `drive/unauth/blocks` | ✅ |
 | `GET drive/v2/shared-bookmarks`, `POST`/`DELETE drive/v2/urls/{token}/bookmark` | ✅ |
 | Shared albums: listing, album children for members | ✅ |
 | Saving photos from a shared album (copy, `transfer-multiple`) | ✅ |
@@ -308,7 +308,20 @@ Notes:
   Updating a link ends its visitor sessions.
 - Visitor sessions read the shared node and below through
   `drive/unauth/`, as members do, with `ParentLinkID: null` on the shared
-  node. They change nothing.
+  node. On a viewer link (`4`) they change nothing.
+- On an editable link (`6`) visitors create folders, upload files and
+  revisions, and rename below the shared node through the same paths under
+  `drive/unauth/`; renaming the shared node itself is `2011`. They have no
+  address: `SignatureEmail`, `SignatureAddress`, `NameSignatureEmail` and
+  the blocks request's `AddressID` must be null (`2001` otherwise), and the
+  server stores no signer, so clients verify those signatures with node
+  keys (name and passphrase with the parent's, content and xattr with the
+  file's). Photo attributes are refused. What they add counts against the
+  owner's quota.
+- `remove-mine` deletes, without the trash, nodes the visitor's own
+  session created within the last hour: folders only when empty, files only
+  when every revision is theirs. Anything else answers per link with an
+  error. Members and owners use trash instead.
 - Bookmarks are per user and link; the listing composes `SharePassphrase`
   as for visitors and `Name` as `[NameKeyPacket, data]`. Removing the link
   removes its bookmarks.

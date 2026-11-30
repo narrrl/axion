@@ -56,7 +56,9 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/drive/unauth/v2/volumes/{volume}/files/{link}/revisions/{revision}",
-            get(revision),
+            get(revision)
+                .put(super::public_writes::seal)
+                .delete(super::public_writes::delete_revision),
         )
         .route(
             "/drive/unauth/volumes/{volume}/thumbnails",

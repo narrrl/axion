@@ -190,3 +190,137 @@ async fn bookmarks_keep_links_found_elsewhere() {
     let missing = bob.delete_bookmark(&token).await;
     assert_eq!(api_code(&missing), Some(ResponseCode::DoesNotExist));
 }
+
+#[tokio::test]
+async fn visitors_of_an_editable_link_add_change_and_remove_their_own_nodes() {
+    let (instance, alice) = alice().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let inbox = alice.create_folder(&root.uid, "Inbox", None).await.unwrap();
+    let theirs = alice
+        .upload_file(&inbox, "rules.txt", "text/plain", b"be nice")
+        .await
+        .unwrap();
+    let link = alice
+        .create_public_link(&inbox, MemberRole::Editor, None, None)
+        .await
+        .unwrap();
+    let url = link.url.unwrap();
+
+    let visitor = ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+        .await
+        .unwrap();
+    assert_eq!(visitor.public_role(), MemberRole::Editor);
+
+    // A folder, a file of more than one block, a new revision and a rename.
+    let drop = visitor.create_folder(&inbox, "Drop").await.unwrap();
+    let big: Vec<u8> = (0..4 * 1024 * 1024 + 4096)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let file = visitor
+        .upload_file(&drop, "big.bin", "application/octet-stream", &big)
+        .await
+        .unwrap();
+    assert_eq!(visitor.download_file(&file).await.unwrap(), big);
+    visitor
+        .upload_new_revision(&file, b"second version")
+        .await
+        .unwrap();
+    visitor.rename_node(&file, "renamed.bin").await.unwrap();
+    assert!(visitor.rename_node(&inbox, "Outbox").await.is_err());
+
+    // The owner sees all of it, signed by node keys rather than an address.
+    let node = alice.get_node(&file).await.unwrap().unwrap();
+    assert_eq!(node.name, "renamed.bin");
+    assert_eq!(alice.download_file(&file).await.unwrap(), b"second version");
+    assert_eq!(alice.get_node(&drop).await.unwrap().unwrap().name, "Drop");
+
+    // Another visitor session cannot remove them, nor can anyone remove
+    // the owner's nodes through the link.
+    let stranger = ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+        .await
+        .unwrap();
+    let refused = stranger
+        .delete_nodes(std::slice::from_ref(&file))
+        .await
+        .unwrap();
+    assert!(
+        refused.iter().all(|(_, outcome)| outcome.is_err()),
+        "{refused:?}"
+    );
+    let refused = visitor
+        .delete_nodes(std::slice::from_ref(&theirs))
+        .await
+        .unwrap();
+    assert!(
+        refused.iter().all(|(_, outcome)| outcome.is_err()),
+        "{refused:?}"
+    );
+
+    // A folder goes only once it is empty.
+    let refused = visitor
+        .delete_nodes(std::slice::from_ref(&drop))
+        .await
+        .unwrap();
+    assert!(
+        refused.iter().all(|(_, outcome)| outcome.is_err()),
+        "{refused:?}"
+    );
+    let removed = visitor
+        .delete_nodes(std::slice::from_ref(&file))
+        .await
+        .unwrap();
+    assert!(
+        removed.iter().all(|(_, outcome)| outcome.is_ok()),
+        "{removed:?}"
+    );
+    let removed = visitor
+        .delete_nodes(std::slice::from_ref(&drop))
+        .await
+        .unwrap();
+    assert!(
+        removed.iter().all(|(_, outcome)| outcome.is_ok()),
+        "{removed:?}"
+    );
+    // A fresh client, so nothing comes from the first one's cache.
+    let alice = instance.drive("alice", PASSWORD).await;
+    assert!(alice.get_node(&file).await.unwrap().is_none());
+    assert_eq!(
+        alice
+            .enumerate_folder_children_node_uids(&inbox)
+            .await
+            .unwrap(),
+        std::slice::from_ref(&theirs)
+    );
+}
+
+#[tokio::test]
+async fn viewers_of_a_public_link_change_nothing() {
+    let (instance, alice) = alice().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice
+        .create_folder(&root.uid, "Read only", None)
+        .await
+        .unwrap();
+    let link = alice
+        .create_public_link(&folder, MemberRole::Viewer, None, None)
+        .await
+        .unwrap();
+    let visitor =
+        ProtonDrivePublicLinkClient::open(instance.client_config(), &link.url.unwrap(), None)
+            .await
+            .unwrap();
+    assert!(visitor.create_folder(&folder, "Nope").await.is_err());
+    assert!(
+        visitor
+            .upload_file(&folder, "nope.txt", "text/plain", b"no")
+            .await
+            .is_err()
+    );
+    assert!(
+        alice
+            .enumerate_folder_children_node_uids(&folder)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

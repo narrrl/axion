@@ -63,6 +63,7 @@ async fn app() -> axum::Router {
         public_links: PublicLinkService::new(
             store.clone(),
             store.clone(),
+            store.clone(),
             drive.clone(),
             files.clone(),
             Arc::new(SystemClock),

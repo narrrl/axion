@@ -6,7 +6,7 @@
 //! `blocks_orphan` trigger queues the payloads.
 
 use async_trait::async_trait;
-use psh_domain::ids::{LinkId, ShareId, VolumeId};
+use psh_domain::ids::{LinkId, SessionUid, ShareId, VolumeId};
 use psh_domain::model::drive::{EventType, LinkState, TrashedLink};
 use psh_domain::ports::TrashStore;
 use psh_domain::time::UnixTime;
@@ -49,6 +49,61 @@ pub(crate) async fn delete_subtree(
     add_used_space(tx, volume, -size).await
 }
 
+/// Whether `session` may remove `link` (see
+/// [`TrashStore::remove_visitor_links`]).
+async fn visitor_may_remove(
+    tx: &mut Tx,
+    volume: &VolumeId,
+    link: &LinkId,
+    session: &SessionUid,
+    since: UnixTime,
+) -> Result<()> {
+    let row = sqlx::query(
+        "SELECT type, visitor_session, created_at FROM links WHERE id = ? AND volume_id = ?",
+    )
+    .bind(link.as_str())
+    .bind(volume.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_error)?
+    .ok_or(Error::NotFound("link"))?;
+    if row.get::<Option<String>, _>("visitor_session").as_deref() != Some(session.as_str()) {
+        return Err(Error::PermissionDenied(
+            "only nodes made in this session can be removed".into(),
+        ));
+    }
+    if row.get::<i64, _>("created_at") < since.0 {
+        return Err(Error::PermissionDenied(
+            "nodes can be removed only within an hour of being made".into(),
+        ));
+    }
+    // 1 folder, 2 file.
+    let blocking: i64 = if row.get::<i64, _>("type") == 1 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM links WHERE parent_id = ?")
+            .bind(link.as_str())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_error)?
+    } else {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM revisions WHERE link_id = ? \
+             AND (visitor_session IS NULL OR visitor_session != ?)",
+        )
+        .bind(link.as_str())
+        .bind(session.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?
+    };
+    if blocking > 0 {
+        return Err(Error::IncompatibleState(
+            "only an empty folder, or a file with only this session's revisions, can be removed"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn trashed_link(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<()> {
     let link = link_in(tx, volume, id)
         .await?
@@ -63,6 +118,30 @@ async fn trashed_link(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<()>
 
 #[async_trait]
 impl TrashStore for SqliteStore {
+    async fn remove_visitor_links(
+        &self,
+        volume: &VolumeId,
+        links: &[LinkId],
+        session: &SessionUid,
+        since: UnixTime,
+        now: UnixTime,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        let mut tx = self.write().await?;
+        let mut outcomes = Vec::with_capacity(links.len());
+        for link in links {
+            let outcome = match visitor_may_remove(&mut tx, volume, link, session, since).await {
+                Ok(()) => delete_subtree(&mut tx, volume, link, now).await,
+                Err(error) => Err(error),
+            };
+            if let Err(Error::Internal(_)) = &outcome {
+                return outcome.map(|()| Vec::new());
+            }
+            outcomes.push((link.clone(), outcome));
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(outcomes)
+    }
+
     async fn trash_link(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
         let mut tx = self.write().await?;
         let link = link_in(&mut tx, volume, id)

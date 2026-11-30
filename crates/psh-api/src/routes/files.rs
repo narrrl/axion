@@ -13,7 +13,7 @@ use psh_domain::ids::{AddressId, BlockId, LinkId, RevisionId, VolumeId};
 use psh_domain::model::drive as model;
 use psh_domain::services::files::{
     BlockPage, BlockRequest, MAX_BLOCK_PAGE_SIZE, RevisionView, SmallBlock, SmallUpload,
-    StorageGrant, ThumbnailRequest, UploadRequest,
+    StorageGrant, ThumbnailRequest, UploadRequest, UploadTargets, Verification,
 };
 use psh_wire::Ok;
 use psh_wire::drive::{LinkIdsRequest, LinkResponses};
@@ -151,6 +151,7 @@ async fn small_file(
     let parts: SmallParts<SmallFileMetadata> = small_parts(multipart).await?;
     let meta = parts.metadata;
     let file = model::NewFile {
+        visitor_session: None,
         parent_id: LinkId::new(meta.parent_link_id),
         name: meta.name,
         name_hash: meta.name_hash,
@@ -257,30 +258,53 @@ async fn create_file(
     Path(volume): Path<String>,
     WireJson(body): WireJson<CreateFileRequest>,
 ) -> Reply<CreateFileResponse> {
-    let file = model::NewFile {
+    let (link, revision) = state
+        .files
+        .create_file(&ctx, &VolumeId::new(volume), new_file(body))
+        .await?;
+    reply(created_file(link, revision))
+}
+
+pub(super) fn new_file(body: CreateFileRequest) -> model::NewFile {
+    model::NewFile {
         parent_id: LinkId::new(body.parent_link_id),
         name: body.name,
         name_hash: body.hash,
         node_key: body.node_key,
         node_passphrase: body.node_passphrase,
         node_passphrase_signature: body.node_passphrase_signature,
-        signature_email: body.signature_address,
+        signature_email: body.signature_address.unwrap_or_default(),
         media_type: body.mime_type,
         content_key_packet: body.content_key_packet,
         content_key_packet_signature: body.content_key_packet_signature,
         client_uid: body.client_uid,
         intended_size: body.intended_upload_size,
-    };
-    let (link, revision) = state
-        .files
-        .create_file(&ctx, &VolumeId::new(volume), file)
-        .await?;
-    reply(CreateFileResponse {
+        visitor_session: None,
+    }
+}
+
+pub(super) fn created_file(link: LinkId, revision: RevisionId) -> CreateFileResponse {
+    CreateFileResponse {
         file: CreatedFile {
             id: link.into_string(),
             revision_id: revision.into_string(),
         },
-    })
+    }
+}
+
+pub(super) fn created_revision(revision: RevisionId) -> CreateRevisionResponse {
+    CreateRevisionResponse {
+        revision: CreatedRevision {
+            id: revision.into_string(),
+        },
+    }
+}
+
+pub(super) fn verification_response(verification: Verification) -> VerificationResponse {
+    VerificationResponse {
+        verification_code: BASE64.encode(verification.code),
+        content_key_packet: verification.content_key_packet,
+    }
 }
 
 async fn create_revision(
@@ -300,11 +324,7 @@ async fn create_revision(
             body.intended_upload_size,
         )
         .await?;
-    reply(CreateRevisionResponse {
-        revision: CreatedRevision {
-            id: revision.into_string(),
-        },
-    })
+    reply(created_revision(revision))
 }
 
 async fn verification(
@@ -321,10 +341,7 @@ async fn verification(
             &RevisionId::new(revision),
         )
         .await?;
-    reply(VerificationResponse {
-        verification_code: BASE64.encode(verification.code),
-        content_key_packet: verification.content_key_packet,
-    })
+    reply(verification_response(verification))
 }
 
 async fn delete_drafts(
@@ -348,8 +365,16 @@ async fn request_upload(
     headers: HeaderMap,
     WireJson(body): WireJson<RequestUploadRequest>,
 ) -> Reply<RequestUploadResponse> {
-    let request = UploadRequest {
-        address_id: AddressId::new(body.address_id),
+    let targets = state
+        .files
+        .prepare_blocks(&ctx, upload_request(body))
+        .await?;
+    reply(upload_response(&state, &headers, targets))
+}
+
+pub(super) fn upload_request(body: RequestUploadRequest) -> UploadRequest {
+    UploadRequest {
+        address_id: body.address_id.map(AddressId::new),
         volume_id: VolumeId::new(body.volume_id),
         link_id: LinkId::new(body.link_id),
         revision_id: RevisionId::new(body.revision_id),
@@ -373,15 +398,21 @@ async fn request_upload(
                 hash: thumbnail.hash,
             })
             .collect(),
-    };
-    let targets = state.files.prepare_blocks(&ctx, request).await?;
+    }
+}
+
+pub(super) fn upload_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    targets: UploadTargets,
+) -> RequestUploadResponse {
     let link = |grant: StorageGrant, index, thumbnail_type| UploadLink {
-        bare_url: block_url(&state, &headers, &grant.block),
+        bare_url: block_url(state, headers, &grant.block),
         token: grant.token,
         index,
         thumbnail_type,
     };
-    reply(RequestUploadResponse {
+    RequestUploadResponse {
         upload_links: targets
             .blocks
             .into_iter()
@@ -392,7 +423,7 @@ async fn request_upload(
             .into_iter()
             .map(|(kind, grant)| link(grant, None, Some(kind)))
             .collect(),
-    })
+    }
 }
 
 // ---- Revisions ------------------------------------------------------------
@@ -475,15 +506,19 @@ async fn commit_revision(
             &VolumeId::new(volume),
             &LinkId::new(link),
             &RevisionId::new(revision),
-            model::Seal {
-                manifest_signature: body.manifest_signature,
-                signature_email: body.signature_address,
-                xattr: body.xattr,
-                photo: super::photos::photo_attributes(body.photo)?,
-            },
+            seal_model(body)?,
         )
         .await?;
     reply(Empty {})
+}
+
+pub(super) fn seal_model(body: CommitRevisionRequest) -> ApiResult<model::Seal> {
+    Result::Ok(model::Seal {
+        manifest_signature: body.manifest_signature,
+        signature_email: body.signature_address.unwrap_or_default(),
+        xattr: body.xattr,
+        photo: super::photos::photo_attributes(body.photo)?,
+    })
 }
 
 async fn delete_revision(

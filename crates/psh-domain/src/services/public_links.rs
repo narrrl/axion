@@ -11,17 +11,34 @@ use psh_srp::{AUTH_VERSION, Challenge, Moduli, Modulus};
 use zeroize::Zeroizing;
 
 use crate::ids::{BlockId, HandshakeId, LinkId, RevisionId, SessionUid, VolumeId};
-use crate::model::drive::{LinkState, Share};
+use crate::model::drive::{LinkState, NewFile, NewFolder, Rename, Seal, Share, VolumeState};
 use crate::model::public_links::{PublicHandshake, PublicSession, ShareUrl};
 use crate::model::sharing::Role;
 use crate::pgp;
-use crate::ports::{DriveStore, PublicLinkStore};
+use crate::ports::{DriveStore, PublicLinkStore, TrashStore};
 use crate::secret::{TokenHash, new_token};
 use crate::services::access::VolumeAccess;
 use crate::services::drive::{ChildrenPage, DriveService, LinkListing};
-use crate::services::files::{BlockPage, FileService, RevisionView, StorageGrant};
-use crate::time::Clock;
+use crate::services::files::{
+    BlockPage, FileService, RevisionView, StorageGrant, UploadRequest, UploadTargets, Verification,
+};
+use crate::time::{Clock, UnixTime};
 use crate::{Error, Result};
+
+/// How long a visitor may remove what they made (upstream `remove-mine`).
+const REMOVE_MINE_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// A signer field a visitor must leave empty: they sign with node keys and
+/// have no address.
+fn anonymous(field: &str, value: &str) -> Result<()> {
+    if value.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "{field} must be null for a public link visitor"
+        )))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PublicLinkConfig {
@@ -45,6 +62,7 @@ impl Default for PublicLinkConfig {
 pub struct PublicLinkService {
     drive_store: Arc<dyn DriveStore>,
     links: Arc<dyn PublicLinkStore>,
+    trash: Arc<dyn TrashStore>,
     drive: DriveService,
     files: FileService,
     clock: Arc<dyn Clock>,
@@ -99,6 +117,7 @@ impl PublicLinkService {
     pub fn new(
         drive_store: Arc<dyn DriveStore>,
         links: Arc<dyn PublicLinkStore>,
+        trash: Arc<dyn TrashStore>,
         drive: DriveService,
         files: FileService,
         clock: Arc<dyn Clock>,
@@ -107,6 +126,7 @@ impl PublicLinkService {
         Self {
             drive_store,
             links,
+            trash,
             drive,
             files,
             clock,
@@ -279,6 +299,181 @@ impl PublicLinkService {
         self.files.thumbnails_in(&access, ids).await
     }
 
+    /// `POST unauth/v2/volumes/{id}/folders`
+    pub async fn create_folder(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        folder: NewFolder,
+    ) -> Result<LinkId> {
+        anonymous("SignatureEmail", &folder.signature_email)?;
+        let access = self.writable(visitor, volume).await?;
+        self.drive.create_folder_in(&access, folder).await
+    }
+
+    /// `PUT unauth/v2/volumes/{id}/links/{id}/rename`. The name loses its
+    /// signer: a visitor signs with the parent's node key.
+    pub async fn rename(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        link: &LinkId,
+        mut rename: Rename,
+    ) -> Result<()> {
+        anonymous(
+            "NameSignatureEmail",
+            rename.name_signature_email.as_deref().unwrap_or_default(),
+        )?;
+        rename.name_signature_email = Some(String::new());
+        let access = self.writable(visitor, volume).await?;
+        self.drive.rename_in(&access, link, rename).await
+    }
+
+    /// `POST unauth/v2/volumes/{id}/files`
+    pub async fn create_file(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        file: NewFile,
+    ) -> Result<(LinkId, RevisionId)> {
+        anonymous("SignatureAddress", &file.signature_email)?;
+        let access = self.writable(visitor, volume).await?;
+        self.files.create_file_in(&access, file).await
+    }
+
+    /// `POST unauth/v2/volumes/{id}/files/{id}/revisions`
+    pub async fn create_revision(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        link: &LinkId,
+        current: &RevisionId,
+        client_uid: Option<&str>,
+        intended: Option<i64>,
+    ) -> Result<RevisionId> {
+        let access = self.writable(visitor, volume).await?;
+        self.files
+            .create_revision_in(&access, link, current, client_uid, intended)
+            .await
+    }
+
+    /// `GET unauth/v2/volumes/{id}/links/{id}/revisions/{id}/verification`
+    pub async fn verification(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+    ) -> Result<Verification> {
+        let access = self.access(visitor, volume).await?;
+        self.files.verification_in(&access, link, revision).await
+    }
+
+    /// `POST unauth/blocks`
+    pub async fn prepare_blocks(
+        &self,
+        visitor: &VisitorContext,
+        request: UploadRequest,
+    ) -> Result<UploadTargets> {
+        if request.address_id.is_some() {
+            return Err(Error::invalid(
+                "AddressID must be null for a public link visitor",
+            ));
+        }
+        let access = self.writable(visitor, &request.volume_id).await?;
+        self.files.prepare_blocks_in(&access, request).await
+    }
+
+    /// `PUT unauth/v2/volumes/{id}/files/{id}/revisions/{id}`
+    pub async fn seal(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+        seal: Seal,
+    ) -> Result<()> {
+        anonymous("SignatureAddress", &seal.signature_email)?;
+        if seal.photo.is_some() {
+            return Err(Error::invalid("a public link visitor uploads no photos"));
+        }
+        let access = self.writable(visitor, volume).await?;
+        self.files.seal_in(&access, link, revision, seal).await
+    }
+
+    /// `DELETE unauth/v2/volumes/{id}/files/{id}/revisions/{id}`
+    pub async fn delete_revision(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        link: &LinkId,
+        revision: &RevisionId,
+    ) -> Result<()> {
+        let access = self.writable(visitor, volume).await?;
+        self.files.delete_revision_in(&access, link, revision).await
+    }
+
+    /// `POST unauth/v2/volumes/{id}/delete_multiple`: drafts.
+    pub async fn delete_drafts(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        links: Vec<LinkId>,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        let access = self.writable(visitor, volume).await?;
+        self.files.delete_drafts_in(&access, links).await
+    }
+
+    /// `POST unauth/v2/volumes/{id}/remove-mine`: delete, skipping the
+    /// trash, nodes this visitor session made in the last hour (upstream
+    /// `post_drive-v2-volumes-{volumeID}-remove-mine`).
+    pub async fn remove_mine(
+        &self,
+        visitor: &VisitorContext,
+        volume: &VolumeId,
+        links: Vec<LinkId>,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
+        crate::services::drive::batch_size(links.len())?;
+        let access = self.writable(visitor, volume).await?;
+        let mut reachable = Vec::with_capacity(links.len());
+        let mut outcomes = Vec::with_capacity(links.len());
+        for link in links {
+            match access.check_change(self.drive.sharing(), &link).await {
+                Ok(()) => reachable.push(link),
+                Err(error) => outcomes.push((link, Err(error))),
+            }
+        }
+        let now = self.clock.now();
+        let since = UnixTime(now.0 - REMOVE_MINE_WINDOW.as_secs() as i64);
+        outcomes.extend(
+            self.trash
+                .remove_visitor_links(
+                    &access.volume.id,
+                    &reachable,
+                    &visitor.session.uid,
+                    since,
+                    now,
+                )
+                .await?,
+        );
+        Ok(outcomes)
+    }
+
+    /// The volume as a visitor reaches it to change it: the link must let
+    /// them, and the volume must take changes.
+    async fn writable(&self, visitor: &VisitorContext, volume: &VolumeId) -> Result<VolumeAccess> {
+        if !visitor.url.settings.role.can_write() {
+            return Err(Error::PermissionDenied(
+                "this public link does not allow changes".into(),
+            ));
+        }
+        let access = self.access(visitor, volume).await?;
+        if access.volume.state != VolumeState::Active {
+            return Err(Error::IncompatibleState("the volume is locked".into()));
+        }
+        Ok(access)
+    }
+
     /// Remove expired visitor sessions and handshakes.
     pub async fn purge_expired(&self) -> Result<u64> {
         self.links.purge_public(self.clock.now()).await
@@ -303,6 +498,8 @@ impl PublicLinkService {
         Ok(VolumeAccess::visitor(
             volume,
             visitor.url.root_link_id.clone(),
+            visitor.url.settings.role,
+            visitor.session.uid.clone(),
         ))
     }
 

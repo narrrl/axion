@@ -187,6 +187,7 @@ async fn listings_page_past_one_response() {
     let armored = "-----BEGIN PGP MESSAGE-----";
     for n in 0..160u8 {
         let folder = NewFolder {
+            visitor_session: None,
             parent_id: parent.clone(),
             name: armored.into(),
             name_hash: format!("{:064x}", n),

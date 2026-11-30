@@ -164,6 +164,7 @@ async fn tags_add_up_across_revisions_and_filter_the_timeline() {
             &f.volume,
             &a,
             &psh_domain::model::drive::NewRevision {
+                visitor_session: None,
                 id: revision.clone(),
                 current,
                 client_uid: None,

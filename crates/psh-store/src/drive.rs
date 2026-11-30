@@ -615,8 +615,8 @@ impl DriveStore for SqliteStore {
             node_key: folder.node_key.clone(),
             node_passphrase: folder.node_passphrase.clone(),
             node_passphrase_signature: folder.node_passphrase_signature.clone(),
-            signature_email: Some(folder.signature_email.clone()),
-            name_signature_email: Some(folder.signature_email.clone()),
+            signature_email: crate::files::signer(&folder.signature_email),
+            name_signature_email: crate::files::signer(&folder.signature_email),
             folder: Some(FolderProperties {
                 node_hash_key: folder.node_hash_key.clone(),
                 xattr: folder.xattr.clone(),
@@ -625,6 +625,7 @@ impl DriveStore for SqliteStore {
             file: None,
         };
         insert_link(&mut tx, &link).await?;
+        crate::files::mark_visitor_link(&mut tx, id, folder.visitor_session.as_ref()).await?;
         record_event(&mut tx, volume, EventType::Create, id, now).await?;
         tx.commit().await.map_err(db_error)
     }
@@ -665,7 +666,8 @@ impl DriveStore for SqliteStore {
         };
         sqlx::query(
             "UPDATE links SET name = ?, name_hash = ?, \
-             name_signature_email = COALESCE(?, name_signature_email) WHERE id = ?",
+             name_signature_email = CASE WHEN ?3 = '' THEN NULL \
+             ELSE COALESCE(?3, name_signature_email) END WHERE id = ?4",
         )
         .bind(&rename.name)
         .bind(name_hash)

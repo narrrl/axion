@@ -253,6 +253,15 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   `tree_event_scope_id` of a shared node names the owner's volume, so an
   app following a shared folder polls the owner's stream. The server serves
   it filtered to the member's reach.
+- proton-drive-rs up to 0.13 has no visitor writes. The SDK branch adds
+  `create_folder`, `rename_node`, `upload_file`, `upload_file_from`,
+  `upload_new_revision` and `delete_nodes` (`remove-mine`) to
+  `ProtonDrivePublicLinkClient`, signing as the TS SDK does for anonymous
+  users: name and passphrase with the parent's node key, content, manifest
+  and xattr with the file's own, every signer email null. Upload and seal
+  share one block pipeline with the account client. The owner's client
+  does not see a visitor's removal until it reads events or drops its
+  cache.
 - `invite_external_users` signs as the My Files address, `share_node` as
   the address of the node's context share.
 

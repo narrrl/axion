@@ -20,6 +20,7 @@ impl Fixture {
                 &self.volume,
                 &id,
                 &NewFolder {
+                    visitor_session: None,
                     parent_id: parent.clone(),
                     name: "name".into(),
                     name_hash: hash(n),

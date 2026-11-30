@@ -425,27 +425,32 @@ async fn create_folder(
 ) -> Reply<CreateFolderResponse> {
     let id = state
         .drive
-        .create_folder(
-            &ctx,
-            &VolumeId::new(volume),
-            model::NewFolder {
-                parent_id: LinkId::new(body.parent_link_id),
-                name: body.name,
-                name_hash: body.hash,
-                node_key: body.node_key,
-                node_passphrase: body.node_passphrase,
-                node_passphrase_signature: body.node_passphrase_signature,
-                signature_email: body.signature_email,
-                node_hash_key: body.node_hash_key,
-                xattr: body.xattr,
-            },
-        )
+        .create_folder(&ctx, &VolumeId::new(volume), new_folder(body))
         .await?;
-    reply(CreateFolderResponse {
+    reply(created_folder(id))
+}
+
+pub(super) fn new_folder(body: CreateFolderRequest) -> model::NewFolder {
+    model::NewFolder {
+        parent_id: LinkId::new(body.parent_link_id),
+        name: body.name,
+        name_hash: body.hash,
+        node_key: body.node_key,
+        node_passphrase: body.node_passphrase,
+        node_passphrase_signature: body.node_passphrase_signature,
+        signature_email: body.signature_email.unwrap_or_default(),
+        node_hash_key: body.node_hash_key,
+        xattr: body.xattr,
+        visitor_session: None,
+    }
+}
+
+pub(super) fn created_folder(id: LinkId) -> CreateFolderResponse {
+    CreateFolderResponse {
         folder: CreatedId {
             id: id.into_string(),
         },
-    })
+    }
 }
 
 async fn rename(
@@ -460,15 +465,19 @@ async fn rename(
             &ctx,
             &VolumeId::new(volume),
             &LinkId::new(link),
-            model::Rename {
-                name: body.name,
-                name_hash: body.hash,
-                name_signature_email: body.name_signature_email,
-                original_hash: body.original_hash,
-            },
+            rename_model(body),
         )
         .await?;
     reply(Empty {})
+}
+
+pub(super) fn rename_model(body: RenameRequest) -> model::Rename {
+    model::Rename {
+        name: body.name,
+        name_hash: body.hash,
+        name_signature_email: body.name_signature_email,
+        original_hash: body.original_hash,
+    }
 }
 
 async fn move_link(

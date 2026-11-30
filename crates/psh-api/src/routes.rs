@@ -8,6 +8,7 @@ mod ext;
 mod files;
 mod photos;
 mod public_links;
+mod public_writes;
 mod sharing;
 mod storage;
 mod trash;
@@ -33,6 +34,7 @@ pub fn router(state: AppState) -> Router {
         .merge(photos::routes())
         .merge(sharing::routes())
         .merge(public_links::routes())
+        .merge(public_writes::routes())
         .merge(trash::routes())
         .merge(devices::routes())
         .merge(ext::routes())

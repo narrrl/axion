@@ -87,6 +87,11 @@ pub struct ChildrenPage {
 }
 
 impl DriveService {
+    /// The sharing store, for callers that check access themselves.
+    pub(crate) fn sharing(&self) -> &dyn SharingStore {
+        self.sharing.as_ref()
+    }
+
     pub fn new(
         accounts: Arc<dyn AccountStore>,
         drive: Arc<dyn DriveStore>,
@@ -339,9 +344,21 @@ impl DriveService {
         &self,
         ctx: &AuthContext,
         volume: &VolumeId,
-        mut folder: NewFolder,
+        folder: NewFolder,
     ) -> Result<LinkId> {
         ctx.require(Scope::Full)?;
+        email("SignatureEmail", &folder.signature_email)?;
+        let access = self.writable_access(ctx, volume).await?;
+        self.create_folder_in(&access, folder).await
+    }
+
+    /// Create a folder as `access` reaches the volume. The signer was
+    /// checked by the caller.
+    pub(crate) async fn create_folder_in(
+        &self,
+        access: &VolumeAccess,
+        mut folder: NewFolder,
+    ) -> Result<LinkId> {
         folder.name_hash = name_hash(&folder.name_hash)?;
         armored("Name", &folder.name)?;
         armored("NodeKey", &folder.node_key)?;
@@ -351,16 +368,13 @@ impl DriveService {
         if let Some(xattr) = &folder.xattr {
             armored("XAttr", xattr)?;
         }
-        email("SignatureEmail", &folder.signature_email)?;
-
-        let access = self.writable_access(ctx, volume).await?;
+        folder.visitor_session = access.visitor_session().cloned();
         access
             .check_write(self.sharing.as_ref(), &folder.parent_id)
             .await?;
-        let volume = access.volume;
         let id = LinkId::generate();
         self.drive
-            .create_folder(&volume.id, &id, &folder, self.clock.now())
+            .create_folder(&access.volume.id, &id, &folder, self.clock.now())
             .await?;
         Ok(id)
     }
@@ -371,9 +385,24 @@ impl DriveService {
         ctx: &AuthContext,
         volume: &VolumeId,
         link: &LinkId,
-        mut rename: Rename,
+        rename: Rename,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
+        if let Some(address) = &rename.name_signature_email {
+            email("NameSignatureEmail", address)?;
+        }
+        let access = self.writable_access(ctx, volume).await?;
+        self.rename_in(&access, link, rename).await
+    }
+
+    /// Rename a link as `access` reaches the volume. The signer was checked
+    /// by the caller; an empty one is an anonymous visitor.
+    pub(crate) async fn rename_in(
+        &self,
+        access: &VolumeAccess,
+        link: &LinkId,
+        mut rename: Rename,
+    ) -> Result<()> {
         // A share root (a device's top folder) is renamed with empty hashes.
         if !rename.name_hash.trim().is_empty() {
             rename.name_hash = name_hash(&rename.name_hash)?;
@@ -387,10 +416,6 @@ impl DriveService {
             .map(name_hash)
             .transpose()?;
         armored("Name", &rename.name)?;
-        if let Some(address) = &rename.name_signature_email {
-            email("NameSignatureEmail", address)?;
-        }
-        let access = self.writable_access(ctx, volume).await?;
         access.check_change(self.sharing.as_ref(), link).await?;
         self.drive
             .rename(&access.volume.id, link, &rename, self.clock.now())

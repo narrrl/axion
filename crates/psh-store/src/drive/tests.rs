@@ -95,6 +95,7 @@ async fn fixture() -> Fixture {
 
 fn folder(parent: &LinkId, name_hash: String) -> NewFolder {
     NewFolder {
+        visitor_session: None,
         parent_id: parent.clone(),
         name: "name".into(),
         name_hash,

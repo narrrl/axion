@@ -8,8 +8,8 @@
 //! without revealing them.
 
 use crate::ids::{
-    AddressId, AddressKeyId, BlockId, DeviceId, EventId, LinkId, RevisionId, ShareId, UserId,
-    VolumeId,
+    AddressId, AddressKeyId, BlockId, DeviceId, EventId, LinkId, RevisionId, SessionUid, ShareId,
+    UserId, VolumeId,
 };
 use crate::time::UnixTime;
 
@@ -434,6 +434,8 @@ pub struct NewFile {
     pub content_key_packet_signature: String,
     pub client_uid: Option<String>,
     pub intended_size: Option<i64>,
+    /// The public link visitor session making it, if a visitor is.
+    pub visitor_session: Option<SessionUid>,
 }
 
 /// A draft revision to open on an active file.
@@ -444,6 +446,8 @@ pub struct NewRevision {
     pub current: RevisionId,
     pub client_uid: Option<String>,
     pub intended_size: Option<i64>,
+    /// The public link visitor session making it, if a visitor is.
+    pub visitor_session: Option<SessionUid>,
 }
 
 /// A content block a client is about to upload.
@@ -580,6 +584,8 @@ pub struct NewFolder {
     pub signature_email: String,
     pub node_hash_key: String,
     pub xattr: Option<String>,
+    /// The public link visitor session making it, if a visitor is.
+    pub visitor_session: Option<SessionUid>,
 }
 
 /// A new name for a link, in the same folder.

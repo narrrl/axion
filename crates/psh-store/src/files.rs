@@ -5,7 +5,7 @@
 //! `orphan_blobs` through a trigger, so no deletion path can leak payloads.
 
 use async_trait::async_trait;
-use psh_domain::ids::{BlockId, LinkId, RevisionId, VolumeId};
+use psh_domain::ids::{BlockId, LinkId, RevisionId, SessionUid, VolumeId};
 use psh_domain::model::drive::{
     Block, BlockUpload, Copy, EventType, FileProperties, Link, LinkState, LinkType, NewBlock,
     NewFile, NewRevision, NewThumbnail, Revision, RevisionState, Seal, SealedContent, Thumbnail,
@@ -194,20 +194,45 @@ async fn insert_revision(
     revision: &RevisionId,
     client_uid: Option<&str>,
     intended_size: Option<i64>,
+    visitor_session: Option<&SessionUid>,
     now: UnixTime,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO revisions (id, link_id, state, created_at, client_uid, intended_size) \
-         VALUES (?, ?, 0, ?, ?, ?)",
+        "INSERT INTO revisions \
+         (id, link_id, state, created_at, client_uid, intended_size, visitor_session) \
+         VALUES (?, ?, 0, ?, ?, ?, ?)",
     )
     .bind(revision.as_str())
     .bind(link.as_str())
     .bind(now.0)
     .bind(client_uid)
     .bind(intended_size)
+    .bind(visitor_session.map(SessionUid::as_str))
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
+    Ok(())
+}
+
+/// A signer's email as stored: an anonymous visitor signs with none.
+pub(crate) fn signer(email: &str) -> Option<String> {
+    (!email.is_empty()).then(|| email.to_owned())
+}
+
+/// Record that a public link visitor's session made `link`.
+pub(crate) async fn mark_visitor_link(
+    tx: &mut Tx,
+    link: &LinkId,
+    session: Option<&SessionUid>,
+) -> Result<()> {
+    if let Some(session) = session {
+        sqlx::query("UPDATE links SET visitor_session = ? WHERE id = ?")
+            .bind(session.as_str())
+            .bind(link.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
     Ok(())
 }
 
@@ -258,8 +283,8 @@ async fn create_file_tx(
         node_key: file.node_key.clone(),
         node_passphrase: file.node_passphrase.clone(),
         node_passphrase_signature: file.node_passphrase_signature.clone(),
-        signature_email: Some(file.signature_email.clone()),
-        name_signature_email: Some(file.signature_email.clone()),
+        signature_email: signer(&file.signature_email),
+        name_signature_email: signer(&file.signature_email),
         folder: None,
         file: Some(FileProperties {
             media_type: file.media_type.clone(),
@@ -277,9 +302,11 @@ async fn create_file_tx(
         revision,
         file.client_uid.as_deref(),
         file.intended_size,
+        file.visitor_session.as_ref(),
         now,
     )
     .await?;
+    mark_visitor_link(tx, link, file.visitor_session.as_ref()).await?;
     // A draft is invisible to listings and events until it is sealed.
     Ok(())
 }
@@ -315,6 +342,7 @@ async fn create_revision_tx(
         &revision.id,
         revision.client_uid.as_deref(),
         revision.intended_size,
+        revision.visitor_session.as_ref(),
         now,
     )
     .await?;
@@ -371,7 +399,7 @@ async fn seal_tx(
         .map_err(db_error)?;
     sqlx::query(
         "UPDATE revisions SET state = 1, size = ?, manifest_signature = ?, \
-         signature_email = ?, xattr = ? WHERE id = ?",
+         signature_email = NULLIF(?, ''), xattr = ? WHERE id = ?",
     )
     .bind(size)
     .bind(&seal.manifest_signature)
@@ -642,6 +670,7 @@ impl FileStore for SqliteStore {
     ) -> Result<()> {
         let mut tx = self.write().await?;
         let new = NewRevision {
+            visitor_session: None,
             id: revision.clone(),
             current: current.clone(),
             client_uid: None,

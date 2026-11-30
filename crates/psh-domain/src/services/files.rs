@@ -106,7 +106,8 @@ pub struct ThumbnailRequest {
 /// `POST blocks`.
 #[derive(Debug, Clone)]
 pub struct UploadRequest {
-    pub address_id: AddressId,
+    /// `None` for a public link's visitor.
+    pub address_id: Option<AddressId>,
     pub volume_id: VolumeId,
     pub link_id: LinkId,
     pub revision_id: RevisionId,
@@ -194,9 +195,21 @@ impl FileService {
         &self,
         ctx: &AuthContext,
         volume: &VolumeId,
-        mut file: NewFile,
+        file: NewFile,
     ) -> Result<(LinkId, RevisionId)> {
         ctx.require(Scope::Full)?;
+        email("SignatureAddress", &file.signature_email)?;
+        let access = self.writable_access(ctx, volume).await?;
+        self.create_file_in(&access, file).await
+    }
+
+    /// Create a draft file as `access` reaches the volume. The signer was
+    /// checked by the caller.
+    pub(crate) async fn create_file_in(
+        &self,
+        access: &VolumeAccess,
+        mut file: NewFile,
+    ) -> Result<(LinkId, RevisionId)> {
         file.name_hash = name_hash(&file.name_hash)?;
         armored("Name", &file.name)?;
         armored("NodeKey", &file.node_key)?;
@@ -206,18 +219,20 @@ impl FileService {
             "ContentKeyPacketSignature",
             &file.content_key_packet_signature,
         )?;
-        email("SignatureAddress", &file.signature_email)?;
         content_key_packet(&file.content_key_packet)?;
         if file.media_type.is_empty() || file.media_type.len() > MAX_MEDIA_TYPE_LEN {
             return Err(Error::invalid("MIMEType is missing or too long"));
         }
         intended_size(file.intended_size)?;
+        file.visitor_session = access.visitor_session().cloned();
 
-        let volume = self.writable_at(ctx, volume, &file.parent_id).await?;
+        access
+            .check_write(self.sharing.as_ref(), &file.parent_id)
+            .await?;
         let link = LinkId::generate();
         let revision = RevisionId::generate();
         self.files
-            .create_file(&volume.id, &link, &revision, &file, self.clock.now())
+            .create_file(&access.volume.id, &link, &revision, &file, self.clock.now())
             .await?;
         Ok((link, revision))
     }
@@ -345,17 +360,32 @@ impl FileService {
         intended: Option<i64>,
     ) -> Result<RevisionId> {
         ctx.require(Scope::Full)?;
+        let access = self.writable_access(ctx, volume).await?;
+        self.create_revision_in(&access, link, current, client_uid, intended)
+            .await
+    }
+
+    /// Open a draft revision as `access` reaches the volume.
+    pub(crate) async fn create_revision_in(
+        &self,
+        access: &VolumeAccess,
+        link: &LinkId,
+        current: &RevisionId,
+        client_uid: Option<&str>,
+        intended: Option<i64>,
+    ) -> Result<RevisionId> {
         intended_size(intended)?;
-        let volume = self.writable_at(ctx, volume, link).await?;
+        access.check_write(self.sharing.as_ref(), link).await?;
         let revision = RevisionId::generate();
         let new = NewRevision {
             id: revision.clone(),
             current: current.clone(),
             client_uid: client_uid.map(str::to_owned),
             intended_size: intended,
+            visitor_session: access.visitor_session().cloned(),
         };
         self.files
-            .create_revision(&volume.id, link, &new, self.clock.now())
+            .create_revision(&access.volume.id, link, &new, self.clock.now())
             .await?;
         Ok(revision)
     }
@@ -369,7 +399,20 @@ impl FileService {
         revision: &RevisionId,
     ) -> Result<Verification> {
         ctx.require(Scope::Full)?;
-        let volume = self.readable(ctx, volume, link).await?;
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
+        self.verification_in(&access, link, revision).await
+    }
+
+    /// The verification input of a revision as `access` reaches it.
+    pub(crate) async fn verification_in(
+        &self,
+        access: &VolumeAccess,
+        link: &LinkId,
+        revision: &RevisionId,
+    ) -> Result<Verification> {
+        access.check(self.sharing.as_ref(), link).await?;
+        let volume = &access.volume;
         self.files
             .revision(&volume.id, link, revision)
             .await?
@@ -395,11 +438,25 @@ impl FileService {
         request: UploadRequest,
     ) -> Result<UploadTargets> {
         ctx.require(Scope::Full)?;
-        batch_size(request.blocks.len() + request.thumbnails.len())?;
         let addresses = self.accounts.addresses(ctx.user_id()).await?;
-        if !addresses.iter().any(|a| a.id == request.address_id) {
+        if !addresses
+            .iter()
+            .any(|a| Some(&a.id) == request.address_id.as_ref())
+        {
             return Err(Error::NotFound("address"));
         }
+        let access = self.writable_access(ctx, &request.volume_id).await?;
+        self.prepare_blocks_in(&access, request).await
+    }
+
+    /// Record blocks and grant their uploads as `access` reaches the
+    /// volume. The address was checked by the caller.
+    pub(crate) async fn prepare_blocks_in(
+        &self,
+        access: &VolumeAccess,
+        request: UploadRequest,
+    ) -> Result<UploadTargets> {
+        batch_size(request.blocks.len() + request.thumbnails.len())?;
 
         let mut blocks = Vec::with_capacity(request.blocks.len());
         for block in &request.blocks {
@@ -448,13 +505,16 @@ impl FileService {
             });
         }
 
-        let volume = self
-            .writable_at(ctx, &request.volume_id, &request.link_id)
+        if access.volume.id != request.volume_id {
+            return Err(Error::NotFound("volume"));
+        }
+        access
+            .check_write(self.sharing.as_ref(), &request.link_id)
             .await?;
         let (block_ids, thumbnail_ids) = self
             .files
             .prepare_blocks(
-                &volume.id,
+                &access.volume.id,
                 &request.link_id,
                 &request.revision_id,
                 &blocks,
@@ -527,18 +587,31 @@ impl FileService {
         volume: &VolumeId,
         link: &LinkId,
         revision: &RevisionId,
-        mut seal: Seal,
+        seal: Seal,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        armored("ManifestSignature", &seal.manifest_signature)?;
         email("SignatureAddress", &seal.signature_email)?;
+        let access = self.writable_access(ctx, volume).await?;
+        self.seal_in(&access, link, revision, seal).await
+    }
+
+    /// Seal a draft revision as `access` reaches the volume. The signer
+    /// was checked by the caller.
+    pub(crate) async fn seal_in(
+        &self,
+        access: &VolumeAccess,
+        link: &LinkId,
+        revision: &RevisionId,
+        mut seal: Seal,
+    ) -> Result<()> {
+        armored("ManifestSignature", &seal.manifest_signature)?;
         if let Some(xattr) = &seal.xattr {
             armored("XAttr", xattr)?;
         }
-        let volume = self.writable_at(ctx, volume, link).await?;
-        seal.photo = checked_attributes(&volume, seal.photo)?;
+        access.check_write(self.sharing.as_ref(), link).await?;
+        seal.photo = checked_attributes(&access.volume, seal.photo)?;
         self.files
-            .seal_revision(&volume.id, link, revision, &seal, self.clock.now())
+            .seal_revision(&access.volume.id, link, revision, &seal, self.clock.now())
             .await
     }
 
@@ -618,8 +691,21 @@ impl FileService {
         revision: &RevisionId,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        let volume = self.writable_at(ctx, volume, link).await?;
-        self.files.delete_revision(&volume.id, link, revision).await
+        let access = self.writable_access(ctx, volume).await?;
+        self.delete_revision_in(&access, link, revision).await
+    }
+
+    /// Delete a revision as `access` reaches the volume.
+    pub(crate) async fn delete_revision_in(
+        &self,
+        access: &VolumeAccess,
+        link: &LinkId,
+        revision: &RevisionId,
+    ) -> Result<()> {
+        access.check_write(self.sharing.as_ref(), link).await?;
+        self.files
+            .delete_revision(&access.volume.id, link, revision)
+            .await
     }
 
     /// `POST v2/volumes/{id}/files/{id}/revisions/{id}/restore`
@@ -646,10 +732,17 @@ impl FileService {
         links: Vec<LinkId>,
     ) -> Result<Vec<(LinkId, Result<()>)>> {
         ctx.require(Scope::Full)?;
+        let access = self.writable_access(ctx, volume).await?;
+        self.delete_drafts_in(&access, links).await
+    }
+
+    /// Delete draft files as `access` reaches the volume.
+    pub(crate) async fn delete_drafts_in(
+        &self,
+        access: &VolumeAccess,
+        links: Vec<LinkId>,
+    ) -> Result<Vec<(LinkId, Result<()>)>> {
         batch_size(links.len())?;
-        let access =
-            VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume)
-                .await?;
         let mut outcomes = Vec::with_capacity(links.len());
         for link in links {
             let outcome = match access.check_write(self.sharing.as_ref(), &link).await {
@@ -800,6 +893,10 @@ impl FileService {
 
     /// The volume of `link`, if it accepts changes and the caller may
     /// change the link or add below it.
+    async fn writable_access(&self, ctx: &AuthContext, id: &VolumeId) -> Result<VolumeAccess> {
+        VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, id).await
+    }
+
     async fn writable_at(&self, ctx: &AuthContext, id: &VolumeId, link: &LinkId) -> Result<Volume> {
         let access =
             VolumeAccess::resolve_writable(self.drive.as_ref(), self.sharing.as_ref(), ctx, id)

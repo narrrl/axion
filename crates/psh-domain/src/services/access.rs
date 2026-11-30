@@ -12,9 +12,9 @@
 
 use std::collections::HashMap;
 
-use crate::ids::{LinkId, ShareId, VolumeId};
+use crate::ids::{LinkId, SessionUid, ShareId, VolumeId};
 use crate::model::drive::{AlbumEntry, Event, Link, Share, Volume, VolumeState};
-use crate::model::sharing::{Member, OwnShare, ShareKeyPackets};
+use crate::model::sharing::{Member, OwnShare, Role, ShareKeyPackets};
 use crate::pgp;
 use crate::ports::{DriveStore, SharingStore};
 use crate::services::auth::AuthContext;
@@ -27,9 +27,12 @@ pub(crate) struct VolumeAccess {
     /// The caller's memberships of shares on the volume; empty for the
     /// owner.
     memberships: Vec<Member>,
-    /// For a public link's visitor, the shared node; they read below it
-    /// and change nothing.
+    /// For a public link's visitor, the shared node; they read below it.
     visitor_root: Option<LinkId>,
+    /// Whether that visitor's link lets them change what is below it.
+    visitor_writes: bool,
+    /// That visitor's session, recorded on what they make.
+    visitor_session: Option<SessionUid>,
 }
 
 impl VolumeAccess {
@@ -47,6 +50,8 @@ impl VolumeAccess {
                 volume,
                 memberships: Vec::new(),
                 visitor_root: None,
+                visitor_writes: false,
+                visitor_session: None,
             });
         }
         let memberships = sharing.memberships(ctx.user_id(), id).await?;
@@ -57,16 +62,26 @@ impl VolumeAccess {
             volume,
             memberships,
             visitor_root: None,
+            visitor_writes: false,
+            visitor_session: None,
         })
     }
 
-    /// The volume as a public link's visitor reaches it: `root` and below.
-    pub fn visitor(volume: Volume, root: LinkId) -> Self {
+    /// The volume as a public link's visitor reaches it: `root` and below,
+    /// to change only if the link's `role` writes.
+    pub fn visitor(volume: Volume, root: LinkId, role: Role, session: SessionUid) -> Self {
         Self {
             volume,
             memberships: Vec::new(),
             visitor_root: Some(root),
+            visitor_writes: role.can_write(),
+            visitor_session: Some(session),
         }
+    }
+
+    /// The visitor session making a change, recorded on what it makes.
+    pub fn visitor_session(&self) -> Option<&SessionUid> {
+        self.visitor_session.as_ref()
     }
 
     pub fn is_owner(&self) -> bool {
@@ -156,6 +171,7 @@ impl VolumeAccess {
     pub async fn check_write(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
         let reach = self.reach_detail(sharing, link).await?;
         if self.is_owner()
+            || (self.visitor_writes && reach.album.is_none())
             || (reach.album.is_none() && reach.members.iter().any(|m| m.role.can_write()))
         {
             Ok(())
@@ -170,7 +186,9 @@ impl VolumeAccess {
     /// a shared node they were given: only its owner can.
     pub async fn check_change(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<()> {
         self.check_write(sharing, link).await?;
-        if self.memberships.iter().any(|m| &m.root_link_id == link) {
+        if self.memberships.iter().any(|m| &m.root_link_id == link)
+            || self.visitor_root.as_ref() == Some(link)
+        {
             return Err(Error::PermissionDenied(
                 "only the owner can rename, move or trash a shared node".into(),
             ));

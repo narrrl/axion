@@ -120,6 +120,7 @@ impl Services {
             public_links: PublicLinkService::new(
                 arc.clone(),
                 arc.clone(),
+                arc.clone(),
                 drive.clone(),
                 files.clone(),
                 Arc::new(SystemClock),

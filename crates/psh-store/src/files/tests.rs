@@ -94,6 +94,7 @@ pub(crate) async fn fixture() -> Fixture {
 
 pub(crate) fn new_file(parent: &LinkId, n: u8, client: &str) -> NewFile {
     NewFile {
+        visitor_session: None,
         parent_id: parent.clone(),
         name: "name".into(),
         name_hash: hash(n),
@@ -122,6 +123,7 @@ fn block(index: u32, size: i64) -> NewBlock {
 
 fn new_revision(id: RevisionId, current: RevisionId, client: Option<&str>) -> NewRevision {
     NewRevision {
+        visitor_session: None,
         id,
         current,
         client_uid: client.map(str::to_owned),
@@ -508,6 +510,7 @@ async fn folder_size_sums_active_content_below() {
             &f.volume,
             &sub,
             &NewFolder {
+                visitor_session: None,
                 parent_id: f.root.clone(),
                 name: "sub".into(),
                 name_hash: hash(9),
@@ -596,6 +599,7 @@ async fn folders_copy_with_their_active_subtree() {
     let f = fixture().await;
     let folder = LinkId::generate();
     let new_folder = |parent: &LinkId, n: u8| NewFolder {
+        visitor_session: None,
         parent_id: parent.clone(),
         name: "folder".into(),
         name_hash: hash(n),

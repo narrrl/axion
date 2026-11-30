@@ -369,8 +369,9 @@ pub struct CreateFolderRequest {
     pub node_passphrase_signature: String,
     #[serde(rename = "NodeHashKey")]
     pub node_hash_key: String,
-    #[serde(rename = "SignatureEmail", alias = "SignatureAddress")]
-    pub signature_email: String,
+    /// `null` from a public link's anonymous visitor.
+    #[serde(rename = "SignatureEmail", alias = "SignatureAddress", default)]
+    pub signature_email: Option<String>,
     #[serde(rename = "XAttr", default)]
     pub xattr: Option<String>,
 }
@@ -539,7 +540,7 @@ mod tests {
         };
         for field in ["SignatureEmail", "SignatureAddress"] {
             let request: CreateFolderRequest = serde_json::from_value(body(field)).unwrap();
-            assert_eq!(request.signature_email, "a@b.c");
+            assert_eq!(request.signature_email.as_deref(), Some("a@b.c"));
             assert!(request.xattr.is_none());
         }
     }
