@@ -47,6 +47,8 @@ pub struct ConfigSummary {
     pub metrics_enabled: bool,
     pub faults_enabled: bool,
     pub fault_control_enabled: bool,
+    pub trace_export_enabled: bool,
+    pub own_srp_modulus: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -103,6 +105,8 @@ pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Repo
             metrics_enabled: config.metrics.listen.is_some(),
             faults_enabled: config.faults.profile().is_ok_and(|p| p.is_active()),
             fault_control_enabled: config.metrics.listen.is_some() && config.metrics.fault_control,
+            trace_export_enabled: config.telemetry.otlp_endpoint.is_some(),
+            own_srp_modulus: config.auth.srp_modulus.is_some(),
         },
         database: Database {
             engine: stats.database,

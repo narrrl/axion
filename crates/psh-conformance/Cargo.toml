@@ -26,8 +26,13 @@ tokio.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 base64.workspace = true
+bytes.workspace = true
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = "0.14"
 serde_json.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

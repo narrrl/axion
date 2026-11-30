@@ -9,7 +9,14 @@
 //! hyper drops a request's future when its client disconnects, so a request
 //! the client gave up on never reaches the end of [`log_requests`]. A guard
 //! logs and counts it anyway, with status 499 ("client closed request").
+//!
+//! With trace export on ([`export_traces`]), the request span also becomes
+//! an OpenTelemetry server span named `METHOD /route/{template}`, continuing
+//! a W3C `traceparent` from the client or a proxy, with HTTP semantic
+//! convention attributes. The same rule holds there: route templates and
+//! session UIDs, never IDs, names or tokens.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -20,6 +27,8 @@ use axum::middleware::Next;
 use axum::response::Response;
 use psh_wire::Code;
 use tracing::Instrument;
+use tracing::field::Empty;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::extract::{APP_VERSION_HEADER, header};
 use crate::faults::Injected;
@@ -29,6 +38,55 @@ pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Status recorded for a request whose client went away before the answer.
 pub const CLIENT_CLOSED: u16 = 499;
+
+static EXPORT_TRACES: AtomicBool = AtomicBool::new(false);
+
+/// Turn the OpenTelemetry attributes of request spans on. The server calls
+/// it once it has installed a trace exporter; without one, the extra work
+/// would be thrown away.
+pub fn export_traces(on: bool) {
+    EXPORT_TRACES.store(on, Ordering::Relaxed);
+}
+
+fn exporting() -> bool {
+    EXPORT_TRACES.load(Ordering::Relaxed)
+}
+
+/// Reads `traceparent` and `tracestate` for the global propagator.
+struct Headers<'a>(&'a axum::http::HeaderMap);
+
+impl opentelemetry::propagation::Extractor for Headers<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key)?.to_str().ok()
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.0.keys().map(|k| k.as_str()).collect()
+    }
+}
+
+/// Final attributes of a request's server span.
+fn finish_span(span: &tracing::Span, status: u16, code: i64, session: &str, fault: &str) {
+    if !exporting() {
+        return;
+    }
+    span.set_attribute("http.response.status_code", i64::from(status));
+    if code != 0 {
+        span.set_attribute("proton.code", code);
+    }
+    if session != "-" {
+        span.set_attribute("proton.session", session.to_owned());
+    }
+    if fault != "-" {
+        span.set_attribute("psh.fault", fault.to_owned());
+    }
+    // Server spans are errors on 5xx only; 4xx is the client's doing.
+    if status >= 500 {
+        span.set_status(opentelemetry::trace::Status::error(format!(
+            "HTTP {status}"
+        )));
+    }
+}
 
 /// Logs and counts a request dropped before it finished.
 struct Unfinished<'a> {
@@ -60,6 +118,7 @@ impl Drop for Unfinished<'_> {
         });
         let latency_ms = (elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
         let method = self.method;
+        finish_span(&self.span, CLIENT_CLOSED, 0, "-", "-");
         self.span.in_scope(|| {
             tracing::info!(%method, %route, status = CLIENT_CLOSED, latency_ms, "client closed the request")
         });
@@ -93,7 +152,31 @@ pub async fn log_requests(
     let slot = SessionSlot::default();
     request.extensions_mut().insert(slot.clone());
 
-    let span = tracing::info_span!("request", id = %request_id);
+    let span = tracing::info_span!(
+        "request",
+        id = %request_id,
+        otel.name = Empty,
+        otel.kind = Empty
+    );
+    if exporting() {
+        // Recorded only when exporting, so plain logs keep their shape.
+        let name = format!("{method} {}", route.as_deref().unwrap_or(UNMATCHED));
+        span.record("otel.name", name.as_str());
+        span.record("otel.kind", "server");
+        let parent = opentelemetry::global::get_text_map_propagator(|propagator| {
+            propagator.extract(&Headers(request.headers()))
+        });
+        // Without a usable `traceparent` this is an empty context, and the
+        // span starts a trace of its own.
+        let _ = span.set_parent(parent);
+        span.set_attribute("http.request.method", method.as_str().to_owned());
+        if let Some(route) = &route {
+            span.set_attribute("http.route", route.clone());
+        }
+        if app != "-" {
+            span.set_attribute("proton.app_version", app.clone());
+        }
+    }
     let mut unfinished = Unfinished {
         metrics: &metrics,
         method: method.as_str(),
@@ -132,6 +215,7 @@ pub async fn log_requests(
     let fault = fault.unwrap_or("-");
     let session = slot.0.get().map_or("-", String::as_str);
     let latency_ms = (elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    finish_span(&span, status, code.into(), session, fault);
     span.in_scope(|| match &route {
         Some(route) => tracing::info!(
             %method, %route, status, code, latency_ms, %session, %app, %fault, "handled"

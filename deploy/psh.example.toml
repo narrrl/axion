@@ -64,6 +64,16 @@ filter = "info,sqlx=warn,pgp=error"
 # It has no authentication: only on a test instance with a private address.
 # fault_control = false
 
+[telemetry]
+# Export a trace span per request over OTLP/HTTP to this collector (Jaeger,
+# Tempo, the OpenTelemetry Collector, …); spans go to <endpoint>/v1/traces.
+# Unset, nothing is exported. A hosted collector's API key goes into the
+# OTEL_EXPORTER_OTLP_HEADERS environment variable ("key=value,...").
+# otlp_endpoint = "http://127.0.0.1:4318"
+# service_name = "proton-drive-selfhosted"
+# Share of new traces to keep; requests with a traceparent keep its choice.
+# sample_ratio = 1.0
+
 [faults]
 # Fault injection, for testing apps against a slow or failing server. Off by
 # default; never enable it on an instance people rely on. Each fault takes

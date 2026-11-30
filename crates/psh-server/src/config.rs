@@ -20,6 +20,7 @@ pub struct Config {
     pub auth: AuthTtls,
     pub log: LogConfig,
     pub metrics: MetricsConfig,
+    pub telemetry: TelemetryConfig,
     pub faults: FaultsConfig,
 }
 
@@ -166,6 +167,35 @@ pub struct LogConfig {
     pub format: LogFormat,
     /// `tracing` filter directives; `RUST_LOG` overrides.
     pub filter: String,
+}
+
+/// `[telemetry]`: OpenTelemetry trace export.
+///
+/// Each request becomes a server span named after its route template,
+/// continuing a W3C `traceparent` from the client or a reverse proxy. Spans
+/// carry what the request log carries: no IDs, names or tokens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TelemetryConfig {
+    /// OTLP/HTTP collector base URL, e.g. `http://127.0.0.1:4318`; spans go
+    /// to `<endpoint>/v1/traces`. Unset, nothing is exported. Headers, for
+    /// a hosted collector's API key, come from `OTEL_EXPORTER_OTLP_HEADERS`.
+    pub otlp_endpoint: Option<String>,
+    /// `service.name` of the exported spans.
+    pub service_name: String,
+    /// Share of new traces to record, from 0 to 1. A request whose
+    /// `traceparent` says sampled or not keeps that decision.
+    pub sample_ratio: f64,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            otlp_endpoint: None,
+            service_name: "proton-drive-selfhosted".into(),
+            sample_ratio: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -6,3 +6,4 @@ pub mod diagnose;
 pub mod ops;
 pub mod server;
 pub mod size;
+pub mod telemetry;

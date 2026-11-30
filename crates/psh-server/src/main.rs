@@ -10,7 +10,9 @@ use psh_provision::AccountSpec;
 use psh_server::config::{Config, LogFormat};
 use psh_server::server::{self, Services};
 use psh_server::size;
+use psh_server::telemetry::Telemetry;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
 use zeroize::Zeroizing;
 
 #[derive(Debug, Parser)]
@@ -121,10 +123,17 @@ enum TotpCommand {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let config = Config::load(cli.config.as_deref()).context("loading configuration")?;
-    init_logging(&config, matches!(cli.command, Command::Serve));
+    let telemetry = init_logging(&config, matches!(cli.command, Command::Serve))?;
 
     match cli.command {
-        Command::Serve => serve(config).await,
+        Command::Serve => {
+            let result = serve(config).await;
+            if let Some(telemetry) = telemetry {
+                // Flushing blocks on the exporter's HTTP request.
+                tokio::task::spawn_blocking(move || telemetry.shutdown()).await?;
+            }
+            result
+        }
         Command::Config => {
             println!("{config:#?}");
             Ok(())
@@ -151,7 +160,9 @@ async fn diagnose(config: Config, output: Option<PathBuf>) -> anyhow::Result<()>
     Ok(())
 }
 
-fn init_logging(config: &Config, serving: bool) {
+/// Log to standard error, and export traces when serving with
+/// `[telemetry]` set.
+fn init_logging(config: &Config, serving: bool) -> anyhow::Result<Option<Telemetry>> {
     // rPGP warns about packet re-encoding while generating keys; that is
     // noise for an operator creating an account.
     let default = if serving {
@@ -160,13 +171,25 @@ fn init_logging(config: &Config, serving: bool) {
         "warn,pgp=error"
     };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr);
-    match config.log.format {
-        LogFormat::Json => builder.json().flatten_event(true).init(),
-        LogFormat::Pretty => builder.compact().init(),
+    let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    let fmt = match config.log.format {
+        LogFormat::Json => fmt.json().flatten_event(true).boxed(),
+        LogFormat::Pretty => fmt.compact().boxed(),
+    };
+    let telemetry = if serving {
+        Telemetry::new(&config.telemetry)?
+    } else {
+        None
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt)
+        .with(telemetry.as_ref().map(Telemetry::layer))
+        .init();
+    if telemetry.is_some() {
+        tracing::info!("exporting traces over OTLP");
     }
+    Ok(telemetry)
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {

@@ -16,7 +16,8 @@ Why:
 - **Diagnostics.** Every request is logged server-side with route, status,
   Proton code, latency and session, so client bugs become visible.
 - **Performance work.** A controllable server on the LAN instead of a remote
-  one; fault-injection profiles are planned.
+  one, with fault-injection profiles, Prometheus metrics and OpenTelemetry
+  traces.
 - **Search and other extras** under an `x/v1/` extension namespace that apps
   detect at runtime.
 - **Self-hosting.** Your data stays end-to-end encrypted: the server stores

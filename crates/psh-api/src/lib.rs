@@ -19,5 +19,6 @@ pub mod state;
 
 pub use faults::{FaultProfile, Faults};
 pub use metrics::{Metrics, metrics_router};
+pub use observe::export_traces;
 pub use routes::router;
 pub use state::{AppState, ServerInfo};

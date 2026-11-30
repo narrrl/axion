@@ -309,7 +309,18 @@ share passphrase and the shared node's passphrase and name
   they are off by default and only for a metrics address nobody else can
   reach.
 
-Planned: OpenTelemetry export.
+- With `[telemetry] otlp_endpoint` set, `psh serve` exports traces over
+  OTLP/HTTP (`psh-server/src/telemetry.rs`). Each request's span becomes a
+  server span named `METHOD /route/{template}` that continues a W3C
+  `traceparent` from the client or a reverse proxy, with
+  `http.request.method`, `http.route`, `http.response.status_code`,
+  `proton.code`, `proton.session`, `proton.app_version`, `psh.fault` and the
+  request `id` of its log line. 5xx marks a span as an error. Sampling is
+  parent-based with `sample_ratio` for new traces. Batches leave on the
+  exporter's own thread, so a slow or absent collector never holds up a
+  request, and the last batch is flushed on shutdown. Without an endpoint,
+  `psh_api::export_traces` stays off and request spans carry no
+  OpenTelemetry fields.
 
 ## Extensions
 
