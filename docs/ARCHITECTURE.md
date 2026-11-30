@@ -36,7 +36,7 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
 | `psh-srp` | Server side of Proton's SRP-6a variant, and the signed modulus. | num-bigint, sha2 |
 | `psh-domain` | Entities, **ports** (storage and clock traits) and **services** (use cases). Knows nothing about HTTP or SQL. | psh-srp |
 | `psh-store` | SQLite adapter for the ports (sqlx, WAL, migrations in `migrations/`). | psh-domain |
-| `psh-blobs` | Block payload storage: files on disk (one per block, atomic rename), or memory for tests. | psh-domain |
+| `psh-blobs` | Block payload storage: files on disk (one per block, atomic rename), objects in an S3-compatible bucket (`object_store`), or memory for tests. | psh-domain |
 | `psh-provision` | Generates a new account's key material locally with rPGP and the SDK's own derivation functions. | proton-sdk |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
@@ -161,8 +161,21 @@ file's content key.
 ### Block storage
 
 Metadata lives in SQLite (`blocks`); payloads live in the blob store under
-`blob_id`, in `<data_dir>/blocks/<aa>/<sha256(id)>`. An uploaded block's
-blob is its own ID; a copied file's blocks share the original's blobs.
+`blob_id`, in `<data_dir>/blocks/<aa>/<sha256(id)>`, or with
+`[storage.s3]` as objects `<prefix>/<aa>/<sha256(id)>` in an S3-compatible
+bucket (AWS, MinIO, Garage, SeaweedFS). An uploaded block's blob is its own
+ID; a copied file's blocks share the original's blobs.
+
+The S3 store checks at startup that it can list the bucket, so a wrong
+endpoint, bucket or key stops the server instead of failing the first
+upload. Requests time out after `timeout` (30 s) and transient failures
+are retried with backoff for up to a minute. An S3 `PUT` replaces an
+object whole, so an interrupted upload never leaves a partial block. S3
+deletes do not report whether the object existed, so the store asks with a
+`HEAD` first. Credentials fall back to the `AWS_*` environment variables
+and are never printed. `s3.rs` in the conformance suite runs an SDK
+upload, download and delete against a real bucket when one is configured
+(ignored otherwise).
 
 Storage URLs are `<base>/storage/blocks/{id}`, served outside `drive/`
 with no session: the `pm-storage-token` is an HMAC grant

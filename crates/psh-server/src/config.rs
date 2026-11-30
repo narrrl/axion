@@ -40,8 +40,71 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StorageConfig {
-    /// Holds `psh.sqlite` and `blocks/`, the encrypted block payloads.
+    /// Holds `psh.sqlite`, and `blocks/`, the encrypted block payloads,
+    /// unless `s3` is set.
     pub data_dir: PathBuf,
+    /// Keep block payloads in an S3-compatible bucket instead of
+    /// `data_dir/blocks`. The database stays in `data_dir`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub s3: Option<S3Config>,
+}
+
+/// `[storage.s3]`. Unset credentials and region fall back to the `AWS_*`
+/// environment variables; prefer those (or
+/// `PSH_STORAGE__S3__SECRET_ACCESS_KEY`) to writing the secret into the
+/// file.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3Config {
+    pub bucket: String,
+    /// For MinIO, Garage and other non-AWS stores, e.g.
+    /// `http://127.0.0.1:9000`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    /// Objects go under this prefix.
+    #[serde(default = "S3Config::default_prefix")]
+    pub prefix: String,
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+    #[serde(default)]
+    pub secret_access_key: Option<String>,
+    /// Allow a plain `http://` endpoint.
+    #[serde(default)]
+    pub allow_http: bool,
+    /// Per request.
+    #[serde(with = "humantime_serde", default = "S3Config::default_timeout")]
+    pub timeout: Duration,
+}
+
+impl S3Config {
+    fn default_prefix() -> String {
+        "blocks".into()
+    }
+
+    fn default_timeout() -> Duration {
+        Duration::from_secs(30)
+    }
+
+    pub fn settings(&self) -> psh_blobs::S3Settings {
+        psh_blobs::S3Settings {
+            bucket: self.bucket.clone(),
+            endpoint: self.endpoint.clone(),
+            region: self.region.clone(),
+            prefix: self.prefix.clone(),
+            access_key_id: self.access_key_id.clone(),
+            secret_access_key: self.secret_access_key.clone(),
+            allow_http: self.allow_http,
+            timeout: self.timeout,
+        }
+    }
+}
+
+impl std::fmt::Debug for S3Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.settings().fmt(f)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +321,7 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("./data"),
+            s3: None,
         }
     }
 }
@@ -400,6 +464,24 @@ mod tests {
         let mut config = Config::default();
         config.faults.throttle.rate = 1.5;
         assert!(config.faults.profile().is_err());
+    }
+
+    #[test]
+    fn s3_storage_parses_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("psh.toml");
+        std::fs::write(
+            &path,
+            "[storage.s3]\nbucket = \"drive\"\nendpoint = \"http://127.0.0.1:9000\"\nallow_http = true\nsecret_access_key = \"hunter2\"\n",
+        )
+        .unwrap();
+        let config = Config::load(Some(&path)).unwrap();
+        let s3 = config.storage.s3.as_ref().unwrap();
+        assert_eq!(s3.bucket, "drive");
+        assert_eq!(s3.prefix, "blocks");
+        assert_eq!(s3.timeout, Duration::from_secs(30));
+        assert!(!format!("{config:?}").contains("hunter2"));
+        assert!(Config::default().storage.s3.is_none());
     }
 
     #[test]

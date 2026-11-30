@@ -58,19 +58,34 @@ pub struct Database {
     pub file_bytes: Option<u64>,
 }
 
-/// What the blob store holds on disk. Compared with `blocks.bytes` and
+/// What the blob store holds. Compared with `blocks.bytes` and
 /// `orphan_blobs`, it shows payloads the database lost track of.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Blobs {
+    /// `filesystem` or `s3`.
+    pub backend: &'static str,
+    /// Files, or objects under the bucket prefix.
     pub files: u64,
     pub bytes: u64,
 }
 
 pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Report> {
     let stats = services.diagnostics.instance_stats().await?;
-    let blocks = config.blocks_path();
-    let blobs = tokio::task::spawn_blocking(move || walk(&blocks)).await??;
+    let blobs = match &config.storage.s3 {
+        Some(s3) => {
+            let usage = psh_blobs::ObjectBlobs::s3(&s3.settings())?.usage().await?;
+            Blobs {
+                backend: "s3",
+                files: usage.objects,
+                bytes: usage.bytes,
+            }
+        }
+        None => {
+            let blocks = config.blocks_path();
+            tokio::task::spawn_blocking(move || walk(&blocks)).await??
+        }
+    };
     Ok(Report {
         server: "proton-drive-selfhosted",
         version: env!("CARGO_PKG_VERSION"),
@@ -104,7 +119,11 @@ pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Repo
 /// Count the files under `root` and their bytes. A missing directory is an
 /// empty store.
 fn walk(root: &Path) -> std::io::Result<Blobs> {
-    let mut blobs = Blobs { files: 0, bytes: 0 };
+    let mut blobs = Blobs {
+        backend: "filesystem",
+        files: 0,
+        bytes: 0,
+    };
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let entries = match std::fs::read_dir(&dir) {

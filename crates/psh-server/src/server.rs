@@ -80,7 +80,17 @@ impl Services {
             .await?
             .try_into()
             .map_err(|_| anyhow::anyhow!("instance_meta.storage_token_key is corrupt"))?;
-        let blobs = Arc::new(psh_blobs::FsBlobs::open(config.blocks_path()).await?);
+        let blobs: Arc<dyn psh_domain::ports::BlobStore> = match &config.storage.s3 {
+            Some(s3) => {
+                let blobs = psh_blobs::ObjectBlobs::s3(&s3.settings())?;
+                blobs.check().await.map_err(|error| {
+                    anyhow::anyhow!("storage.s3: cannot reach the bucket: {error}")
+                })?;
+                tracing::info!(bucket = %s3.bucket, "block payloads in S3");
+                Arc::new(blobs)
+            }
+            None => Arc::new(psh_blobs::FsBlobs::open(config.blocks_path()).await?),
+        };
 
         let faults = Faults::new(config.faults.profile()?);
         if faults.is_active() {

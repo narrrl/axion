@@ -21,6 +21,18 @@ shutdown_grace = "10s"
 # one is harmless.
 data_dir = "./data"
 
+# Keep block payloads in an S3-compatible bucket instead of data_dir/blocks.
+# The database stays in data_dir. Credentials and region fall back to the
+# AWS_* environment variables; prefer those (or
+# PSH_STORAGE__S3__SECRET_ACCESS_KEY) to putting the secret here.
+# [storage.s3]
+# bucket = "drive"
+# endpoint = "http://127.0.0.1:9000"   # MinIO, Garage, ...; omit for AWS
+# region = "us-east-1"
+# prefix = "blocks"
+# allow_http = false
+# timeout = "30s"
+
 [instance]
 # Default address domain for `psh user create` and the TOTP issuer label.
 domain = "drive.example.org"

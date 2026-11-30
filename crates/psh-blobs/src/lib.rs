@@ -1,6 +1,8 @@
 //! Block payload storage: adapters for the `psh-domain` [`BlobStore`] port.
 //!
 //! - [`FsBlobs`] keeps each block in its own file under a data directory.
+//! - [`ObjectBlobs`] keeps each block as an object in an S3-compatible
+//!   bucket (AWS, MinIO, Garage, Ceph and the like).
 //! - [`MemoryBlobs`] keeps them in a map, for tests.
 //!
 //! Payloads are encrypted by clients and opaque here.
@@ -17,6 +19,10 @@ use psh_domain::ports::BlobStore;
 use psh_domain::{Error, Result};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+
+mod object;
+
+pub use object::{ObjectBlobs, S3Settings, Usage};
 
 /// Blocks as files: `<root>/<aa>/<sha256(id) in hex>`.
 ///
@@ -44,9 +50,15 @@ impl FsBlobs {
     }
 
     fn path(&self, id: &BlockId) -> PathBuf {
-        let name = hex::encode(Sha256::digest(id.as_str().as_bytes()));
+        let name = blob_name(id);
         self.root.join(&name[..2]).join(name)
     }
+}
+
+/// A block's name in a store: SHA-256 of its ID, in hex. It keeps IDs out of
+/// file and object names and spreads names evenly over prefixes.
+fn blob_name(id: &BlockId) -> String {
+    hex::encode(Sha256::digest(id.as_str().as_bytes()))
 }
 
 #[async_trait]
@@ -137,7 +149,7 @@ impl BlobStore for MemoryBlobs {
 mod tests {
     use super::*;
 
-    async fn round_trip(store: &dyn BlobStore) {
+    pub(crate) async fn round_trip(store: &dyn BlobStore) {
         let id = BlockId::generate();
         assert_eq!(store.get(&id).await.unwrap(), None);
         store.put(&id, Bytes::from_static(b"first")).await.unwrap();
