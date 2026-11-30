@@ -46,6 +46,7 @@ base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 figment = { version = "0.10", features = ["toml", "env"] }
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.3"
 hex = "0.4"
 hmac = "0.12"

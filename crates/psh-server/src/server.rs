@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use psh_api::state::Health;
-use psh_api::{AppState, Metrics, ServerInfo};
+use psh_api::{AppState, Faults, Metrics, ServerInfo};
 use psh_domain::ids::random_bytes;
 use psh_domain::services::account::AccountService;
 use psh_domain::services::admin::AdminService;
@@ -51,6 +51,8 @@ pub struct Services {
     pub admin: AdminService,
     /// Request metrics the API records and `/metrics` serves.
     pub metrics: Metrics,
+    /// The configured fault profile; inactive unless `[faults]` sets one.
+    pub faults: Faults,
     public_url: Option<Arc<str>>,
 }
 
@@ -77,6 +79,11 @@ impl Services {
             .try_into()
             .map_err(|_| anyhow::anyhow!("instance_meta.storage_token_key is corrupt"))?;
         let blobs = Arc::new(psh_blobs::FsBlobs::open(config.blocks_path()).await?);
+
+        let faults = Faults::new(config.faults.profile()?);
+        if faults.is_active() {
+            tracing::warn!(profile = ?faults.profile(), "fault injection is on");
+        }
 
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
@@ -125,6 +132,7 @@ impl Services {
             search_indexes: SearchIndexService::new(arc.clone(), blobs, Arc::new(SystemClock)),
             diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
             metrics: Metrics::default(),
+            faults,
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
             accounts: AccountService::new(shared.clone()),
@@ -149,6 +157,7 @@ impl Services {
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
             metrics: self.metrics.clone(),
+            faults: self.faults.clone(),
         })
     }
 

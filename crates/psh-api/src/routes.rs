@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::error::ApiError;
 use crate::extract::app_version;
+use crate::faults::{FaultLayer, inject};
 use crate::observe::log_requests;
 use crate::state::AppState;
 
@@ -37,11 +38,25 @@ pub fn router(state: AppState) -> Router {
         .merge(ext::routes())
         .fallback(not_implemented)
         .method_not_allowed_fallback(not_implemented)
-        .layer(middleware::from_fn(require_app_version));
+        .layer(middleware::from_fn(require_app_version))
+        .layer(middleware::from_fn_with_state(
+            FaultLayer {
+                faults: state.faults.clone(),
+                storage: false,
+            },
+            inject,
+        ));
+    let storage = storage::routes().layer(middleware::from_fn_with_state(
+        FaultLayer {
+            faults: state.faults.clone(),
+            storage: true,
+        },
+        inject,
+    ));
 
     Router::new()
         .merge(ext::health_routes())
-        .merge(storage::routes())
+        .merge(storage)
         .merge(api)
         .layer(middleware::from_fn_with_state(
             state.metrics.clone(),

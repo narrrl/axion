@@ -44,6 +44,7 @@ struct Registry {
     latency: BTreeMap<String, Histogram>,
     request_bytes: BTreeMap<String, u64>,
     response_bytes: BTreeMap<String, u64>,
+    faults: BTreeMap<&'static str, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +76,8 @@ pub struct Observation<'a> {
     pub request_bytes: Option<u64>,
     /// `Content-Length` of the response, when it had one.
     pub response_bytes: Option<u64>,
+    /// The fault injected into this request, if any.
+    pub fault: Option<&'static str>,
 }
 
 impl Metrics {
@@ -104,6 +107,9 @@ impl Metrics {
                 .request_bytes
                 .entry(observation.route.to_owned())
                 .or_default() += bytes;
+        }
+        if let Some(fault) = observation.fault {
+            *registry.faults.entry(fault).or_default() += 1;
         }
         if let Some(bytes) = observation.response_bytes.filter(|b| *b > 0) {
             *registry
@@ -183,6 +189,20 @@ impl Metrics {
             header(&mut out, name, "counter", help);
             for (route, total) in bytes {
                 let _ = writeln!(out, "{name}{{route=\"{}\"}} {total}", escape(route));
+            }
+        }
+        if !registry.faults.is_empty() {
+            header(
+                &mut out,
+                "psh_faults_injected_total",
+                "counter",
+                "Faults injected by the configured fault profile.",
+            );
+            for (fault, count) in &registry.faults {
+                let _ = writeln!(
+                    out,
+                    "psh_faults_injected_total{{fault=\"{fault}\"}} {count}"
+                );
             }
         }
         out
@@ -292,6 +312,7 @@ mod tests {
             elapsed: Duration::from_millis(millis),
             request_bytes: None,
             response_bytes: Some(10),
+            fault: None,
         });
     }
 

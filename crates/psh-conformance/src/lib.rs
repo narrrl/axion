@@ -99,7 +99,19 @@ impl Instance {
 
     /// Sign in a single-password account and unlock its keys.
     pub async fn sign_in(&self, username: &str, password: &str) -> login::Unlocked {
-        let step = login::begin(self.client_config(), username, password, None)
+        self.sign_in_with(self.client_config(), username, password)
+            .await
+    }
+
+    /// As [`sign_in`](Self::sign_in), with a client configuration of the
+    /// test's own, e.g. one that retries.
+    pub async fn sign_in_with(
+        &self,
+        config: ProtonClientConfiguration,
+        username: &str,
+        password: &str,
+    ) -> login::Unlocked {
+        let step = login::begin(config, username, password, None)
             .await
             .expect("begin sign-in");
         let Step::Unlock(pending) = step else {
@@ -110,7 +122,19 @@ impl Instance {
 
     /// A signed-in Drive client for `username`, as an app builds one.
     pub async fn drive(&self, username: &str, password: &str) -> ProtonDriveClient {
-        let unlocked = self.sign_in(username, password).await;
+        self.drive_with(self.client_config(), username, password)
+            .await
+    }
+
+    /// As [`drive`](Self::drive), with a client configuration of the test's
+    /// own.
+    pub async fn drive_with(
+        &self,
+        config: ProtonClientConfiguration,
+        username: &str,
+        password: &str,
+    ) -> ProtonDriveClient {
+        let unlocked = self.sign_in_with(config, username, password).await;
         ProtonDriveClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases)
     }
 }

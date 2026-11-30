@@ -40,3 +40,19 @@ filter = "info,sqlx=warn,pgp=error"
 # (loopback or an internal network): the counters describe the whole
 # instance. Unset, no metrics listener runs.
 # listen = "127.0.0.1:9464"
+
+[faults]
+# Fault injection, for testing apps against a slow or failing server. Off by
+# default; never enable it on an instance people rely on. Each fault takes
+# { rate = 0.05 } (random share of requests; add `seed` for reproducible runs)
+# or { every = 10 } (the first request and every 10th after it).
+# latency = "wifi"                # off, lan, wifi, mobile, or { base = "50ms", jitter = "20ms" }
+# unavailable = { rate = 0.01 }   # 503 with Retry-After
+# throttle = { rate = 0.05 }      # 429 with Retry-After
+# retry_after = "1s"
+# expire_token = { every = 50 }   # 401, as if the access token expired
+# stall = { rate = 0.01 }         # handle the request, answer after stall_for
+# stall_for = "30s"
+# drop_response = { rate = 0.01 } # handle the request, then break the response
+# storage = true                  # also on block uploads and downloads
+# seed = 42

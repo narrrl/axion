@@ -13,6 +13,7 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+psh-api.workspace = true
 psh-domain.workspace = true
 psh-provision.workspace = true
 psh-server.workspace = true

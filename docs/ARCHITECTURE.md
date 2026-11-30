@@ -258,9 +258,22 @@ share passphrase and the shared node's passphrase and name
   over ordered maps: label sets are bounded by the route table, and the
   lock is held for a few map updates per request.
 
-Planned: OpenTelemetry export, and fault-injection
-profiles (latency presets, 429/503 with `Retry-After`, token expiry, event
-delays) that mirror the proton-drive-linux simulation's fault catalogue.
+- Requests whose client hangs up are dropped by hyper mid-handler; a guard
+  in the request log still logs and counts them, as status 499.
+- Fault injection (`[faults]`, off by default) sits between the request
+  log and the handlers (`psh_api::faults`): latency presets (`lan`, `wifi`,
+  `mobile`, or a base and jitter), `503` and `429` with `Retry-After`,
+  `401` on authenticated requests (never on `auth/v4/refresh`), a `stall`
+  that answers late after the handler ran, and `drop_response`, which
+  applies the change and breaks the response. Each fires at a random
+  `rate` (reproducible with `seed`) or on the first eligible request and
+  every `every`th after it. The request log names the fault and
+  `psh_faults_injected_total` counts it. `Services::faults` can replace the
+  profile while the server runs, which the conformance tests use to sign in
+  cleanly first.
+
+Planned: OpenTelemetry export, and switching fault profiles at runtime
+through the metrics listener.
 
 ## Extensions
 

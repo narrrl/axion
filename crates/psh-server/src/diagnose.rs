@@ -45,6 +45,7 @@ pub struct ConfigSummary {
     pub default_quota: String,
     pub log_format: String,
     pub metrics_enabled: bool,
+    pub faults_enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +85,7 @@ pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Repo
             default_quota: config.instance.default_quota.clone(),
             log_format: format!("{:?}", config.log.format).to_lowercase(),
             metrics_enabled: config.metrics.listen.is_some(),
+            faults_enabled: config.faults.profile().is_ok_and(|p| p.is_active()),
         },
         database: Database {
             engine: stats.database,

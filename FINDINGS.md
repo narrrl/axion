@@ -284,3 +284,33 @@ the apps may hit the same overflow on threads with a small stack (spawned
 threads, `spawn_blocking`, GTK callbacks). Options: `opt-level = 1` for the
 SDK crates in the apps' dev profile, larger thread stacks, or boxing the
 recursive futures in the SDK.
+
+### The SDK retries a timed-out write, which can turn success into a conflict
+
+Seen in M8 with the `stall` fault. proton-sdk 0.12.11 retries a failed send
+when it is a timeout, a connect failure, or (for reads only) any request
+failure (`is_retryable_error` in `http.rs`). A timeout is retried for writes
+too. When the server applied a `POST` but answered after the client's
+`request_timeout`, the retry hits the server's own result: creating a folder
+comes back as `2500 AlreadyExists`, with `ConflictLinkID` naming the folder the
+first attempt made. `faults.rs::a_timed_out_creation_still_creates_the_folder_once`
+reproduces it with a 500 ms timeout and a 1.5 s stall.
+
+The same happens on real Proton whenever a write is slow (large batches, a
+loaded backend, a mobile link). Fixed on the SDK branch: a timed-out write is
+no longer retried unless the connection was never made, so the app sees the
+timeout and can check what happened. Apps should treat a timeout on a write
+as "unknown outcome", and a `2500` right after a retry as possibly their own
+change.
+
+### A client that hangs up cancels the request on the server
+
+Seen in M8. hyper drops a request's future when its client disconnects, so
+the handler stops at its next `.await`. Each port method is one transaction,
+so the database stays consistent, but a service that makes several calls can
+stop between them: `SearchIndexService::put` writes the blob, then the row, so
+a cancelled put can leave a blob nothing points to. `psh diagnose` shows such
+leaks as blob store bytes above `blocks.bytes` plus index sizes. The request
+log used to lose these requests entirely; it now counts them as status 499
+("client closed request"). Long multi-step services should either finish in a
+spawned task or record what to clean up before their first write.

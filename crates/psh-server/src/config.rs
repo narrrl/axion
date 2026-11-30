@@ -5,8 +5,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::{Context, bail};
 use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
+use psh_api::faults::{FaultProfile, Latency, Trigger};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -18,6 +20,7 @@ pub struct Config {
     pub auth: AuthTtls,
     pub log: LogConfig,
     pub metrics: MetricsConfig,
+    pub faults: FaultsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +85,122 @@ pub struct MetricsConfig {
     /// `127.0.0.1:9464`. Unset, no metrics listener runs. Keep it off the
     /// public API address: the counters describe the whole instance.
     pub listen: Option<SocketAddr>,
+}
+
+/// Fault injection, for testing apps against a slow or failing server.
+/// Everything is off by default. Never enable it on an instance people rely
+/// on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FaultsConfig {
+    /// `"off"`, `"lan"`, `"wifi"`, `"mobile"`, or
+    /// `{ base = "50ms", jitter = "20ms" }`.
+    pub latency: LatencyConfig,
+    /// Answer `503` with `Retry-After`.
+    pub unavailable: TriggerConfig,
+    /// Answer `429` with `Retry-After`.
+    pub throttle: TriggerConfig,
+    /// The `Retry-After` for `503` and `429`, in whole seconds.
+    #[serde(with = "humantime_serde")]
+    pub retry_after: Duration,
+    /// Answer `401` to authenticated requests, as if the token had expired.
+    pub expire_token: TriggerConfig,
+    /// Handle the request, then wait `stall_for` before answering.
+    pub stall: TriggerConfig,
+    #[serde(with = "humantime_serde")]
+    pub stall_for: Duration,
+    /// Handle the request, then break the response body.
+    pub drop_response: TriggerConfig,
+    /// Also inject on block uploads and downloads.
+    pub storage: bool,
+    /// Seed for random triggers and jitter, for reproducible runs.
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum LatencyConfig {
+    Preset(String),
+    Custom {
+        #[serde(with = "humantime_serde")]
+        base: Duration,
+        #[serde(with = "humantime_serde", default)]
+        jitter: Duration,
+    },
+}
+
+/// Fires at random for `rate` of requests (`0.0` to `1.0`), or, when
+/// `every` is set, on the first request and every `every`th after it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct TriggerConfig {
+    pub rate: f64,
+    pub every: u64,
+}
+
+impl Default for FaultsConfig {
+    fn default() -> Self {
+        Self {
+            latency: LatencyConfig::Preset("off".into()),
+            unavailable: TriggerConfig::default(),
+            throttle: TriggerConfig::default(),
+            retry_after: Duration::from_secs(1),
+            expire_token: TriggerConfig::default(),
+            stall: TriggerConfig::default(),
+            stall_for: Duration::from_secs(30),
+            drop_response: TriggerConfig::default(),
+            storage: true,
+            seed: None,
+        }
+    }
+}
+
+impl FaultsConfig {
+    pub fn profile(&self) -> anyhow::Result<FaultProfile> {
+        let latency = match &self.latency {
+            LatencyConfig::Preset(name) => match name.as_str() {
+                "off" => Latency::default(),
+                "lan" => Latency::LAN,
+                "wifi" => Latency::WIFI,
+                "mobile" => Latency::MOBILE,
+                other => bail!(
+                    "faults.latency: unknown preset {other:?}; use off, lan, wifi, mobile or {{ base, jitter }}"
+                ),
+            },
+            LatencyConfig::Custom { base, jitter } => Latency {
+                base: *base,
+                jitter: *jitter,
+            },
+        };
+        Ok(FaultProfile {
+            latency,
+            unavailable: self.unavailable.trigger().context("faults.unavailable")?,
+            throttle: self.throttle.trigger().context("faults.throttle")?,
+            retry_after: self.retry_after,
+            expire_token: self.expire_token.trigger().context("faults.expire_token")?,
+            stall: self.stall.trigger().context("faults.stall")?,
+            stall_for: self.stall_for,
+            drop_response: self
+                .drop_response
+                .trigger()
+                .context("faults.drop_response")?,
+            storage: self.storage,
+            seed: self.seed,
+        })
+    }
+}
+
+impl TriggerConfig {
+    fn trigger(&self) -> anyhow::Result<Trigger> {
+        if !(0.0..=1.0).contains(&self.rate) {
+            bail!("rate must be between 0.0 and 1.0, got {}", self.rate);
+        }
+        Ok(match (self.every, self.rate) {
+            (0, 0.0) => Trigger::Never,
+            (0, rate) => Trigger::Rate(rate),
+            (every, _) => Trigger::Every(every),
+        })
+    }
 }
 
 impl Default for ServerConfig {
@@ -168,6 +287,40 @@ mod tests {
         assert_eq!(config.server.listen.port(), 9000);
         assert_eq!(config.auth.access_token_ttl, Duration::from_secs(300));
         assert_eq!(config.instance.domain, "localhost");
+    }
+
+    #[test]
+    fn fault_profiles_parse_presets_and_custom_latency() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("psh.toml");
+        std::fs::write(
+            &path,
+            "[faults]\nlatency = \"wifi\"\nthrottle = { every = 4 }\nunavailable = { rate = 0.1 }\n",
+        )
+        .unwrap();
+        let profile = Config::load(Some(&path)).unwrap().faults.profile().unwrap();
+        assert_eq!(profile.latency, Latency::WIFI);
+        assert_eq!(profile.throttle, Trigger::Every(4));
+        assert_eq!(profile.unavailable, Trigger::Rate(0.1));
+        assert_eq!(profile.expire_token, Trigger::Never);
+        assert!(profile.is_active());
+
+        std::fs::write(&path, "[faults]\nlatency = { base = \"50ms\" }\n").unwrap();
+        let profile = Config::load(Some(&path)).unwrap().faults.profile().unwrap();
+        assert_eq!(profile.latency.base, Duration::from_millis(50));
+        assert_eq!(profile.latency.jitter, Duration::ZERO);
+
+        assert!(!Config::default().faults.profile().unwrap().is_active());
+    }
+
+    #[test]
+    fn bad_fault_settings_are_errors() {
+        let mut config = Config::default();
+        config.faults.latency = LatencyConfig::Preset("dialup".into());
+        assert!(config.faults.profile().is_err());
+        let mut config = Config::default();
+        config.faults.throttle.rate = 1.5;
+        assert!(config.faults.profile().is_err());
     }
 
     #[test]

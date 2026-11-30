@@ -5,6 +5,10 @@
 //! Proton code, latency, session UID and app version. Matched paths are
 //! logged as route templates (`/core/v4/addresses/{id}`), unmatched ones with
 //! ID-like segments redacted, so IDs, tokens and bodies stay out of logs.
+//!
+//! hyper drops a request's future when its client disconnects, so a request
+//! the client gave up on never reaches the end of [`log_requests`]. A guard
+//! logs and counts it anyway, with status 499 ("client closed request").
 
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -18,9 +22,49 @@ use psh_wire::Code;
 use tracing::Instrument;
 
 use crate::extract::{APP_VERSION_HEADER, header};
+use crate::faults::Injected;
 use crate::metrics::{Metrics, Observation, UNMATCHED};
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// Status recorded for a request whose client went away before the answer.
+pub const CLIENT_CLOSED: u16 = 499;
+
+/// Logs and counts a request dropped before it finished.
+struct Unfinished<'a> {
+    metrics: &'a Metrics,
+    method: &'a str,
+    route: Option<&'a str>,
+    started: Instant,
+    request_bytes: Option<u64>,
+    span: tracing::Span,
+    done: bool,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let elapsed = self.started.elapsed();
+        let route = self.route.unwrap_or(UNMATCHED);
+        self.metrics.record(&Observation {
+            method: self.method,
+            route,
+            status: CLIENT_CLOSED,
+            code: 0,
+            elapsed,
+            request_bytes: self.request_bytes,
+            response_bytes: None,
+            fault: None,
+        });
+        let latency_ms = (elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        let method = self.method;
+        self.span.in_scope(|| {
+            tracing::info!(%method, %route, status = CLIENT_CLOSED, latency_ms, "client closed the request")
+        });
+    }
+}
 
 /// Filled in by the session extractor so the log line can name the session.
 #[derive(Debug, Clone, Default)]
@@ -50,7 +94,18 @@ pub async fn log_requests(
     request.extensions_mut().insert(slot.clone());
 
     let span = tracing::info_span!("request", id = %request_id);
+    let mut unfinished = Unfinished {
+        metrics: &metrics,
+        method: method.as_str(),
+        route: route.as_deref(),
+        started,
+        request_bytes,
+        span: span.clone(),
+        done: false,
+    };
     let mut response = next.run(request).instrument(span.clone()).await;
+    unfinished.done = true;
+    drop(unfinished);
 
     let status = response.status().as_u16();
     // Error responses tag their Proton code; a success without one is 1000.
@@ -59,6 +114,10 @@ pub async fn log_requests(
         None if response.status().is_success() => Code::SUCCESS.0,
         None => 0,
     };
+    let fault = response
+        .extensions()
+        .get::<Injected>()
+        .map(|i| i.0.as_str());
     let elapsed = started.elapsed();
     metrics.record(&Observation {
         method: method.as_str(),
@@ -68,12 +127,14 @@ pub async fn log_requests(
         elapsed,
         request_bytes,
         response_bytes: content_length(response.headers()),
+        fault,
     });
+    let fault = fault.unwrap_or("-");
     let session = slot.0.get().map_or("-", String::as_str);
     let latency_ms = (elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
     span.in_scope(|| match &route {
         Some(route) => tracing::info!(
-            %method, %route, status, code, latency_ms, %session, %app, "handled"
+            %method, %route, status, code, latency_ms, %session, %app, %fault, "handled"
         ),
         None => tracing::warn!(
             %method, %path, status, latency_ms, %app, "unimplemented endpoint"

@@ -54,4 +54,6 @@ pub struct AppState {
     pub health: Option<Arc<dyn Health>>,
     /// Where the request log records each request for `/metrics`.
     pub metrics: crate::metrics::Metrics,
+    /// Faults to inject; inactive by default.
+    pub faults: crate::faults::Faults,
 }
