@@ -430,14 +430,16 @@ impl DriveService {
         Ok(outcomes)
     }
 
-    /// `GET volumes/{id}/events/latest`
+    /// `GET volumes/{id}/events/latest`, for the owner and for members of
+    /// shares on the volume.
     pub async fn latest_event(&self, ctx: &AuthContext, volume: &VolumeId) -> Result<EventId> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
-        self.latest(&volume.id).await
+        let access = self.access(ctx, volume).await?;
+        self.latest(&access.volume.id).await
     }
 
-    /// `GET v2/volumes/{id}/events/{cursor}`
+    /// `GET v2/volumes/{id}/events/{cursor}`. A member sees only changes
+    /// within their reach; the cursor still moves past the rest.
     pub async fn events(
         &self,
         ctx: &AuthContext,
@@ -445,7 +447,8 @@ impl DriveService {
         cursor: &EventId,
     ) -> Result<EventPage> {
         ctx.require(Scope::Full)?;
-        let volume = self.own_volume(ctx, volume).await?;
+        let access = self.access(ctx, volume).await?;
+        let volume = &access.volume;
         match self
             .drive
             .events_after(&volume.id, cursor, EVENTS_PAGE_SIZE)
@@ -455,7 +458,7 @@ impl DriveService {
                 cursor: events
                     .last()
                     .map_or_else(|| cursor.clone(), |e| e.id.clone()),
-                events,
+                events: access.visible_events(self.sharing.as_ref(), events).await?,
                 more,
                 refresh: false,
             }),

@@ -224,7 +224,7 @@ Notes:
 | `GET drive/v2/sharedwithme` | ✅ |
 | `GET drive/v2/volumes/{vid}/shares` (shared by me) | ✅ |
 | Member writes (editors uploading, renaming, moving, trashing) | ✅ |
-| Volume events for members | ⬜ |
+| Volume events for members (`events/latest`, `v2/…/events/{cursor}`) | ✅ |
 | `DELETE drive/shares/{sid}`, `editors-can-share` | ⬜ (no SDK caller) |
 | `GET`/`POST drive/shares/{sid}/urls`, `PUT`/`DELETE …/{urlid}` | ✅ |
 | Visitor `GET drive/urls/{token}/info`, `POST drive/urls/{token}/auth` | ✅ |
@@ -256,6 +256,13 @@ Notes:
   answer `2501`, like another user's volume. Role: viewer `4`, editor `6`,
   admin `22`; `Membership.Permissions` and `Link.DirectPermissions` carry it
   on the shared node.
+- A member reads the owner's volume events, filtered to their reach: a
+  change to a link they reach now, or to a link since deleted whose parent
+  at the time they reach. The cursor moves past the events left out, so a
+  page may be empty with a new cursor. The shared node's events carry no
+  parent. Reach is judged on the tree as it is at the read, so a link moved
+  out of a shared folder is not reported to its members; their apps keep it
+  until they next list the folder.
 - Admins (the owner, or members with `22`) invite, change and remove;
   anyone in the share lists invitations and members; a member may remove
   their own membership (leave). Grants above the caller's role are `2011`.

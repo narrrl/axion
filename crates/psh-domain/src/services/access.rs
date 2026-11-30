@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::ids::{LinkId, ShareId, VolumeId};
-use crate::model::drive::{AlbumEntry, Link, Share, Volume, VolumeState};
+use crate::model::drive::{AlbumEntry, Event, Link, Share, Volume, VolumeState};
 use crate::model::sharing::{Member, OwnShare, ShareKeyPackets};
 use crate::pgp;
 use crate::ports::{DriveStore, SharingStore};
@@ -176,6 +176,66 @@ impl VolumeAccess {
             ));
         }
         Ok(())
+    }
+
+    /// The events of `events` a member should see, in order: changes to
+    /// links they reach now, and changes to links since deleted that were
+    /// below a node they reach. A shared node they were given has no parent
+    /// for them.
+    ///
+    /// Reach is judged on the tree as it is now, so a link moved out of
+    /// the member's reach is not reported to them.
+    pub async fn visible_events(
+        &self,
+        sharing: &dyn SharingStore,
+        events: Vec<Event>,
+    ) -> Result<Vec<Event>> {
+        if self.is_owner() {
+            return Ok(events);
+        }
+        let mut visible = Vec::with_capacity(events.len());
+        let mut gone = HashMap::new();
+        for mut event in events {
+            let reached = if self.reaches(sharing, &event.link_id).await? {
+                true
+            } else {
+                let deleted = match gone.get(&event.link_id) {
+                    Some(&deleted) => deleted,
+                    None => {
+                        let deleted = sharing
+                            .ancestors(&self.volume.id, &event.link_id)
+                            .await?
+                            .is_empty();
+                        gone.insert(event.link_id.clone(), deleted);
+                        deleted
+                    }
+                };
+                match (&event.parent_id, deleted) {
+                    (Some(parent), true) => self.reaches(sharing, parent).await?,
+                    _ => false,
+                }
+            };
+            if !reached {
+                continue;
+            }
+            if self
+                .memberships
+                .iter()
+                .any(|m| m.root_link_id == event.link_id)
+            {
+                event.parent_id = None;
+            }
+            visible.push(event);
+        }
+        Ok(visible)
+    }
+
+    async fn reaches(&self, sharing: &dyn SharingStore, link: &LinkId) -> Result<bool> {
+        match self.check(sharing, link).await {
+            Ok(()) => Ok(true),
+            Err(Error::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// The links of `links` the caller may read, in order, shaped for them,

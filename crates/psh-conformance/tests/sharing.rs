@@ -4,7 +4,7 @@
 
 use proton_drive_rs::proton_sdk::api::ResponseCode;
 use proton_drive_rs::proton_sdk::error::ProtonError;
-use proton_drive_rs::{MemberRole, ProtonDriveClient};
+use proton_drive_rs::{DriveEvent, MemberRole, ProtonDriveClient};
 use psh_conformance::Instance;
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -346,4 +346,88 @@ async fn viewers_cannot_change_a_shared_folder() {
         Some(ResponseCode::NotEnoughPermissions)
     );
     assert_eq!(alice.download_file(&file).await.unwrap(), b"notes");
+}
+
+#[tokio::test]
+async fn members_follow_changes_below_a_shared_folder() {
+    let (instance, alice, bob) = alice_and_bob().await;
+    instance.create_user("carol", PASSWORD).await;
+    let carol = instance.drive("carol", PASSWORD).await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice.create_folder(&root.uid, "Team", None).await.unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Viewer)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+
+    // Bob follows the events of Alice's volume from the shared folder.
+    let scope = bob
+        .get_node(&folder)
+        .await
+        .unwrap()
+        .unwrap()
+        .tree_event_scope_id();
+    let seeded = bob.enumerate_events(&scope, None).await.unwrap();
+    let [DriveEvent::CursorAdvanced { id: cursor }] = seeded.as_slice() else {
+        panic!("seeding yields one cursor, got {seeded:?}");
+    };
+    // Someone without a share on the volume cannot.
+    assert!(carol.enumerate_events(&scope, None).await.is_err());
+
+    let notes = alice
+        .upload_file(&folder, "notes.txt", "text/plain", b"agenda")
+        .await
+        .unwrap();
+    let private = alice
+        .upload_file(&root.uid, "diary.txt", "text/plain", b"secret")
+        .await
+        .unwrap();
+    alice.rename_node(&folder, "Team 2026", None).await.unwrap();
+    alice
+        .trash_nodes(std::slice::from_ref(&notes))
+        .await
+        .unwrap();
+    alice.empty_trash().await.unwrap();
+
+    let events = bob.enumerate_events(&scope, Some(cursor)).await.unwrap();
+    let mut updated = Vec::new();
+    let mut deleted = Vec::new();
+    for event in &events {
+        match event {
+            DriveEvent::NodeUpdated {
+                node_uid,
+                parent_node_uid,
+                ..
+            } => {
+                // The shared folder's parent is not Bob's to see.
+                let expected = (node_uid != &folder).then_some(&folder);
+                assert_eq!(parent_node_uid.as_ref(), expected, "{node_uid:?}");
+                updated.push(node_uid.clone());
+            }
+            DriveEvent::NodeDeleted {
+                node_uid,
+                parent_node_uid,
+                ..
+            } => {
+                assert_eq!(parent_node_uid.as_ref(), Some(&folder));
+                deleted.push(node_uid.clone());
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert!(updated.contains(&notes), "{events:?}");
+    assert!(updated.contains(&folder), "{events:?}");
+    assert_eq!(deleted, std::slice::from_ref(&notes));
+    assert!(!updated.contains(&private) && !updated.contains(&root.uid));
+
+    // Bob's cursor moved past Alice's private changes too.
+    let last = events.last().unwrap().id();
+    assert!(
+        bob.enumerate_events(&scope, Some(last))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -243,8 +243,10 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   applies.
 - The SDK never deletes a share or toggles `editors-can-share`; an
   unshared node keeps its share and `Sharing` block. drive-linux polls
-  events only for its own My Files and photos roots, so members need no
-  event access for it.
+  events only for its own My Files and photos roots, but the SDK's
+  `tree_event_scope_id` of a shared node names the owner's volume, so an
+  app following a shared folder polls the owner's stream. The server serves
+  it filtered to the member's reach.
 - `invite_external_users` signs as the My Files address, `share_node` as
   the address of the node's context share.
 

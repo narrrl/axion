@@ -144,6 +144,10 @@ after the cursor with `More`; an unknown cursor returns `Refresh: true` and
 the latest ID, which clients answer with a full resync. Retention and
 pruning come later; until then every event is kept.
 
+Members of a share read the owner's stream through the same endpoints,
+filtered to what they reach (`VolumeAccess::visible_events`). Their cursor
+is the owner's, so it also moves past the events they do not see.
+
 ## Files
 
 A file link is a draft (state `0`) until its first revision is sealed.
