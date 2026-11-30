@@ -11,6 +11,9 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # The Gitea runner maps ubuntu-latest to node:16, which is too old for
+    # rust-cache (it needs Node 20 or later). Pin a newer image explicitly.
+    container: node:22-bookworm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.0
