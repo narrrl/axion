@@ -1,4 +1,4 @@
-//! [`SharingStore`] over SQLite.
+//! [`SharingStore`] over SQL.
 
 use async_trait::async_trait;
 use psh_domain::ids::{
@@ -13,10 +13,11 @@ use psh_domain::ports::SharingStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
+use sqlx::any::AnyRow;
 
 use crate::drive::{Tx, corrupt, insert_share, link_in, link_type, placeholders, record_event};
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error};
 
 const MEMBER_COLUMNS: &str = "share_members.id, share_members.share_id, shares.volume_id, \
      shares.root_link_id, root.type AS root_link_type, share_members.user_id, share_members.address_id, share_members.email, \
@@ -36,7 +37,7 @@ fn role(raw: i64) -> Result<Role> {
     Role::from_permissions(raw).ok_or_else(|| corrupt("share permissions", raw))
 }
 
-fn member_from_row(row: &SqliteRow) -> Result<Member> {
+fn member_from_row(row: &AnyRow) -> Result<Member> {
     Ok(Member {
         id: MemberId::new(row.get::<String, _>("id")),
         share_id: ShareId::new(row.get::<String, _>("share_id")),
@@ -56,7 +57,7 @@ fn member_from_row(row: &SqliteRow) -> Result<Member> {
     })
 }
 
-fn invitation_from_row(row: &SqliteRow) -> Result<Invitation> {
+fn invitation_from_row(row: &AnyRow) -> Result<Invitation> {
     Ok(Invitation {
         id: InvitationId::new(row.get::<String, _>("id")),
         share_id: ShareId::new(row.get::<String, _>("share_id")),
@@ -74,7 +75,7 @@ fn invitation_from_row(row: &SqliteRow) -> Result<Invitation> {
     })
 }
 
-fn external_from_row(row: &SqliteRow) -> Result<ExternalInvitation> {
+fn external_from_row(row: &AnyRow) -> Result<ExternalInvitation> {
     Ok(ExternalInvitation {
         id: ExternalInvitationId::new(row.get::<String, _>("id")),
         share_id: ShareId::new(row.get::<String, _>("share_id")),
@@ -87,7 +88,7 @@ fn external_from_row(row: &SqliteRow) -> Result<ExternalInvitation> {
     })
 }
 
-fn own_share_from_row(row: &SqliteRow) -> OwnShare {
+fn own_share_from_row(row: &AnyRow) -> OwnShare {
     OwnShare {
         share_id: ShareId::new(row.get::<String, _>("id")),
         root_link_id: LinkId::new(row.get::<String, _>("root_link_id")),
@@ -101,7 +102,7 @@ fn limit_plus_one(limit: usize) -> i64 {
 
 /// Whether `user` is a member of `share` or invited to it.
 async fn already_in(tx: &mut Tx, share: &ShareId, user: &UserId) -> Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar(
+    let found: Option<i64> = query_scalar(
         "SELECT 1 FROM share_members WHERE share_id = ?1 AND user_id = ?2 \
          UNION ALL SELECT 1 FROM share_invitations WHERE share_id = ?1 AND invitee_user_id = ?2 \
          LIMIT 1",
@@ -123,7 +124,7 @@ fn affected(rows: u64, what: &'static str) -> Result<()> {
 }
 
 #[async_trait]
-impl SharingStore for SqliteStore {
+impl SharingStore for SqlStore {
     async fn create_share(&self, new: &NewShare, now: UnixTime) -> Result<()> {
         let mut tx = self.write().await?;
         let link = link_in(&mut tx, &new.volume_id, &new.root_link_id)
@@ -140,7 +141,7 @@ impl SharingStore for SqliteStore {
             ));
         }
         let existing: Option<String> =
-            sqlx::query_scalar("SELECT id FROM shares WHERE root_link_id = ? AND type = ?")
+            query_scalar("SELECT id FROM shares WHERE root_link_id = ? AND type = ?")
                 .bind(new.root_link_id.as_str())
                 .bind(ShareType::Standard as i64)
                 .fetch_optional(&mut *tx)
@@ -167,7 +168,7 @@ impl SharingStore for SqliteStore {
             },
         )
         .await?;
-        sqlx::query(
+        query(
             "INSERT INTO standard_shares (share_id, passphrase_key_packet, name_key_packet) \
              VALUES (?, ?, ?)",
         )
@@ -189,7 +190,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn key_packets(&self, share: &ShareId) -> Result<Option<ShareKeyPackets>> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT passphrase_key_packet, name_key_packet FROM standard_shares WHERE share_id = ?",
         )
         .bind(share.as_str())
@@ -204,16 +205,15 @@ impl SharingStore for SqliteStore {
 
     async fn delete_share(&self, share: &ShareId, force: bool, now: UnixTime) -> Result<()> {
         let mut tx = self.write().await?;
-        let row =
-            sqlx::query("SELECT volume_id, root_link_id FROM shares WHERE id = ? AND type = ?")
-                .bind(share.as_str())
-                .bind(ShareType::Standard as i64)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_error)?
-                .ok_or(Error::NotFound("share"))?;
+        let row = query("SELECT volume_id, root_link_id FROM shares WHERE id = ? AND type = ?")
+            .bind(share.as_str())
+            .bind(ShareType::Standard as i64)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?
+            .ok_or(Error::NotFound("share"))?;
         if !force {
-            let attached: i64 = sqlx::query_scalar(
+            let attached: i64 = query_scalar(
                 "SELECT (SELECT COUNT(*) FROM share_members WHERE share_id = ?1) \
                  + (SELECT COUNT(*) FROM share_invitations WHERE share_id = ?1) \
                  + (SELECT COUNT(*) FROM share_external_invitations WHERE share_id = ?1) \
@@ -230,7 +230,7 @@ impl SharingStore for SqliteStore {
             }
         }
         // Members, invitations and public links go with it by cascade.
-        sqlx::query("DELETE FROM shares WHERE id = ?")
+        query("DELETE FROM shares WHERE id = ?")
             .bind(share.as_str())
             .execute(&mut *tx)
             .await
@@ -248,7 +248,7 @@ impl SharingStore for SqliteStore {
 
     async fn editors_can_share(&self, share: &ShareId) -> Result<bool> {
         let value: Option<i64> =
-            sqlx::query_scalar("SELECT editors_can_share FROM standard_shares WHERE share_id = ?")
+            query_scalar("SELECT editors_can_share FROM standard_shares WHERE share_id = ?")
                 .bind(share.as_str())
                 .fetch_optional(&self.pool)
                 .await
@@ -257,14 +257,13 @@ impl SharingStore for SqliteStore {
     }
 
     async fn set_editors_can_share(&self, share: &ShareId, value: bool) -> Result<()> {
-        let rows =
-            sqlx::query("UPDATE standard_shares SET editors_can_share = ? WHERE share_id = ?")
-                .bind(i64::from(value))
-                .bind(share.as_str())
-                .execute(&self.pool)
-                .await
-                .map_err(db_error)?
-                .rows_affected();
+        let rows = query("UPDATE standard_shares SET editors_can_share = ? WHERE share_id = ?")
+            .bind(i64::from(value))
+            .bind(share.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?
+            .rows_affected();
         affected(rows, "share")
     }
 
@@ -278,7 +277,7 @@ impl SharingStore for SqliteStore {
              WHERE shares.volume_id = ? AND shares.type = ? AND shares.root_link_id IN ({})",
             placeholders(links.len())
         );
-        let mut query = sqlx::query(&sql)
+        let mut query = query(&sql)
             .bind(volume.as_str())
             .bind(ShareType::Standard as i64);
         for link in links {
@@ -289,7 +288,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn ancestors(&self, volume: &VolumeId, link: &LinkId) -> Result<Vec<LinkId>> {
-        let ids: Vec<String> = sqlx::query_scalar(
+        let ids: Vec<String> = query_scalar(
             "WITH RECURSIVE up(id, parent_id, depth) AS ( \
                SELECT id, parent_id, 0 FROM links WHERE id = ? AND volume_id = ? \
                UNION ALL \
@@ -310,7 +309,7 @@ impl SharingStore for SqliteStore {
         volume: &VolumeId,
         photo: &LinkId,
     ) -> Result<Vec<(LinkId, AlbumEntry)>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT album_photos.album_id, album_photos.name, album_photos.name_hash, \
              album_photos.name_signature_email, album_photos.node_passphrase, \
              album_photos.node_passphrase_signature, album_photos.signature_email, \
@@ -346,7 +345,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn memberships(&self, user: &UserId, volume: &VolumeId) -> Result<Vec<Member>> {
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {MEMBER_COLUMNS} FROM share_members \
              JOIN shares ON shares.id = share_members.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -361,7 +360,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn members(&self, share: &ShareId) -> Result<Vec<Member>> {
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {MEMBER_COLUMNS} FROM share_members \
              JOIN shares ON shares.id = share_members.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -375,20 +374,19 @@ impl SharingStore for SqliteStore {
     }
 
     async fn update_member(&self, share: &ShareId, id: &MemberId, role: Role) -> Result<()> {
-        let rows =
-            sqlx::query("UPDATE share_members SET permissions = ? WHERE share_id = ? AND id = ?")
-                .bind(i64::from(role.permissions()))
-                .bind(share.as_str())
-                .bind(id.as_str())
-                .execute(&self.pool)
-                .await
-                .map_err(db_error)?
-                .rows_affected();
+        let rows = query("UPDATE share_members SET permissions = ? WHERE share_id = ? AND id = ?")
+            .bind(i64::from(role.permissions()))
+            .bind(share.as_str())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?
+            .rows_affected();
         affected(rows, "member")
     }
 
     async fn delete_member(&self, share: &ShareId, id: &MemberId) -> Result<()> {
-        let rows = sqlx::query("DELETE FROM share_members WHERE share_id = ? AND id = ?")
+        let rows = query("DELETE FROM share_members WHERE share_id = ? AND id = ?")
             .bind(share.as_str())
             .bind(id.as_str())
             .execute(&self.pool)
@@ -405,7 +403,7 @@ impl SharingStore for SqliteStore {
                 "a membership or invitation for this user".into(),
             ));
         }
-        sqlx::query(
+        query(
             "INSERT INTO share_invitations (id, share_id, inviter_email, invitee_email, \
              invitee_user_id, invitee_address_id, permissions, key_packet, key_packet_signature, \
              created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -427,7 +425,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn invitations(&self, share: &ShareId) -> Result<Vec<Invitation>> {
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {INVITATION_COLUMNS} FROM share_invitations \
              JOIN shares ON shares.id = share_invitations.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -441,7 +439,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn invitation(&self, id: &InvitationId) -> Result<Option<Invitation>> {
-        let row = sqlx::query(&format!(
+        let row = query(&format!(
             "SELECT {INVITATION_COLUMNS} FROM share_invitations \
              JOIN shares ON shares.id = share_invitations.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -460,21 +458,20 @@ impl SharingStore for SqliteStore {
         id: &InvitationId,
         role: Role,
     ) -> Result<()> {
-        let rows = sqlx::query(
-            "UPDATE share_invitations SET permissions = ? WHERE share_id = ? AND id = ?",
-        )
-        .bind(i64::from(role.permissions()))
-        .bind(share.as_str())
-        .bind(id.as_str())
-        .execute(&self.pool)
-        .await
-        .map_err(db_error)?
-        .rows_affected();
+        let rows =
+            query("UPDATE share_invitations SET permissions = ? WHERE share_id = ? AND id = ?")
+                .bind(i64::from(role.permissions()))
+                .bind(share.as_str())
+                .bind(id.as_str())
+                .execute(&self.pool)
+                .await
+                .map_err(db_error)?
+                .rows_affected();
         affected(rows, "invitation")
     }
 
     async fn delete_invitation(&self, share: &ShareId, id: &InvitationId) -> Result<()> {
-        let rows = sqlx::query("DELETE FROM share_invitations WHERE share_id = ? AND id = ?")
+        let rows = query("DELETE FROM share_invitations WHERE share_id = ? AND id = ?")
             .bind(share.as_str())
             .bind(id.as_str())
             .execute(&self.pool)
@@ -485,7 +482,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn incoming_invitations(&self, user: &UserId) -> Result<Vec<Invitation>> {
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {INVITATION_COLUMNS} FROM share_invitations \
              JOIN shares ON shares.id = share_invitations.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -506,7 +503,7 @@ impl SharingStore for SqliteStore {
         now: UnixTime,
     ) -> Result<Member> {
         let mut tx = self.write().await?;
-        let row = sqlx::query(&format!(
+        let row = query(&format!(
             "SELECT {INVITATION_COLUMNS} FROM share_invitations \
              JOIN shares ON shares.id = share_invitations.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -518,7 +515,7 @@ impl SharingStore for SqliteStore {
         .map_err(db_error)?
         .ok_or(Error::NotFound("invitation"))?;
         let invitation = invitation_from_row(&row)?;
-        sqlx::query("DELETE FROM share_invitations WHERE id = ?")
+        query("DELETE FROM share_invitations WHERE id = ?")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await
@@ -540,7 +537,7 @@ impl SharingStore for SqliteStore {
             invited_at: invitation.created_at,
             created_at: now,
         };
-        sqlx::query(
+        query(
             "INSERT INTO share_members (id, share_id, user_id, address_id, email, inviter_email, \
              permissions, key_packet, key_packet_signature, session_key_signature, invited_at, \
              created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -574,7 +571,7 @@ impl SharingStore for SqliteStore {
         let after: i64 = match anchor {
             None => 0,
             Some(anchor) => {
-                sqlx::query_scalar("SELECT seq FROM share_members WHERE id = ? AND user_id = ?")
+                query_scalar("SELECT seq FROM share_members WHERE id = ? AND user_id = ?")
                     .bind(anchor.as_str())
                     .bind(user.as_str())
                     .fetch_optional(&self.pool)
@@ -583,7 +580,7 @@ impl SharingStore for SqliteStore {
                     .ok_or(Error::NotFound("anchor"))?
             }
         };
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {MEMBER_COLUMNS} FROM share_members \
              JOIN shares ON shares.id = share_members.share_id \
              JOIN links AS root ON root.id = shares.root_link_id \
@@ -617,17 +614,15 @@ impl SharingStore for SqliteStore {
     ) -> Result<(Vec<OwnShare>, bool)> {
         let after: i64 = match anchor {
             None => 0,
-            Some(anchor) => {
-                sqlx::query_scalar("SELECT rowid FROM shares WHERE id = ? AND volume_id = ?")
-                    .bind(anchor.as_str())
-                    .bind(volume.as_str())
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(db_error)?
-                    .ok_or(Error::NotFound("anchor"))?
-            }
+            Some(anchor) => query_scalar("SELECT rowid FROM shares WHERE id = ? AND volume_id = ?")
+                .bind(anchor.as_str())
+                .bind(volume.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_error)?
+                .ok_or(Error::NotFound("anchor"))?,
         };
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT shares.id, shares.root_link_id, share_urls.id AS url_id FROM shares \
              LEFT JOIN share_urls ON share_urls.share_id = shares.id \
              WHERE shares.volume_id = ? AND shares.type = ? AND shares.rowid > ? AND ( \
@@ -653,7 +648,7 @@ impl SharingStore for SqliteStore {
 
     async fn create_external_invitation(&self, invitation: &ExternalInvitation) -> Result<()> {
         let mut tx = self.write().await?;
-        let exists: Option<i64> = sqlx::query_scalar(
+        let exists: Option<i64> = query_scalar(
             "SELECT 1 FROM share_external_invitations WHERE share_id = ? AND invitee_email = ?",
         )
         .bind(invitation.share_id.as_str())
@@ -664,7 +659,7 @@ impl SharingStore for SqliteStore {
         if exists.is_some() {
             return Err(Error::AlreadyExists("an invitation for this email".into()));
         }
-        sqlx::query(
+        query(
             "INSERT INTO share_external_invitations (id, share_id, inviter_address_id, \
              inviter_email, invitee_email, permissions, signature, created_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -684,7 +679,7 @@ impl SharingStore for SqliteStore {
     }
 
     async fn external_invitations(&self, share: &ShareId) -> Result<Vec<ExternalInvitation>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT id, share_id, inviter_address_id, inviter_email, invitee_email, permissions, \
              signature, created_at FROM share_external_invitations WHERE share_id = ? ORDER BY seq",
         )
@@ -700,14 +695,13 @@ impl SharingStore for SqliteStore {
         share: &ShareId,
         id: &ExternalInvitationId,
     ) -> Result<()> {
-        let rows =
-            sqlx::query("DELETE FROM share_external_invitations WHERE share_id = ? AND id = ?")
-                .bind(share.as_str())
-                .bind(id.as_str())
-                .execute(&self.pool)
-                .await
-                .map_err(db_error)?
-                .rows_affected();
+        let rows = query("DELETE FROM share_external_invitations WHERE share_id = ? AND id = ?")
+            .bind(share.as_str())
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?
+            .rows_affected();
         affected(rows, "invitation")
     }
 }

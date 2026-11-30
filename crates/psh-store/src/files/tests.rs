@@ -9,13 +9,13 @@ use psh_domain::ports::{AccountStore, DriveStore, FileStore};
 use psh_domain::testing::test_account;
 use psh_domain::time::UnixTime;
 
-use crate::SqliteStore;
+use crate::SqlStore;
 
 pub(crate) const T0: UnixTime = UnixTime(1_700_000_000);
 
 /// A user with an empty regular volume; shared with the other store tests.
 pub(crate) struct Fixture {
-    pub(crate) store: SqliteStore,
+    pub(crate) store: SqlStore,
     pub(crate) user: UserId,
     pub(crate) volume: VolumeId,
     pub(crate) root: LinkId,
@@ -26,7 +26,7 @@ pub(crate) fn hash(n: u8) -> String {
 }
 
 pub(crate) async fn fixture() -> Fixture {
-    let store = SqliteStore::open_url("sqlite::memory:").await.unwrap();
+    let store = crate::testing::store().await;
     let account = test_account("alice", b"pw");
     store.create_account(&account).await.unwrap();
     let address = &account.addresses[0];

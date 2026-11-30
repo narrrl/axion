@@ -15,8 +15,8 @@ point their base URL at it and work unchanged.
    It computes only what Proton's servers compute: SRP, sessions, name-hash
    uniqueness, block verification, quota and events.
 3. **Hexagonal layering.** Wire types, use cases and storage are separate
-   crates with one-way dependencies, so each one is testable alone and a
-   second storage backend (Postgres) slots in behind the same traits.
+   crates with one-way dependencies, so each one is testable alone and
+   storage backends (SQLite, PostgreSQL) slot in behind the same traits.
 
 ## Crates
 
@@ -35,12 +35,37 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
 | `psh-wire` | Serde types for every request and response, the `{"Code": …}` envelope, response codes. No logic. | serde |
 | `psh-srp` | Server side of Proton's SRP-6a variant; Proton's signed modulus and safe primes for an own one. | num-bigint, sha2 |
 | `psh-domain` | Entities, **ports** (storage and clock traits) and **services** (use cases). Knows nothing about HTTP or SQL. | psh-srp |
-| `psh-store` | SQLite adapter for the ports (sqlx, WAL, migrations in `migrations/`). | psh-domain |
+| `psh-store` | SQL adapter for the ports over SQLite or PostgreSQL (sqlx `Any`; migrations in `migrations/` and `migrations-postgres/`). | psh-domain |
 | `psh-blobs` | Block payload storage: files on disk (one per block, atomic rename), objects in an S3-compatible bucket (`object_store`), or memory for tests. | psh-domain |
 | `psh-provision` | Generates a new account's key material locally with rPGP and the SDK's own derivation functions. | proton-sdk |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
 | `psh-conformance` | Starts real servers and drives them with the SDK. | proton-sdk, psh-server |
+
+## Metadata storage
+
+All metadata sits in one SQL database: SQLite by default
+(`<data_dir>/psh.sqlite`, WAL mode), or PostgreSQL with
+`storage.database_url`. Both run the same statements through sqlx's `Any`
+driver. They are written in the SQL that both read alike, with SQLite's
+`?` placeholders, which `psh-store`'s `sql` module rewrites to `$N` once
+per statement. Booleans are stored as integers 0/1 in both, and sums are
+cast to `BIGINT`, so every value decodes the same way from either backend.
+
+Each backend has its own migration directory, kept version for version:
+`migrations/` for SQLite and `migrations-postgres/` for PostgreSQL. The
+PostgreSQL schema adds an identity column named `rowid` to the tables that
+SQLite lists in insertion order, and its triggers are PL/pgSQL functions.
+A schema change adds one file to each.
+
+A write is one transaction that holds the database's single write lock
+from its start: `BEGIN IMMEDIATE` on SQLite, and on PostgreSQL a
+transaction-scoped advisory lock that every writer takes. A check and the
+write that depends on it (is the name free? is the parent a folder?)
+therefore never interleave with another writer, on either backend; reads
+stay concurrent. The store's tests run on SQLite, and on PostgreSQL too
+when `PSH_TEST_POSTGRES_URL` names a server; the conformance suite does
+the same.
 
 ## Request flow
 
@@ -180,7 +205,7 @@ file's content key.
 
 ### Block storage
 
-Metadata lives in SQLite (`blocks`); payloads live in the blob store under
+Metadata lives in the database (`blocks`); payloads live in the blob store under
 `blob_id`, in `<data_dir>/blocks/<aa>/<sha256(id)>`, or with
 `[storage.s3]` as objects `<prefix>/<aa>/<sha256(id)>` in an S3-compatible
 bucket (AWS, MinIO, Garage, SeaweedFS). An uploaded block's blob is its own

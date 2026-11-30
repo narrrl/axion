@@ -1,4 +1,4 @@
-//! [`DeviceStore`] over SQLite.
+//! [`DeviceStore`] over SQL.
 
 use async_trait::async_trait;
 use psh_domain::ids::{DeviceId, LinkId, ShareId, UserId, VolumeId};
@@ -7,17 +7,18 @@ use psh_domain::ports::DeviceStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
+use sqlx::any::AnyRow;
 
 use crate::drive::{corrupt, insert_link, insert_share, record_event};
+use crate::sql::query;
 use crate::trash::delete_subtree;
-use crate::{SqliteStore, db_error};
+use crate::{SqlStore, db_error};
 
 const DEVICE_COLUMNS: &str = "devices.id, devices.volume_id, devices.share_id, \
      shares.root_link_id, devices.type, devices.sync_state, devices.created_at, \
      devices.last_sync_time";
 
-fn device_from_row(row: &SqliteRow) -> Result<Device> {
+fn device_from_row(row: &AnyRow) -> Result<Device> {
     let kind: i64 = row.get("type");
     Ok(Device {
         id: DeviceId::new(row.get::<String, _>("id")),
@@ -32,13 +33,13 @@ fn device_from_row(row: &SqliteRow) -> Result<Device> {
 }
 
 #[async_trait]
-impl DeviceStore for SqliteStore {
+impl DeviceStore for SqlStore {
     async fn create_device(&self, new: &NewDevice) -> Result<()> {
         let mut tx = self.write().await?;
         insert_share(&mut tx, &new.share).await?;
         insert_link(&mut tx, &new.root).await?;
         let device = &new.device;
-        sqlx::query(
+        query(
             "INSERT INTO devices \
              (id, volume_id, share_id, type, sync_state, created_at, last_sync_time) \
              VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -65,7 +66,7 @@ impl DeviceStore for SqliteStore {
     }
 
     async fn devices(&self, user: &UserId) -> Result<Vec<Device>> {
-        sqlx::query(&format!(
+        query(&format!(
             "SELECT {DEVICE_COLUMNS} FROM devices \
              JOIN shares ON shares.id = devices.share_id \
              JOIN volumes ON volumes.id = devices.volume_id \
@@ -81,7 +82,7 @@ impl DeviceStore for SqliteStore {
     }
 
     async fn device(&self, id: &DeviceId) -> Result<Option<Device>> {
-        sqlx::query(&format!(
+        query(&format!(
             "SELECT {DEVICE_COLUMNS} FROM devices \
              JOIN shares ON shares.id = devices.share_id WHERE devices.id = ?"
         ))
@@ -95,7 +96,7 @@ impl DeviceStore for SqliteStore {
     }
 
     async fn update_device(&self, id: &DeviceId, update: &DeviceUpdate) -> Result<()> {
-        let done = sqlx::query(
+        let done = query(
             "UPDATE devices SET sync_state = COALESCE(?, sync_state), \
              last_sync_time = COALESCE(?, last_sync_time) WHERE id = ?",
         )
@@ -113,7 +114,7 @@ impl DeviceStore for SqliteStore {
 
     async fn delete_device(&self, id: &DeviceId, now: UnixTime) -> Result<()> {
         let mut tx = self.write().await?;
-        let Some(row) = sqlx::query(
+        let Some(row) = query(
             "SELECT devices.volume_id, devices.share_id, shares.root_link_id FROM devices \
              JOIN shares ON shares.id = devices.share_id WHERE devices.id = ?",
         )
@@ -128,7 +129,7 @@ impl DeviceStore for SqliteStore {
         let root = LinkId::new(row.get::<String, _>("root_link_id"));
         delete_subtree(&mut tx, &volume, &root, now).await?;
         // The device row goes with its share.
-        sqlx::query("DELETE FROM shares WHERE id = ?")
+        query("DELETE FROM shares WHERE id = ?")
             .bind(row.get::<String, _>("share_id"))
             .execute(&mut *tx)
             .await

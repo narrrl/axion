@@ -1,0 +1,7 @@
+# Statements go through `crate::sql`, which rewrites placeholders for
+# PostgreSQL; a direct sqlx call would run SQLite's `?` there.
+disallowed-methods = [
+    { path = "sqlx::query", reason = "use crate::sql::query" },
+    { path = "sqlx::query_scalar", reason = "use crate::sql::query_scalar" },
+    { path = "sqlx::query_as", reason = "use crate::sql::query_as" },
+]

@@ -196,7 +196,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let services = Services::open(&config).await?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        database = %config.database_path().display(),
+        database = %config.database_label(),
         "starting proton-drive-selfhosted"
     );
     let running = server::spawn(services.clone(), config.server.listen).await?;

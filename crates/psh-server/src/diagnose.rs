@@ -111,8 +111,12 @@ pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Repo
         database: Database {
             engine: stats.database,
             schema_version: stats.schema_version,
-            file_bytes: std::fs::metadata(config.database_path())
-                .ok()
+            file_bytes: config
+                .storage
+                .database_url
+                .is_none()
+                .then(|| std::fs::metadata(config.database_path()).ok())
+                .flatten()
                 .map(|m| m.len()),
         },
         blobs,

@@ -30,7 +30,7 @@ const APP: &str = "external-drive-tests@1.0.0";
 
 async fn app() -> axum::Router {
     let store = Arc::new(
-        psh_store::SqliteStore::open_url("sqlite::memory:")
+        psh_store::SqlStore::open_url("sqlite::memory:")
             .await
             .unwrap(),
     );

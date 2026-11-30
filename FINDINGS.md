@@ -330,3 +330,22 @@ leaks as blob store bytes above `blocks.bytes` plus index sizes. The request
 log used to lose these requests entirely; it now counts them as status 499
 ("client closed request"). Long multi-step services should either finish in a
 spawned task or record what to clean up before their first write.
+
+### sqlx's `Any` driver and two SQL dialects
+
+Seen in M8, adding PostgreSQL. sqlx 0.8's `Any` driver runs one statement
+text on both backends, with these limits:
+
+- PostgreSQL wants `$N` placeholders. SQLite accepts them too, so
+  statements keep SQLite's `?` and are rewritten once per distinct text.
+- `Any` decodes `bool` only from a real boolean column. Comparisons such
+  as `state = 2` or `x IS NULL` return a boolean on PostgreSQL and an
+  integer on SQLite, and PostgreSQL will not store a boolean in a `BIGINT`
+  column. Booleans therefore stay integers 0/1 everywhere, written as
+  `CASE WHEN … THEN 1 ELSE 0 END` where a comparison yields one.
+- `SUM` of a `BIGINT` is `NUMERIC` on PostgreSQL, which `Any` cannot
+  decode; sums are cast to `BIGINT`.
+- `Any` has no unsigned integers; read `i64` and convert.
+- SQLite-only syntax that PostgreSQL refuses: `INSERT OR IGNORE`,
+  `a IS NOT ?` (null-safe comparison; `IS DISTINCT FROM` works in both),
+  `GROUP BY` an output alias that shadows a column, and `rowid`.

@@ -1,4 +1,4 @@
-//! [`TrashStore`] over SQLite.
+//! [`TrashStore`] over SQL.
 //!
 //! Trashing marks one link; its descendants keep their state and simply sit
 //! under a trashed folder. Deleting removes the link row and lets foreign
@@ -15,7 +15,8 @@ use sqlx::Row;
 
 use crate::drive::{Tx, ensure_name_free, link_in, placeholders, record_event, target_folder};
 use crate::files::add_used_space;
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error};
 
 /// Delete `link` and everything under it, giving back the space their
 /// sealed revisions took and recording a delete event.
@@ -25,12 +26,12 @@ pub(crate) async fn delete_subtree(
     link: &LinkId,
     now: UnixTime,
 ) -> Result<()> {
-    let size: i64 = sqlx::query_scalar(
+    let size: i64 = query_scalar(
         "WITH RECURSIVE sub(id) AS ( \
            SELECT id FROM links WHERE id = ? AND volume_id = ? \
            UNION ALL \
            SELECT links.id FROM links JOIN sub ON links.parent_id = sub.id \
-         ) SELECT COALESCE(SUM(revisions.size), 0) FROM revisions \
+         ) SELECT COALESCE(CAST(SUM(revisions.size) AS BIGINT), 0) FROM revisions \
          JOIN sub ON revisions.link_id = sub.id WHERE revisions.state IN (1, 2)",
     )
     .bind(link.as_str())
@@ -40,7 +41,7 @@ pub(crate) async fn delete_subtree(
     .map_err(db_error)?;
     // The event reads the link, so it goes first.
     record_event(tx, volume, EventType::Delete, link, now).await?;
-    sqlx::query("DELETE FROM links WHERE id = ? AND volume_id = ?")
+    query("DELETE FROM links WHERE id = ? AND volume_id = ?")
         .bind(link.as_str())
         .bind(volume.as_str())
         .execute(&mut **tx)
@@ -58,15 +59,14 @@ async fn visitor_may_remove(
     session: &SessionUid,
     since: UnixTime,
 ) -> Result<()> {
-    let row = sqlx::query(
-        "SELECT type, visitor_session, created_at FROM links WHERE id = ? AND volume_id = ?",
-    )
-    .bind(link.as_str())
-    .bind(volume.as_str())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db_error)?
-    .ok_or(Error::NotFound("link"))?;
+    let row =
+        query("SELECT type, visitor_session, created_at FROM links WHERE id = ? AND volume_id = ?")
+            .bind(link.as_str())
+            .bind(volume.as_str())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?
+            .ok_or(Error::NotFound("link"))?;
     if row.get::<Option<String>, _>("visitor_session").as_deref() != Some(session.as_str()) {
         return Err(Error::PermissionDenied(
             "only nodes made in this session can be removed".into(),
@@ -79,13 +79,13 @@ async fn visitor_may_remove(
     }
     // 1 folder, 2 file.
     let blocking: i64 = if row.get::<i64, _>("type") == 1 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM links WHERE parent_id = ?")
+        query_scalar("SELECT COUNT(*) FROM links WHERE parent_id = ?")
             .bind(link.as_str())
             .fetch_one(&mut **tx)
             .await
             .map_err(db_error)?
     } else {
-        sqlx::query_scalar(
+        query_scalar(
             "SELECT COUNT(*) FROM revisions WHERE link_id = ? \
              AND (visitor_session IS NULL OR visitor_session != ?)",
         )
@@ -117,7 +117,7 @@ async fn trashed_link(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<()>
 }
 
 #[async_trait]
-impl TrashStore for SqliteStore {
+impl TrashStore for SqlStore {
     async fn remove_visitor_links(
         &self,
         volume: &VolumeId,
@@ -157,7 +157,7 @@ impl TrashStore for SqliteStore {
                 "only an active node can be trashed".into(),
             ));
         }
-        sqlx::query("UPDATE links SET state = 2, trashed_at = ? WHERE id = ?")
+        query("UPDATE links SET state = 2, trashed_at = ? WHERE id = ?")
             .bind(now.0)
             .bind(id.as_str())
             .execute(&mut *tx)
@@ -187,7 +187,7 @@ impl TrashStore for SqliteStore {
             .as_deref()
             .ok_or_else(|| Error::internal("a trashed link has no name hash"))?;
         ensure_name_free(&mut tx, parent, name_hash, Some(id)).await?;
-        sqlx::query("UPDATE links SET state = 1, trashed_at = NULL WHERE id = ?")
+        query("UPDATE links SET state = 1, trashed_at = NULL WHERE id = ?")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await
@@ -209,7 +209,7 @@ impl TrashStore for SqliteStore {
         page: usize,
         page_size: usize,
     ) -> Result<Vec<TrashedLink>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT id, parent_id FROM links WHERE volume_id = ? AND state = 2 \
              ORDER BY trashed_at DESC, seq DESC LIMIT ? OFFSET ?",
         )
@@ -235,7 +235,7 @@ impl TrashStore for SqliteStore {
              WHERE up.parent_id IS NULL AND shares.volume_id = ?",
             placeholders(rows.len())
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = query(&sql);
         for row in &rows {
             query = query.bind(row.get::<String, _>("id"));
         }
@@ -263,13 +263,12 @@ impl TrashStore for SqliteStore {
 
     async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize> {
         let mut tx = self.write().await?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM links WHERE volume_id = ? AND state = 2 ORDER BY seq",
-        )
-        .bind(volume.as_str())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        let ids: Vec<String> =
+            query_scalar("SELECT id FROM links WHERE volume_id = ? AND state = 2 ORDER BY seq")
+                .bind(volume.as_str())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_error)?;
         let count = ids.len();
         for id in ids {
             let id = LinkId::new(id);

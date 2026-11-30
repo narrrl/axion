@@ -8,6 +8,7 @@ use psh_domain::ports::{AlbumStore, DriveStore, FileStore, PhotoStore, SharingSt
 use psh_domain::time::UnixTime;
 
 use crate::files::tests::{Fixture, T0, fixture, hash, seal};
+use crate::sql::{query, query_scalar};
 
 const T1: UnixTime = UnixTime(T0.0 + 10);
 
@@ -395,7 +396,7 @@ fn transfer(photo: &LinkId, original_hash: String, n: u8) -> PhotoTransfer {
 
 impl Fixture {
     async fn make_photos_volume(&self) {
-        sqlx::query("UPDATE volumes SET type = 2 WHERE id = ?")
+        query("UPDATE volumes SET type = 2 WHERE id = ?")
             .bind(self.volume.as_str())
             .execute(&self.store.pool)
             .await
@@ -422,7 +423,7 @@ impl Fixture {
     /// The photos that live in `album` itself, main photos first.
     async fn album_children(&self, album: &LinkId) -> Vec<Link> {
         let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM links WHERE parent_id = ? ORDER BY seq")
+            query_scalar("SELECT id FROM links WHERE parent_id = ? ORDER BY seq")
                 .bind(album.as_str())
                 .fetch_all(&self.store.pool)
                 .await

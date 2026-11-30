@@ -91,6 +91,17 @@ cargo test --workspace
 `cargo test -p psh-conformance` starts real servers and drives them with the
 SDK. Run it after every SDK bump.
 
+Metadata lives in SQLite by default and in PostgreSQL with
+`storage.database_url`. To run the store and conformance tests on
+PostgreSQL as well, point `PSH_TEST_POSTGRES_URL` at a server whose user
+may create databases; each test gets a new `psh_test_…` database:
+
+```sh
+docker run -d --rm --name psh-pg -e POSTGRES_USER=psh -e POSTGRES_PASSWORD=psh \
+    -p 127.0.0.1:5432:5432 postgres:17-alpine
+PSH_TEST_POSTGRES_URL=postgres://psh:psh@127.0.0.1/psh cargo test --workspace
+```
+
 ## License
 
 MIT

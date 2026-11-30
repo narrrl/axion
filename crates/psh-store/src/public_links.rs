@@ -1,4 +1,4 @@
-//! [`PublicLinkStore`] over SQLite.
+//! [`PublicLinkStore`] over SQL.
 
 use async_trait::async_trait;
 use psh_domain::ids::{
@@ -14,10 +14,11 @@ use psh_domain::secret::TokenHash;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
+use sqlx::any::AnyRow;
 
 use crate::drive::{corrupt, record_event};
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error};
 
 const URL_COLUMNS: &str = "share_urls.id, share_urls.token, share_urls.share_id, \
      shares.volume_id, shares.root_link_id, share_urls.creator_email, share_urls.permissions, \
@@ -26,7 +27,7 @@ const URL_COLUMNS: &str = "share_urls.id, share_urls.token, share_urls.share_id,
      share_urls.expires_at, \
      share_urls.max_accesses, share_urls.num_accesses, share_urls.created_at";
 
-fn url_from_row(row: &SqliteRow) -> Result<ShareUrl> {
+fn url_from_row(row: &AnyRow) -> Result<ShareUrl> {
     let permissions: i64 = row.get("permissions");
     Ok(ShareUrl {
         id: ShareUrlId::new(row.get::<String, _>("id")),
@@ -53,13 +54,13 @@ fn url_from_row(row: &SqliteRow) -> Result<ShareUrl> {
     })
 }
 
-impl SqliteStore {
+impl SqlStore {
     async fn url_where(&self, condition: &str, value: &str) -> Result<Option<ShareUrl>> {
         let sql = format!(
             "SELECT {URL_COLUMNS} FROM share_urls JOIN shares ON shares.id = share_urls.share_id \
              WHERE {condition}"
         );
-        sqlx::query(&sql)
+        query(&sql)
             .bind(value)
             .fetch_optional(&self.pool)
             .await
@@ -71,20 +72,19 @@ impl SqliteStore {
 }
 
 #[async_trait]
-impl PublicLinkStore for SqliteStore {
+impl PublicLinkStore for SqlStore {
     async fn create_share_url(&self, url: &ShareUrl) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let existing: Option<String> =
-            sqlx::query_scalar("SELECT id FROM share_urls WHERE share_id = ?")
-                .bind(url.share_id.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db_error)?;
+        let mut tx = self.write().await?;
+        let existing: Option<String> = query_scalar("SELECT id FROM share_urls WHERE share_id = ?")
+            .bind(url.share_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
         if existing.is_some() {
             return Err(Error::AlreadyExists("a public link on this share".into()));
         }
         let s = &url.settings;
-        sqlx::query(
+        query(
             "INSERT INTO share_urls (id, token, share_id, creator_email, permissions, flags, \
              share_password_salt, share_passphrase_key_packet, password, srp_salt, srp_verifier, \
              srp_modulus_id, expires_at, max_accesses, created_at) \
@@ -124,7 +124,7 @@ impl PublicLinkStore for SqliteStore {
             "SELECT {URL_COLUMNS} FROM share_urls JOIN shares ON shares.id = share_urls.share_id \
              WHERE share_urls.share_id = ? ORDER BY share_urls.seq"
         );
-        sqlx::query(&sql)
+        query(&sql)
             .bind(share.as_str())
             .fetch_all(&self.pool)
             .await
@@ -148,8 +148,8 @@ impl PublicLinkStore for SqliteStore {
         id: &ShareUrlId,
         settings: &ShareUrlSettings,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let updated = sqlx::query(
+        let mut tx = self.write().await?;
+        let updated = query(
             "UPDATE share_urls SET permissions = ?, flags = ?, share_password_salt = ?, \
              share_passphrase_key_packet = ?, password = ?, srp_salt = ?, srp_verifier = ?, \
              srp_modulus_id = ?, expires_at = ?, max_accesses = ? WHERE id = ? AND share_id = ?",
@@ -173,7 +173,7 @@ impl PublicLinkStore for SqliteStore {
             return Err(Error::NotFound("public link"));
         }
         for table in ["public_sessions", "public_handshakes"] {
-            sqlx::query(&format!("DELETE FROM {table} WHERE url_id = ?"))
+            query(&format!("DELETE FROM {table} WHERE url_id = ?"))
                 .bind(id.as_str())
                 .execute(&mut *tx)
                 .await
@@ -188,8 +188,8 @@ impl PublicLinkStore for SqliteStore {
         id: &ShareUrlId,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let row = sqlx::query(
+        let mut tx = self.write().await?;
+        let row = query(
             "SELECT shares.volume_id, shares.root_link_id FROM share_urls \
              JOIN shares ON shares.id = share_urls.share_id \
              WHERE share_urls.id = ? AND share_urls.share_id = ?",
@@ -200,7 +200,7 @@ impl PublicLinkStore for SqliteStore {
         .await
         .map_err(db_error)?
         .ok_or(Error::NotFound("public link"))?;
-        sqlx::query("DELETE FROM share_urls WHERE id = ?")
+        query("DELETE FROM share_urls WHERE id = ?")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await
@@ -217,7 +217,7 @@ impl PublicLinkStore for SqliteStore {
     }
 
     async fn put_public_handshake(&self, handshake: &PublicHandshake) -> Result<()> {
-        sqlx::query(
+        query(
             "INSERT INTO public_handshakes (id, url_id, secret, server_ephemeral, expires_at) \
              VALUES (?, ?, ?, ?, ?)",
         )
@@ -233,7 +233,7 @@ impl PublicLinkStore for SqliteStore {
     }
 
     async fn take_public_handshake(&self, id: &HandshakeId) -> Result<Option<PublicHandshake>> {
-        let row = sqlx::query(
+        let row = query(
             "DELETE FROM public_handshakes WHERE id = ? \
              RETURNING id, url_id, secret, server_ephemeral, expires_at",
         )
@@ -251,17 +251,16 @@ impl PublicLinkStore for SqliteStore {
     }
 
     async fn insert_public_session(&self, session: &PublicSession) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let counted =
-            sqlx::query("UPDATE share_urls SET num_accesses = num_accesses + 1 WHERE id = ?")
-                .bind(session.url_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(db_error)?;
+        let mut tx = self.write().await?;
+        let counted = query("UPDATE share_urls SET num_accesses = num_accesses + 1 WHERE id = ?")
+            .bind(session.url_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
         if counted.rows_affected() == 0 {
             return Err(Error::NotFound("public link"));
         }
-        sqlx::query(
+        query(
             "INSERT INTO public_sessions (uid, url_id, access_hash, expires_at, created_at) \
              VALUES (?, ?, ?, ?, ?)",
         )
@@ -277,7 +276,7 @@ impl PublicLinkStore for SqliteStore {
     }
 
     async fn public_session(&self, uid: &SessionUid) -> Result<Option<PublicSession>> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT uid, url_id, access_hash, expires_at, created_at FROM public_sessions \
              WHERE uid = ?",
         )
@@ -300,7 +299,7 @@ impl PublicLinkStore for SqliteStore {
     async fn purge_public(&self, now: UnixTime) -> Result<u64> {
         let mut purged = 0;
         for table in ["public_sessions", "public_handshakes"] {
-            purged += sqlx::query(&format!("DELETE FROM {table} WHERE expires_at <= ?"))
+            purged += query(&format!("DELETE FROM {table} WHERE expires_at <= ?"))
                 .bind(now.0)
                 .execute(&self.pool)
                 .await
@@ -311,7 +310,7 @@ impl PublicLinkStore for SqliteStore {
     }
 
     async fn put_bookmark(&self, bookmark: &Bookmark) -> Result<()> {
-        sqlx::query(
+        query(
             "INSERT INTO bookmarks (user_id, url_id, encrypted_url_password, address_id, \
              address_key_id, created_at) VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT (user_id, url_id) DO UPDATE SET \
@@ -339,7 +338,7 @@ impl PublicLinkStore for SqliteStore {
              JOIN shares ON shares.id = share_urls.share_id \
              WHERE bookmarks.user_id = ? ORDER BY bookmarks.seq"
         );
-        sqlx::query(&sql)
+        query(&sql)
             .bind(user.as_str())
             .fetch_all(&self.pool)
             .await
@@ -361,7 +360,7 @@ impl PublicLinkStore for SqliteStore {
     }
 
     async fn delete_bookmark(&self, user: &UserId, url: &ShareUrlId) -> Result<()> {
-        let deleted = sqlx::query("DELETE FROM bookmarks WHERE user_id = ? AND url_id = ?")
+        let deleted = query("DELETE FROM bookmarks WHERE user_id = ? AND url_id = ?")
             .bind(user.as_str())
             .bind(url.as_str())
             .execute(&self.pool)

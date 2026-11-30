@@ -1,4 +1,4 @@
-//! [`FileStore`] over SQLite: files, revisions and block metadata.
+//! [`FileStore`] over SQL: files, revisions and block metadata.
 //!
 //! Block payloads are not here; they live in the blob store under the block
 //! ID. Deleting a block row (directly or by cascade) queues its payload in
@@ -13,14 +13,15 @@ use psh_domain::model::drive::{
 use psh_domain::ports::FileStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqlitePool};
+use sqlx::any::AnyRow;
+use sqlx::{AnyPool, Row};
 
 use crate::drive::{
     Tx, conflict_with, corrupt, ensure_name_free, insert_link, link_in, placeholders, record_event,
     target_folder,
 };
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error, flag, flag_of};
 
 const REVISION_COLUMNS: &str = "revisions.id, revisions.link_id, revisions.state, \
      revisions.created_at, revisions.size, revisions.client_uid, revisions.manifest_signature, \
@@ -38,7 +39,7 @@ fn revision_state(raw: i64) -> Result<RevisionState> {
     }
 }
 
-fn revision_from_row(row: &SqliteRow) -> Result<Revision> {
+fn revision_from_row(row: &AnyRow) -> Result<Revision> {
     Ok(Revision {
         id: RevisionId::new(row.get::<String, _>("id")),
         link_id: LinkId::new(row.get::<String, _>("link_id")),
@@ -53,7 +54,7 @@ fn revision_from_row(row: &SqliteRow) -> Result<Revision> {
     })
 }
 
-fn thumbnail_from_row(row: &SqliteRow) -> Result<Thumbnail> {
+fn thumbnail_from_row(row: &AnyRow) -> Result<Thumbnail> {
     let kind: i64 = row.get("thumbnail_type");
     Ok(Thumbnail {
         id: BlockId::new(row.get::<String, _>("id")),
@@ -62,11 +63,11 @@ fn thumbnail_from_row(row: &SqliteRow) -> Result<Thumbnail> {
         kind: u8::try_from(kind).map_err(|_| corrupt("thumbnail type", kind))?,
         size: row.get("size"),
         hash: row.get("hash"),
-        stored: row.get("stored"),
+        stored: flag_of(row, "stored"),
     })
 }
 
-fn block_from_row(row: &SqliteRow) -> Result<Block> {
+fn block_from_row(row: &AnyRow) -> Result<Block> {
     let index: i64 = row.get("idx");
     Ok(Block {
         id: BlockId::new(row.get::<String, _>("id")),
@@ -75,14 +76,14 @@ fn block_from_row(row: &SqliteRow) -> Result<Block> {
         size: row.get("size"),
         hash: row.get("hash"),
         enc_signature: row.get("enc_signature"),
-        stored: row.get("stored"),
+        stored: flag_of(row, "stored"),
     })
 }
 
 /// Attach the thumbnails of each revision in `revisions`.
 async fn attach_thumbnails<'e, E>(executor: E, revisions: &mut [Revision]) -> Result<()>
 where
-    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    E: sqlx::Executor<'e, Database = sqlx::Any>,
 {
     if revisions.is_empty() {
         return Ok(());
@@ -94,7 +95,7 @@ where
          AND blocks.revision_id IN ({}) ORDER BY blocks.thumbnail_type",
         placeholders(revisions.len())
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = query(&sql);
     for revision in revisions.iter() {
         query = query.bind(revision.id.as_str());
     }
@@ -109,7 +110,7 @@ where
 }
 
 /// Fill in the active revision and total size of the files among `links`.
-pub(crate) async fn attach_file_state(pool: &SqlitePool, links: &mut [Link]) -> Result<()> {
+pub(crate) async fn attach_file_state(pool: &AnyPool, links: &mut [Link]) -> Result<()> {
     let files: Vec<String> = links
         .iter()
         .filter(|link| link.kind == LinkType::File)
@@ -123,7 +124,7 @@ pub(crate) async fn attach_file_state(pool: &SqlitePool, links: &mut [Link]) -> 
     let sql = format!(
         "SELECT {REVISION_COLUMNS} FROM revisions WHERE state = 1 AND link_id IN ({marks})"
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = query(&sql);
     for id in &files {
         query = query.bind(id);
     }
@@ -137,14 +138,14 @@ pub(crate) async fn attach_file_state(pool: &SqlitePool, links: &mut [Link]) -> 
     attach_thumbnails(pool, &mut active).await?;
 
     let sql = format!(
-        "SELECT link_id, SUM(size) AS total FROM revisions WHERE state IN (1, 2) \
+        "SELECT link_id, CAST(SUM(size) AS BIGINT) AS total FROM revisions WHERE state IN (1, 2) \
          AND link_id IN ({marks}) GROUP BY link_id"
     );
-    let mut query = sqlx::query(&sql);
+    let mut totals = crate::sql::query(&sql);
     for id in &files {
-        query = query.bind(id);
+        totals = totals.bind(id);
     }
-    let totals = query.fetch_all(pool).await.map_err(db_error)?;
+    let totals = totals.fetch_all(pool).await.map_err(db_error)?;
 
     for link in links.iter_mut() {
         let Some(file) = link.file.as_mut() else {
@@ -173,7 +174,7 @@ async fn revision_of(
         .await?
         .filter(|l| l.kind == LinkType::File)
         .ok_or(Error::NotFound("file"))?;
-    let revision = sqlx::query(&format!(
+    let revision = query(&format!(
         "SELECT {REVISION_COLUMNS} FROM revisions WHERE id = ? AND link_id = ?"
     ))
     .bind(revision.as_str())
@@ -197,7 +198,7 @@ async fn insert_revision(
     visitor_session: Option<&SessionUid>,
     now: UnixTime,
 ) -> Result<()> {
-    sqlx::query(
+    query(
         "INSERT INTO revisions \
          (id, link_id, state, created_at, client_uid, intended_size, visitor_session) \
          VALUES (?, ?, 0, ?, ?, ?, ?)",
@@ -226,7 +227,7 @@ pub(crate) async fn mark_visitor_link(
     session: Option<&SessionUid>,
 ) -> Result<()> {
     if let Some(session) = session {
-        sqlx::query("UPDATE links SET visitor_session = ? WHERE id = ?")
+        query("UPDATE links SET visitor_session = ? WHERE id = ?")
             .bind(session.as_str())
             .bind(link.as_str())
             .execute(&mut **tx)
@@ -241,13 +242,13 @@ pub(crate) async fn add_used_space(tx: &mut Tx, volume: &VolumeId, delta: i64) -
     if delta == 0 {
         return Ok(());
     }
-    sqlx::query("UPDATE volumes SET used_space = used_space + ? WHERE id = ?")
+    query("UPDATE volumes SET used_space = used_space + ? WHERE id = ?")
         .bind(delta)
         .bind(volume.as_str())
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
-    sqlx::query(
+    query(
         "UPDATE users SET used_space = used_space + ? \
          WHERE id = (SELECT user_id FROM volumes WHERE id = ?)",
     )
@@ -365,10 +366,10 @@ async fn seal_tx(
         return Err(Error::IncompatibleState("the file is in the trash".into()));
     }
 
-    let row = sqlx::query(
+    let row = query(
         "SELECT COUNT(idx) AS blocks, COALESCE(MIN(idx), 1) AS first, \
-         COALESCE(MAX(idx), 0) AS last, COALESCE(SUM(stored = 0), 0) AS missing, \
-         COALESCE(SUM(size), 0) AS size FROM blocks WHERE revision_id = ?",
+         COALESCE(MAX(idx), 0) AS last, COALESCE(CAST(SUM(CASE WHEN stored = 0 THEN 1 ELSE 0 END) AS BIGINT), 0) AS missing, \
+         COALESCE(CAST(SUM(size) AS BIGINT), 0) AS size FROM blocks WHERE revision_id = ?",
     )
     .bind(revision.as_str())
     .fetch_one(&mut **tx)
@@ -392,12 +393,12 @@ async fn seal_tx(
         ));
     }
 
-    sqlx::query("UPDATE revisions SET state = 2 WHERE link_id = ? AND state = 1")
+    query("UPDATE revisions SET state = 2 WHERE link_id = ? AND state = 1")
         .bind(link.as_str())
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
-    sqlx::query(
+    query(
         "UPDATE revisions SET state = 1, size = ?, manifest_signature = ?, \
          signature_email = NULLIF(?, ''), xattr = ? WHERE id = ?",
     )
@@ -409,7 +410,7 @@ async fn seal_tx(
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
-    sqlx::query("UPDATE links SET state = 1, modified_at = ? WHERE id = ?")
+    query("UPDATE links SET state = 1, modified_at = ? WHERE id = ?")
         .bind(now.0)
         .bind(link.as_str())
         .execute(&mut **tx)
@@ -440,7 +441,7 @@ async fn insert_blocks_tx(
 ) -> Result<(Vec<BlockId>, Vec<BlockId>)> {
     let mut block_ids = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let id: String = sqlx::query_scalar(
+        let id: String = query_scalar(
             "INSERT INTO blocks \
              (id, blob_id, revision_id, idx, size, hash, enc_signature, verifier_token, stored) \
              VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
@@ -457,7 +458,7 @@ async fn insert_blocks_tx(
         .bind(&block.hash)
         .bind(&block.enc_signature)
         .bind(&block.verifier_token)
-        .bind(stored)
+        .bind(flag(stored))
         .fetch_one(&mut **tx)
         .await
         .map_err(db_error)?;
@@ -466,7 +467,7 @@ async fn insert_blocks_tx(
 
     let mut thumbnail_ids = Vec::with_capacity(thumbnails.len());
     for thumbnail in thumbnails {
-        let id: String = sqlx::query_scalar(
+        let id: String = query_scalar(
             "INSERT INTO blocks (id, blob_id, revision_id, thumbnail_type, size, hash, stored) \
              VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT (revision_id, thumbnail_type) WHERE thumbnail_type IS NOT NULL \
@@ -478,7 +479,7 @@ async fn insert_blocks_tx(
         .bind(i64::from(thumbnail.kind))
         .bind(thumbnail.size)
         .bind(&thumbnail.hash)
-        .bind(stored)
+        .bind(flag(stored))
         .fetch_one(&mut **tx)
         .await
         .map_err(db_error)?;
@@ -492,9 +493,9 @@ async fn insert_blocks_tx(
 /// their quota.
 async fn check_quota_tx(tx: &mut Tx, volume: &VolumeId) -> Result<()> {
     // Sealed content plus every draft block of the owner must fit.
-    let row = sqlx::query(
+    let row = query(
         "SELECT users.max_space, users.used_space, \
-         (SELECT COALESCE(SUM(blocks.size), 0) FROM blocks \
+         (SELECT COALESCE(CAST(SUM(blocks.size) AS BIGINT), 0) FROM blocks \
           JOIN revisions ON revisions.id = blocks.revision_id \
           JOIN links ON links.id = revisions.link_id \
           JOIN volumes ON volumes.id = links.volume_id \
@@ -525,7 +526,7 @@ pub(crate) async fn copy_active_revision(
     to: &LinkId,
     now: UnixTime,
 ) -> Result<i64> {
-    let Some(row) = sqlx::query("SELECT id, size FROM revisions WHERE link_id = ? AND state = 1")
+    let Some(row) = query("SELECT id, size FROM revisions WHERE link_id = ? AND state = 1")
         .bind(from.as_str())
         .fetch_optional(&mut **tx)
         .await
@@ -536,7 +537,7 @@ pub(crate) async fn copy_active_revision(
     let source: String = row.get("id");
     let size: i64 = row.get("size");
     let revision = RevisionId::generate();
-    sqlx::query(
+    query(
         "INSERT INTO revisions (id, link_id, state, created_at, size, manifest_signature, \
          signature_email, xattr) \
          SELECT ?, ?, 1, ?, size, manifest_signature, signature_email, xattr \
@@ -550,13 +551,13 @@ pub(crate) async fn copy_active_revision(
     .await
     .map_err(db_error)?;
 
-    let blocks: Vec<String> = sqlx::query_scalar("SELECT id FROM blocks WHERE revision_id = ?")
+    let blocks: Vec<String> = query_scalar("SELECT id FROM blocks WHERE revision_id = ?")
         .bind(&source)
         .fetch_all(&mut **tx)
         .await
         .map_err(db_error)?;
     for block in blocks {
-        sqlx::query(
+        query(
             "INSERT INTO blocks (id, blob_id, revision_id, idx, thumbnail_type, size, hash, \
              enc_signature, verifier_token, stored) \
              SELECT ?, blob_id, ?, idx, thumbnail_type, size, hash, enc_signature, \
@@ -609,7 +610,7 @@ fn not_draft() -> Error {
 }
 
 #[async_trait]
-impl FileStore for SqliteStore {
+impl FileStore for SqlStore {
     async fn create_file(
         &self,
         volume: &VolumeId,
@@ -696,7 +697,7 @@ impl FileStore for SqliteStore {
         link: &LinkId,
         revision: &RevisionId,
     ) -> Result<Option<Revision>> {
-        let mut found = sqlx::query(&format!(
+        let mut found = query(&format!(
             "SELECT {REVISION_COLUMNS} FROM revisions JOIN links ON links.id = revisions.link_id \
              WHERE revisions.id = ? AND revisions.link_id = ? AND links.volume_id = ?"
         ))
@@ -716,7 +717,7 @@ impl FileStore for SqliteStore {
     }
 
     async fn revisions(&self, volume: &VolumeId, link: &LinkId) -> Result<Vec<Revision>> {
-        let mut found = sqlx::query(&format!(
+        let mut found = query(&format!(
             "SELECT {REVISION_COLUMNS} FROM revisions JOIN links ON links.id = revisions.link_id \
              WHERE revisions.link_id = ? AND links.volume_id = ? ORDER BY revisions.seq DESC"
         ))
@@ -738,7 +739,7 @@ impl FileStore for SqliteStore {
         from_index: u32,
         limit: usize,
     ) -> Result<Vec<Block>> {
-        sqlx::query(
+        query(
             "SELECT id, blob_id, idx, size, hash, enc_signature, stored FROM blocks \
              WHERE revision_id = ? AND idx >= ? ORDER BY idx LIMIT ?",
         )
@@ -775,7 +776,7 @@ impl FileStore for SqliteStore {
     }
 
     async fn block_upload(&self, id: &BlockId) -> Result<Option<BlockUpload>> {
-        let Some(row) = sqlx::query(
+        let Some(row) = query(
             "SELECT blocks.blob_id, blocks.size, blocks.hash, blocks.verifier_token, \
              links.content_key_packet, \
              revisions.state FROM blocks \
@@ -802,7 +803,7 @@ impl FileStore for SqliteStore {
     }
 
     async fn mark_stored(&self, id: &BlockId) -> Result<bool> {
-        let done = sqlx::query("UPDATE blocks SET stored = 1 WHERE id = ?")
+        let done = query("UPDATE blocks SET stored = 1 WHERE id = ?")
             .bind(id.as_str())
             .execute(&self.pool)
             .await
@@ -845,7 +846,7 @@ impl FileStore for SqliteStore {
             RevisionState::Draft => {}
             RevisionState::Obsolete => add_used_space(&mut tx, volume, -current.size).await?,
         }
-        sqlx::query("DELETE FROM revisions WHERE id = ?")
+        query("DELETE FROM revisions WHERE id = ?")
             .bind(revision.as_str())
             .execute(&mut *tx)
             .await
@@ -871,17 +872,17 @@ impl FileStore for SqliteStore {
             return Err(Error::IncompatibleState("the file is not active".into()));
         }
         // Both revisions are sealed content, so used space does not change.
-        sqlx::query("UPDATE revisions SET state = 2 WHERE link_id = ? AND state = 1")
+        query("UPDATE revisions SET state = 2 WHERE link_id = ? AND state = 1")
             .bind(link.as_str())
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
-        sqlx::query("UPDATE revisions SET state = 1 WHERE id = ?")
+        query("UPDATE revisions SET state = 1 WHERE id = ?")
             .bind(revision.as_str())
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
-        sqlx::query("UPDATE links SET modified_at = ? WHERE id = ?")
+        query("UPDATE links SET modified_at = ? WHERE id = ?")
             .bind(now.0)
             .bind(link.as_str())
             .execute(&mut *tx)
@@ -928,7 +929,7 @@ impl FileStore for SqliteStore {
         };
 
         // The target must not be the copied folder or below it.
-        let inside: Option<i64> = sqlx::query_scalar(
+        let inside: Option<i64> = query_scalar(
             "WITH RECURSIVE up(id, parent_id) AS ( \
                SELECT id, parent_id FROM links WHERE id = ? \
                UNION ALL \
@@ -980,7 +981,7 @@ impl FileStore for SqliteStore {
                 LinkType::File => size += copy_active_revision(&mut tx, &link.id, &id, now).await?,
                 // Albums are refused above and never live in a folder.
                 LinkType::Folder | LinkType::Album => {
-                    let children: Vec<String> = sqlx::query_scalar(
+                    let children: Vec<String> = query_scalar(
                         "SELECT id FROM links WHERE parent_id = ? AND state = 1 ORDER BY seq",
                     )
                     .bind(link.id.as_str())
@@ -1011,7 +1012,7 @@ impl FileStore for SqliteStore {
         if file.kind != LinkType::File || file.state != LinkState::Draft {
             return Err(Error::IncompatibleState("the link is not a draft".into()));
         }
-        sqlx::query("DELETE FROM links WHERE id = ?")
+        query("DELETE FROM links WHERE id = ?")
             .bind(link.as_str())
             .execute(&mut *tx)
             .await
@@ -1031,7 +1032,7 @@ impl FileStore for SqliteStore {
              AND revisions.state != 0 AND blocks.id IN ({})",
             placeholders(ids.len())
         );
-        let mut query = sqlx::query(&sql).bind(volume.as_str());
+        let mut query = query(&sql).bind(volume.as_str());
         for id in ids {
             query = query.bind(id.as_str());
         }
@@ -1052,14 +1053,14 @@ impl FileStore for SqliteStore {
     }
 
     async fn descendants_size(&self, volume: &VolumeId, folder: &LinkId) -> Result<(i64, i64)> {
-        let row = sqlx::query(
+        let row = query(
             "WITH RECURSIVE below(id) AS ( \
                SELECT id FROM links WHERE parent_id = ? AND volume_id = ? AND state = 1 \
                UNION ALL \
                SELECT links.id FROM links JOIN below ON links.parent_id = below.id \
                WHERE links.state = 1 \
-             ) SELECT COUNT(*) AS count, COALESCE(SUM( \
-               (SELECT size FROM revisions WHERE link_id = below.id AND state = 1)), 0) AS size \
+             ) SELECT COUNT(*) AS count, COALESCE(CAST(SUM( \
+               (SELECT size FROM revisions WHERE link_id = below.id AND state = 1)) AS BIGINT), 0) AS size \
              FROM below",
         )
         .bind(folder.as_str())
@@ -1071,7 +1072,7 @@ impl FileStore for SqliteStore {
     }
 
     async fn orphan_blobs(&self, limit: usize) -> Result<Vec<BlockId>> {
-        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM orphan_blobs LIMIT ?")
+        let ids: Vec<String> = query_scalar("SELECT id FROM orphan_blobs LIMIT ?")
             .bind(i64::try_from(limit).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
             .await
@@ -1087,7 +1088,7 @@ impl FileStore for SqliteStore {
             "DELETE FROM orphan_blobs WHERE id IN ({})",
             placeholders(ids.len())
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = query(&sql);
         for id in ids {
             query = query.bind(id.as_str());
         }

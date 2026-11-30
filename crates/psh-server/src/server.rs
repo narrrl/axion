@@ -23,7 +23,7 @@ use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::time::SystemClock;
-use psh_store::SqliteStore;
+use psh_store::SqlStore;
 use tokio::net::TcpListener;
 
 use crate::config::Config;
@@ -36,7 +36,7 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// Services over one store.
 #[derive(Debug, Clone)]
 pub struct Services {
-    pub store: SqliteStore,
+    pub store: SqlStore,
     pub auth: AuthService,
     pub accounts: AccountService,
     pub drive: DriveService,
@@ -63,11 +63,14 @@ pub struct Services {
 impl Services {
     pub async fn open(config: &Config) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&config.storage.data_dir)?;
-        let store = SqliteStore::open(&config.database_path()).await?;
+        let store = match &config.storage.database_url {
+            Some(url) => SqlStore::open_url(url).await?,
+            None => SqlStore::open(&config.database_path()).await?,
+        };
         Self::with_store(config, store).await
     }
 
-    pub async fn with_store(config: &Config, store: SqliteStore) -> anyhow::Result<Self> {
+    pub async fn with_store(config: &Config, store: SqlStore) -> anyhow::Result<Self> {
         let decoy_key: [u8; 32] = store
             .instance_secret("decoy_key", || random_bytes(32))
             .await?
@@ -203,7 +206,7 @@ impl Services {
 }
 
 #[derive(Debug)]
-struct StoreHealth(SqliteStore);
+struct StoreHealth(SqlStore);
 
 impl Health for StoreHealth {
     fn check(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {

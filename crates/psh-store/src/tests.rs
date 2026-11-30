@@ -8,10 +8,10 @@ use psh_domain::secret::TokenHash;
 use psh_domain::testing::test_account;
 use psh_domain::time::UnixTime;
 
-use crate::SqliteStore;
+use crate::SqlStore;
 
-async fn store() -> SqliteStore {
-    SqliteStore::open_url("sqlite::memory:").await.unwrap()
+async fn store() -> SqlStore {
+    crate::testing::store().await
 }
 
 fn session(user: &psh_domain::ids::UserId, now: UnixTime) -> Session {

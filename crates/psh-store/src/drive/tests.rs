@@ -8,12 +8,12 @@ use psh_domain::ports::{AccountStore, DriveStore};
 use psh_domain::testing::test_account;
 use psh_domain::time::UnixTime;
 
-use crate::SqliteStore;
+use crate::SqlStore;
 
 const T0: UnixTime = UnixTime(1_700_000_000);
 
 struct Fixture {
-    store: SqliteStore,
+    store: SqlStore,
     user: UserId,
     volume: VolumeId,
     root: LinkId,
@@ -80,7 +80,7 @@ fn new_volume(user: &UserId, address: &psh_domain::model::Address) -> NewVolume 
 }
 
 async fn fixture() -> Fixture {
-    let store = SqliteStore::open_url("sqlite::memory:").await.unwrap();
+    let store = crate::testing::store().await;
     let account = test_account("alice", b"pw");
     store.create_account(&account).await.unwrap();
     let new = new_volume(&account.user.id, &account.addresses[0]);

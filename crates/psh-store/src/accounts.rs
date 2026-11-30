@@ -5,14 +5,15 @@ use psh_domain::model::{Address, AddressKey, NewAccount, SrpCredential, User, Us
 use psh_domain::ports::AccountStore;
 use psh_domain::time::UnixTime;
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
+use sqlx::any::AnyRow;
 
-use crate::{SqliteStore, db_error, flag};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error, flag, flag_of};
 
 const USER_COLUMNS: &str = "id, username, display_name, email, created_at, max_space, used_space, \
      srp_version, srp_salt, srp_verifier, srp_modulus_id, totp_secret, disabled";
 
-fn user_from_row(row: &SqliteRow) -> User {
+fn user_from_row(row: &AnyRow) -> User {
     User {
         id: UserId::new(row.get::<String, _>("id")),
         username: row.get("username"),
@@ -22,17 +23,17 @@ fn user_from_row(row: &SqliteRow) -> User {
         max_space: row.get("max_space"),
         used_space: row.get("used_space"),
         srp: SrpCredential {
-            version: row.get::<u8, _>("srp_version"),
+            version: row.get::<i64, _>("srp_version") as u8,
             salt: row.get("srp_salt"),
             verifier: row.get("srp_verifier"),
             modulus_id: row.get("srp_modulus_id"),
         },
         totp_secret: row.get("totp_secret"),
-        disabled: row.get("disabled"),
+        disabled: flag_of(row, "disabled"),
     }
 }
 
-fn address_key_from_row(row: &SqliteRow) -> AddressKey {
+fn address_key_from_row(row: &AnyRow) -> AddressKey {
     AddressKey {
         id: AddressKeyId::new(row.get::<String, _>("id")),
         address_id: AddressId::new(row.get::<String, _>("address_id")),
@@ -41,14 +42,14 @@ fn address_key_from_row(row: &SqliteRow) -> AddressKey {
         fingerprint: row.get("fingerprint"),
         token: row.get("token"),
         signature: row.get("signature"),
-        primary: row.get("is_primary"),
-        active: row.get("active"),
+        primary: flag_of(row, "is_primary"),
+        active: flag_of(row, "active"),
     }
 }
 
-impl SqliteStore {
+impl SqlStore {
     async fn keys_of_address(&self, address: &AddressId) -> Result<Vec<AddressKey>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT id, address_id, private_key, public_key, fingerprint, token, signature, \
              is_primary, active FROM address_keys WHERE address_id = ? \
              ORDER BY is_primary DESC, rowid",
@@ -62,11 +63,11 @@ impl SqliteStore {
 }
 
 #[async_trait]
-impl AccountStore for SqliteStore {
+impl AccountStore for SqlStore {
     async fn create_account(&self, account: &NewAccount) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let mut tx = self.write().await?;
         let user = &account.user;
-        sqlx::query(
+        query(
             "INSERT INTO users (id, username, display_name, email, created_at, max_space, \
              used_space, srp_version, srp_salt, srp_verifier, srp_modulus_id, totp_secret, \
              disabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -89,7 +90,7 @@ impl AccountStore for SqliteStore {
         .map_err(db_error)?;
 
         for key in &account.keys {
-            sqlx::query(
+            query(
                 "INSERT INTO user_keys (id, user_id, private_key, fingerprint, key_salt, \
                  is_primary, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
@@ -106,7 +107,7 @@ impl AccountStore for SqliteStore {
         }
 
         for address in &account.addresses {
-            sqlx::query(
+            query(
                 "INSERT INTO addresses (id, user_id, email, display_name, sort_order, enabled) \
                  VALUES (?, ?, ?, ?, ?, ?)",
             )
@@ -121,7 +122,7 @@ impl AccountStore for SqliteStore {
             .map_err(db_error)?;
 
             for key in &address.keys {
-                sqlx::query(
+                query(
                     "INSERT INTO address_keys (id, address_id, private_key, public_key, \
                      fingerprint, token, signature, is_primary, active) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -144,7 +145,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn user_by_login(&self, login: &str) -> Result<Option<User>> {
-        let row = sqlx::query(&format!(
+        let row = query(&format!(
             "SELECT {USER_COLUMNS} FROM users WHERE username = ?1 \
              OR id = (SELECT user_id FROM addresses WHERE email = ?1)"
         ))
@@ -156,7 +157,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn user(&self, id: &UserId) -> Result<Option<User>> {
-        let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
+        let row = query(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
             .bind(id.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -165,7 +166,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn users(&self) -> Result<Vec<User>> {
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {USER_COLUMNS} FROM users ORDER BY username"
         ))
         .fetch_all(&self.pool)
@@ -175,7 +176,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn delete_user(&self, id: &UserId) -> Result<bool> {
-        let result = sqlx::query("DELETE FROM users WHERE id = ?")
+        let result = query("DELETE FROM users WHERE id = ?")
             .bind(id.as_str())
             .execute(&self.pool)
             .await
@@ -184,7 +185,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn set_disabled(&self, id: &UserId, disabled: bool) -> Result<()> {
-        sqlx::query("UPDATE users SET disabled = ? WHERE id = ?")
+        query("UPDATE users SET disabled = ? WHERE id = ?")
             .bind(flag(disabled))
             .bind(id.as_str())
             .execute(&self.pool)
@@ -194,7 +195,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn set_totp_secret(&self, id: &UserId, secret: Option<&[u8]>) -> Result<()> {
-        sqlx::query("UPDATE users SET totp_secret = ?, totp_last_step = NULL WHERE id = ?")
+        query("UPDATE users SET totp_secret = ?, totp_last_step = NULL WHERE id = ?")
             .bind(secret)
             .bind(id.as_str())
             .execute(&self.pool)
@@ -204,7 +205,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn consume_totp_step(&self, id: &UserId, step: i64) -> Result<bool> {
-        let result = sqlx::query(
+        let result = query(
             "UPDATE users SET totp_last_step = ?1 \
              WHERE id = ?2 AND (totp_last_step IS NULL OR totp_last_step < ?1)",
         )
@@ -217,7 +218,7 @@ impl AccountStore for SqliteStore {
     }
 
     async fn user_keys(&self, id: &UserId) -> Result<Vec<UserKey>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT id, user_id, private_key, fingerprint, key_salt, is_primary, active \
              FROM user_keys WHERE user_id = ? ORDER BY is_primary DESC, rowid",
         )
@@ -233,14 +234,14 @@ impl AccountStore for SqliteStore {
                 armored_private_key: row.get("private_key"),
                 fingerprint: row.get("fingerprint"),
                 key_salt: row.get("key_salt"),
-                primary: row.get("is_primary"),
-                active: row.get("active"),
+                primary: flag_of(row, "is_primary"),
+                active: flag_of(row, "active"),
             })
             .collect())
     }
 
     async fn addresses(&self, id: &UserId) -> Result<Vec<Address>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT id, user_id, email, display_name, sort_order, enabled \
              FROM addresses WHERE user_id = ? ORDER BY sort_order",
         )
@@ -257,15 +258,15 @@ impl AccountStore for SqliteStore {
                 user_id: UserId::new(row.get::<String, _>("user_id")),
                 email: row.get("email"),
                 display_name: row.get("display_name"),
-                order: row.get::<u32, _>("sort_order"),
-                enabled: row.get("enabled"),
+                order: row.get::<i64, _>("sort_order") as u32,
+                enabled: flag_of(row, "enabled"),
             });
         }
         Ok(addresses)
     }
 
     async fn address_keys_by_email(&self, email: &str) -> Result<Option<Vec<AddressKey>>> {
-        let id: Option<String> = sqlx::query_scalar("SELECT id FROM addresses WHERE email = ?")
+        let id: Option<String> = query_scalar("SELECT id FROM addresses WHERE email = ?")
             .bind(email)
             .fetch_optional(&self.pool)
             .await

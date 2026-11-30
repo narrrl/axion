@@ -1,4 +1,4 @@
-//! [`SearchIndexStore`] over SQLite.
+//! [`SearchIndexStore`] over SQL.
 
 use async_trait::async_trait;
 use psh_domain::ids::{BlockId, UserId};
@@ -7,13 +7,14 @@ use psh_domain::ports::SearchIndexStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
+use sqlx::any::AnyRow;
 
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error};
 
 const COLUMNS: &str = "name, revision, blob_id, size, modify_time";
 
-fn index_from_row(row: &SqliteRow) -> SearchIndex {
+fn index_from_row(row: &AnyRow) -> SearchIndex {
     SearchIndex {
         name: row.get("name"),
         revision: row.get("revision"),
@@ -28,9 +29,9 @@ fn stale(current: i64) -> Error {
 }
 
 #[async_trait]
-impl SearchIndexStore for SqliteStore {
+impl SearchIndexStore for SqlStore {
     async fn search_indexes(&self, user: &UserId) -> Result<Vec<SearchIndex>> {
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT {COLUMNS} FROM search_indexes WHERE user_id = ? ORDER BY name"
         ))
         .bind(user.as_str())
@@ -41,7 +42,7 @@ impl SearchIndexStore for SqliteStore {
     }
 
     async fn search_index(&self, user: &UserId, name: &str) -> Result<Option<SearchIndex>> {
-        let row = sqlx::query(&format!(
+        let row = query(&format!(
             "SELECT {COLUMNS} FROM search_indexes WHERE user_id = ? AND name = ?"
         ))
         .bind(user.as_str())
@@ -59,25 +60,23 @@ impl SearchIndexStore for SqliteStore {
         now: UnixTime,
     ) -> Result<SearchIndex> {
         let mut tx = self.write().await?;
-        let current: Option<i64> = sqlx::query_scalar(
-            "SELECT revision FROM search_indexes WHERE user_id = ? AND name = ?",
-        )
-        .bind(user.as_str())
-        .bind(&write.name)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        let current: Option<i64> =
+            query_scalar("SELECT revision FROM search_indexes WHERE user_id = ? AND name = ?")
+                .bind(user.as_str())
+                .bind(&write.name)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
         let current_revision = current.unwrap_or(0);
         if current_revision != write.expected_revision {
             return Err(stale(current_revision));
         }
         if current.is_none() {
-            let count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM search_indexes WHERE user_id = ?")
-                    .bind(user.as_str())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(db_error)?;
+            let count: i64 = query_scalar("SELECT COUNT(*) FROM search_indexes WHERE user_id = ?")
+                .bind(user.as_str())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_error)?;
             if usize::try_from(count).unwrap_or(usize::MAX) >= write.max_count {
                 return Err(Error::IncompatibleState(format!(
                     "at most {} search indexes per user",
@@ -93,7 +92,7 @@ impl SearchIndexStore for SqliteStore {
             size: write.size,
             modify_time: now,
         };
-        sqlx::query(
+        query(
             "INSERT INTO search_indexes (user_id, name, revision, blob_id, size, modify_time) \
              VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT (user_id, name) DO UPDATE SET revision = excluded.revision, \
@@ -120,19 +119,18 @@ impl SearchIndexStore for SqliteStore {
         expected_revision: Option<i64>,
     ) -> Result<()> {
         let mut tx = self.write().await?;
-        let current: i64 = sqlx::query_scalar(
-            "SELECT revision FROM search_indexes WHERE user_id = ? AND name = ?",
-        )
-        .bind(user.as_str())
-        .bind(name)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_error)?
-        .ok_or(Error::NotFound("search index"))?;
+        let current: i64 =
+            query_scalar("SELECT revision FROM search_indexes WHERE user_id = ? AND name = ?")
+                .bind(user.as_str())
+                .bind(name)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?
+                .ok_or(Error::NotFound("search index"))?;
         if expected_revision.is_some_and(|expected| expected != current) {
             return Err(stale(current));
         }
-        sqlx::query("DELETE FROM search_indexes WHERE user_id = ? AND name = ?")
+        query("DELETE FROM search_indexes WHERE user_id = ? AND name = ?")
             .bind(user.as_str())
             .bind(name)
             .execute(&mut *tx)

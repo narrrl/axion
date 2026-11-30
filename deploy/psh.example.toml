@@ -21,6 +21,12 @@ shutdown_grace = "10s"
 # one is harmless.
 data_dir = "./data"
 
+# Keep metadata in PostgreSQL instead of data_dir/psh.sqlite. Prefer
+# PSH_STORAGE__DATABASE_URL to putting the password here. Back up with
+# pg_dump, then blocks/. SQLite and PostgreSQL instances do not share data;
+# moving between them is not supported.
+# database_url = "postgres://psh:secret@db/psh"
+
 # Keep block payloads in an S3-compatible bucket instead of data_dir/blocks.
 # The database stays in data_dir. Credentials and region fall back to the
 # AWS_* environment variables; prefer those (or

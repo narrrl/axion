@@ -38,12 +38,19 @@ pub struct ServerConfig {
     pub shutdown_grace: Duration,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StorageConfig {
-    /// Holds `psh.sqlite`, and `blocks/`, the encrypted block payloads,
-    /// unless `s3` is set.
+    /// Holds `psh.sqlite`, unless `database_url` is set, and `blocks/`, the
+    /// encrypted block payloads, unless `s3` is set.
     pub data_dir: PathBuf,
+    /// A PostgreSQL database to keep metadata in instead of
+    /// `data_dir/psh.sqlite`, e.g. `postgres://psh:secret@db/psh`
+    /// (`?sslmode=require` for TLS). Prefer `PSH_STORAGE__DATABASE_URL` to
+    /// writing the password into the file. The two backends do not share
+    /// data: moving an instance between them is not supported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_url: Option<String>,
     /// Keep block payloads in an S3-compatible bucket instead of
     /// `data_dir/blocks`. The database stays in `data_dir`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +106,20 @@ impl S3Config {
             allow_http: self.allow_http,
             timeout: self.timeout,
         }
+    }
+}
+
+impl std::fmt::Debug for StorageConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageConfig")
+            .field("data_dir", &self.data_dir)
+            // The URL may carry a password.
+            .field(
+                "database_url",
+                &self.database_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("s3", &self.s3)
+            .finish()
     }
 }
 
@@ -378,6 +399,7 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("./data"),
+            database_url: None,
             s3: None,
         }
     }
@@ -425,8 +447,19 @@ impl Config {
             .map_err(Box::new)
     }
 
+    /// The SQLite database file, used unless `storage.database_url` is
+    /// set.
     pub fn database_path(&self) -> PathBuf {
         self.storage.data_dir.join("psh.sqlite")
+    }
+
+    /// Where the metadata lives, for logs: the SQLite file, or
+    /// `postgres` without the URL, which may carry a password.
+    pub fn database_label(&self) -> String {
+        match &self.storage.database_url {
+            Some(_) => "postgres".to_owned(),
+            None => self.database_path().display().to_string(),
+        }
     }
 
     pub fn blocks_path(&self) -> PathBuf {

@@ -6,16 +6,17 @@ use psh_domain::ports::SessionStore;
 use psh_domain::secret::TokenHash;
 use psh_domain::time::UnixTime;
 use sqlx::Row;
-use sqlx::sqlite::SqliteRow;
+use sqlx::any::AnyRow;
 
-use crate::{SqliteStore, db_error, flag};
+use crate::sql::query;
+use crate::{SqlStore, db_error, flag, flag_of};
 
-fn hash(row: &SqliteRow, column: &str) -> TokenHash {
+fn hash(row: &AnyRow, column: &str) -> TokenHash {
     let bytes: Vec<u8> = row.get(column);
     TokenHash(bytes.try_into().unwrap_or([0; 32]))
 }
 
-fn session_from_row(row: &SqliteRow) -> Session {
+fn session_from_row(row: &AnyRow) -> Session {
     Session {
         uid: SessionUid::new(row.get::<String, _>("uid")),
         user_id: UserId::new(row.get::<String, _>("user_id")),
@@ -24,7 +25,7 @@ fn session_from_row(row: &SqliteRow) -> Session {
         access_expires_at: UnixTime(row.get("access_expires_at")),
         refresh_expires_at: UnixTime(row.get("refresh_expires_at")),
         password_scope_until: UnixTime(row.get("password_scope_until")),
-        awaiting_second_factor: row.get("awaiting_2fa"),
+        awaiting_second_factor: flag_of(row, "awaiting_2fa"),
         created_at: UnixTime(row.get("created_at")),
         last_seen_at: UnixTime(row.get("last_seen_at")),
         app_version: row.get("app_version"),
@@ -33,9 +34,9 @@ fn session_from_row(row: &SqliteRow) -> Session {
 }
 
 #[async_trait]
-impl SessionStore for SqliteStore {
+impl SessionStore for SqlStore {
     async fn put_handshake(&self, handshake: &Handshake) -> Result<()> {
-        sqlx::query(
+        query(
             "INSERT INTO srp_handshakes (id, username, user_id, secret, server_ephemeral, \
              expires_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
@@ -52,7 +53,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn take_handshake(&self, id: &HandshakeId) -> Result<Option<Handshake>> {
-        let row = sqlx::query(
+        let row = query(
             "DELETE FROM srp_handshakes WHERE id = ? \
              RETURNING id, username, user_id, secret, server_ephemeral, expires_at",
         )
@@ -71,7 +72,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn insert_session(&self, s: &Session) -> Result<()> {
-        sqlx::query(
+        query(
             "INSERT INTO sessions (uid, user_id, access_hash, refresh_hash, access_expires_at, \
              refresh_expires_at, password_scope_until, awaiting_2fa, created_at, last_seen_at, \
              app_version, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -95,7 +96,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn session(&self, uid: &SessionUid) -> Result<Option<Session>> {
-        let row = sqlx::query("SELECT * FROM sessions WHERE uid = ?")
+        let row = query("SELECT * FROM sessions WHERE uid = ?")
             .bind(uid.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -104,7 +105,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn update_session(&self, s: &Session) -> Result<()> {
-        sqlx::query(
+        query(
             "UPDATE sessions SET access_hash = ?, refresh_hash = ?, access_expires_at = ?, \
              refresh_expires_at = ?, password_scope_until = ?, awaiting_2fa = ?, \
              last_seen_at = ? WHERE uid = ?",
@@ -124,7 +125,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn replace_refreshed(&self, s: &Session, expected: &TokenHash) -> Result<bool> {
-        let result = sqlx::query(
+        let result = query(
             "UPDATE sessions SET access_hash = ?, refresh_hash = ?, access_expires_at = ?, \
              refresh_expires_at = ?, password_scope_until = ?, last_seen_at = ? \
              WHERE uid = ? AND refresh_hash = ?",
@@ -144,7 +145,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn delete_session(&self, uid: &SessionUid) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE uid = ?")
+        query("DELETE FROM sessions WHERE uid = ?")
             .bind(uid.as_str())
             .execute(&self.pool)
             .await
@@ -153,7 +154,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn delete_user_sessions(&self, user: &UserId) -> Result<u64> {
-        let result = sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        let result = query("DELETE FROM sessions WHERE user_id = ?")
             .bind(user.as_str())
             .execute(&self.pool)
             .await
@@ -162,12 +163,12 @@ impl SessionStore for SqliteStore {
     }
 
     async fn purge_expired(&self, now: UnixTime) -> Result<u64> {
-        let sessions = sqlx::query("DELETE FROM sessions WHERE refresh_expires_at <= ?")
+        let sessions = query("DELETE FROM sessions WHERE refresh_expires_at <= ?")
             .bind(now.0)
             .execute(&self.pool)
             .await
             .map_err(db_error)?;
-        let handshakes = sqlx::query("DELETE FROM srp_handshakes WHERE expires_at <= ?")
+        let handshakes = query("DELETE FROM srp_handshakes WHERE expires_at <= ?")
             .bind(now.0)
             .execute(&self.pool)
             .await

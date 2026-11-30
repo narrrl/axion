@@ -1,4 +1,4 @@
-//! [`AlbumStore`] over SQLite.
+//! [`AlbumStore`] over SQL.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,12 +12,13 @@ use psh_domain::model::drive::{
 use psh_domain::ports::AlbumStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqlitePool};
+use sqlx::any::AnyRow;
+use sqlx::{AnyPool, Row};
 
 use crate::drive::{Tx, corrupt, insert_link, link_in, placeholders, record_event, target_folder};
+use crate::sql::{query, query_as, query_scalar};
 use crate::trash::delete_subtree;
-use crate::{SqliteStore, db_error};
+use crate::{SqlStore, db_error, flag, flag_of};
 
 /// Count of an album's active photos, as a correlated subquery on
 /// `albums.link_id`.
@@ -25,9 +26,9 @@ const PHOTO_COUNT: &str = "(SELECT COUNT(*) FROM album_photos \
      JOIN links AS member ON member.id = album_photos.photo_id \
      WHERE album_photos.album_id = albums.link_id AND member.state = 1)";
 
-fn properties_from_row(row: &SqliteRow) -> AlbumProperties {
+fn properties_from_row(row: &AnyRow) -> AlbumProperties {
     AlbumProperties {
-        locked: row.get("locked"),
+        locked: flag_of(row, "locked"),
         cover_link_id: row
             .get::<Option<String>, _>("cover_link_id")
             .map(LinkId::new),
@@ -54,7 +55,7 @@ pub(crate) async fn touch(
     album: &LinkId,
     now: UnixTime,
 ) -> Result<()> {
-    sqlx::query("UPDATE albums SET last_activity_at = ? WHERE link_id = ?")
+    query("UPDATE albums SET last_activity_at = ? WHERE link_id = ?")
         .bind(now.0)
         .bind(album.as_str())
         .execute(&mut **tx)
@@ -67,7 +68,7 @@ pub(crate) async fn touch(
 /// folder of a photos volume, or an unlocked active album. Whether it is
 /// an album.
 pub(crate) async fn photo_target(tx: &mut Tx, volume: &VolumeId, parent: &LinkId) -> Result<bool> {
-    let kind: Option<i64> = sqlx::query_scalar("SELECT type FROM volumes WHERE id = ?")
+    let kind: Option<i64> = query_scalar("SELECT type FROM volumes WHERE id = ?")
         .bind(volume.as_str())
         .fetch_optional(&mut **tx)
         .await
@@ -95,12 +96,12 @@ pub(crate) async fn photo_target(tx: &mut Tx, volume: &VolumeId, parent: &LinkId
 /// The active album `album` of `volume`, if it takes new photos.
 async fn unlocked_album(tx: &mut Tx, volume: &VolumeId, album: &LinkId) -> Result<()> {
     active_album(tx, volume, album).await?;
-    let locked: bool = sqlx::query_scalar("SELECT locked FROM albums WHERE link_id = ?")
+    let locked: i64 = query_scalar("SELECT locked FROM albums WHERE link_id = ?")
         .bind(album.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(db_error)?;
-    if locked {
+    if locked != 0 {
         return Err(Error::IncompatibleState(
             "the album is locked and takes no new photos".into(),
         ));
@@ -115,7 +116,7 @@ pub(crate) async fn insert_entry(
     entry: &AlbumEntry,
     now: UnixTime,
 ) -> Result<()> {
-    sqlx::query(
+    query(
         "INSERT INTO album_photos (album_id, photo_id, name, name_hash, \
          name_signature_email, node_passphrase, node_passphrase_signature, \
          signature_email, content_hash, added_at) \
@@ -139,7 +140,7 @@ pub(crate) async fn insert_entry(
 
 /// Fill in album properties of the albums among `links`, and album
 /// memberships of the photos among them.
-pub(crate) async fn attach_album_state(pool: &SqlitePool, links: &mut [Link]) -> Result<()> {
+pub(crate) async fn attach_album_state(pool: &AnyPool, links: &mut [Link]) -> Result<()> {
     let albums: Vec<&str> = links
         .iter()
         .filter(|l| l.kind == LinkType::Album)
@@ -152,7 +153,7 @@ pub(crate) async fn attach_album_state(pool: &SqlitePool, links: &mut [Link]) ->
              FROM albums WHERE link_id IN ({})",
             placeholders(albums.len())
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = query(&sql);
         for id in &albums {
             query = query.bind(*id);
         }
@@ -175,7 +176,7 @@ pub(crate) async fn attach_album_state(pool: &SqlitePool, links: &mut [Link]) ->
              WHERE links.state = 1 AND album_photos.photo_id IN ({}) ORDER BY album_photos.seq",
             placeholders(photos.len())
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = query(&sql);
         for id in &photos {
             query = query.bind(*id);
         }
@@ -212,7 +213,7 @@ async fn members(tx: &mut Tx, album: &LinkId, ids: &[&str]) -> Result<HashSet<St
         "SELECT photo_id FROM album_photos WHERE album_id = ? AND photo_id IN ({})",
         placeholders(ids.len())
     );
-    let mut query = sqlx::query_scalar(&sql).bind(album.as_str());
+    let mut query = query_scalar(&sql).bind(album.as_str());
     for id in ids {
         query = query.bind(*id);
     }
@@ -226,7 +227,7 @@ async fn photo_row(
     volume: &VolumeId,
     photo: &LinkId,
 ) -> Result<Option<Option<String>>> {
-    let row = sqlx::query(
+    let row = query(
         "SELECT photos.main_photo_link_id FROM photos JOIN links ON links.id = photos.link_id \
          WHERE photos.link_id = ? AND photos.volume_id = ? AND links.state = 1",
     )
@@ -239,7 +240,7 @@ async fn photo_row(
 }
 
 #[async_trait]
-impl AlbumStore for SqliteStore {
+impl AlbumStore for SqlStore {
     async fn create_album(
         &self,
         volume: &VolumeId,
@@ -248,7 +249,7 @@ impl AlbumStore for SqliteStore {
         now: UnixTime,
     ) -> Result<()> {
         let mut tx = self.write().await?;
-        let root: String = sqlx::query_scalar("SELECT root_link_id FROM volumes WHERE id = ?")
+        let root: String = query_scalar("SELECT root_link_id FROM volumes WHERE id = ?")
             .bind(volume.as_str())
             .fetch_optional(&mut *tx)
             .await
@@ -278,12 +279,12 @@ impl AlbumStore for SqliteStore {
             file: None,
         };
         insert_link(&mut tx, &link).await?;
-        sqlx::query(
+        query(
             "INSERT INTO albums (link_id, volume_id, locked, last_activity_at) VALUES (?, ?, ?, ?)",
         )
         .bind(id.as_str())
         .bind(volume.as_str())
-        .bind(album.locked)
+        .bind(flag(album.locked))
         .bind(now.0)
         .execute(&mut *tx)
         .await
@@ -300,17 +301,15 @@ impl AlbumStore for SqliteStore {
     ) -> Result<(Vec<AlbumSummary>, bool)> {
         let after: i64 = match anchor {
             None => 0,
-            Some(anchor) => {
-                sqlx::query_scalar("SELECT seq FROM links WHERE id = ? AND volume_id = ?")
-                    .bind(anchor.as_str())
-                    .bind(volume.as_str())
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(db_error)?
-                    .ok_or(Error::NotFound("album"))?
-            }
+            Some(anchor) => query_scalar("SELECT seq FROM links WHERE id = ? AND volume_id = ?")
+                .bind(anchor.as_str())
+                .bind(volume.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_error)?
+                .ok_or(Error::NotFound("album"))?,
         };
-        let rows = sqlx::query(&format!(
+        let rows = query(&format!(
             "SELECT albums.link_id, albums.locked, albums.cover_link_id, \
              albums.last_activity_at, {PHOTO_COUNT} AS photo_count FROM albums \
              JOIN links ON links.id = albums.link_id \
@@ -349,7 +348,7 @@ impl AlbumStore for SqliteStore {
             if members(&mut tx, album, &[cover.as_str()]).await?.is_empty() {
                 return Err(Error::NotFound("photo in the album"));
             }
-            sqlx::query("UPDATE albums SET cover_link_id = ? WHERE link_id = ?")
+            query("UPDATE albums SET cover_link_id = ? WHERE link_id = ?")
                 .bind(cover.as_str())
                 .bind(album.as_str())
                 .execute(&mut *tx)
@@ -364,7 +363,7 @@ impl AlbumStore for SqliteStore {
                     "the album changed since it was read; fetch it again".into(),
                 ));
             }
-            sqlx::query(
+            query(
                 "UPDATE links SET name = ?, name_hash = ?, name_signature_email = ? WHERE id = ?",
             )
             .bind(&rename.name)
@@ -376,7 +375,7 @@ impl AlbumStore for SqliteStore {
             .map_err(db_error)?;
         }
         if let Some(xattr) = &update.xattr {
-            sqlx::query("UPDATE links SET xattr = ? WHERE id = ?")
+            query("UPDATE links SET xattr = ? WHERE id = ?")
                 .bind(xattr)
                 .bind(album.as_str())
                 .execute(&mut *tx)
@@ -402,8 +401,8 @@ impl AlbumStore for SqliteStore {
         // Photos copied into the album live in it; deleting the album
         // would lose the active ones. The refusal names the main photos:
         // their related photos travel with them.
-        let children: Vec<(String, i64, bool)> = sqlx::query_as(
-            "SELECT links.id, links.state, photos.main_photo_link_id IS NULL FROM links \
+        let children: Vec<(String, i64, Option<String>)> = query_as(
+            "SELECT links.id, links.state, photos.main_photo_link_id FROM links \
              LEFT JOIN photos ON photos.link_id = links.id \
              WHERE links.parent_id = ? ORDER BY links.seq",
         )
@@ -413,7 +412,7 @@ impl AlbumStore for SqliteStore {
         .map_err(db_error)?;
         let active: Vec<LinkId> = children
             .iter()
-            .filter(|(_, state, main)| *state == LinkState::Active as i64 && *main)
+            .filter(|(_, state, main)| *state == LinkState::Active as i64 && main.is_none())
             .map(|(id, _, _)| LinkId::new(id))
             .collect();
         if !active.is_empty() && !delete_photos {
@@ -424,7 +423,7 @@ impl AlbumStore for SqliteStore {
         }
         // The event reads the link, so it goes first.
         record_event(&mut tx, volume, EventType::Delete, album, now).await?;
-        sqlx::query("DELETE FROM links WHERE id = ? AND volume_id = ?")
+        query("DELETE FROM links WHERE id = ? AND volume_id = ?")
             .bind(album.as_str())
             .bind(volume.as_str())
             .execute(&mut *tx)
@@ -468,7 +467,7 @@ impl AlbumStore for SqliteStore {
             if check.is_err() || mains.get(entry.link_id.as_str()) != Some(&None) {
                 continue;
             }
-            let related: Vec<String> = sqlx::query_scalar(
+            let related: Vec<String> = query_scalar(
                 "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
                  WHERE photos.main_photo_link_id = ? AND links.state = 1 \
                  AND photos.link_id NOT IN \
@@ -532,7 +531,7 @@ impl AlbumStore for SqliteStore {
         let mut outcomes = Vec::with_capacity(photos.len());
         let mut removed = false;
         for photo in photos {
-            let gone = sqlx::query("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?")
+            let gone = query("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?")
                 .bind(album.as_str())
                 .bind(photo.as_str())
                 .execute(&mut *tx)
@@ -550,7 +549,7 @@ impl AlbumStore for SqliteStore {
             ));
         }
         if removed {
-            sqlx::query(
+            query(
                 "UPDATE albums SET cover_link_id = NULL WHERE link_id = ? AND cover_link_id \
                  NOT IN (SELECT photo_id FROM album_photos WHERE album_id = ?)",
             )
@@ -571,7 +570,7 @@ impl AlbumStore for SqliteStore {
         album: &LinkId,
         query: &AlbumQuery,
     ) -> Result<(Vec<AlbumPhoto>, bool)> {
-        let exists: Option<i64> = sqlx::query_scalar(
+        let exists: Option<i64> = query_scalar(
             "SELECT 1 FROM albums JOIN links ON links.id = albums.link_id \
              WHERE albums.link_id = ? AND albums.volume_id = ? AND links.state = 1",
         )
@@ -591,7 +590,7 @@ impl AlbumStore for SqliteStore {
         let anchor = match &query.after {
             None => None,
             Some(after) => {
-                let row = sqlx::query(&format!(
+                let row = crate::sql::query(&format!(
                     "SELECT {key} AS key, album_photos.seq FROM album_photos \
                      JOIN photos ON photos.link_id = album_photos.photo_id \
                      WHERE album_photos.album_id = ? AND album_photos.photo_id = ?"
@@ -615,7 +614,7 @@ impl AlbumStore for SqliteStore {
         let mut sql = String::from(
             "SELECT album_photos.photo_id, album_photos.name_hash, album_photos.content_hash, \
              album_photos.added_at, photos.capture_time, \
-             links.parent_id = album_photos.album_id AS child_of_album FROM album_photos \
+             CASE WHEN links.parent_id = album_photos.album_id THEN 1 ELSE 0 END AS child_of_album FROM album_photos \
              JOIN photos ON photos.link_id = album_photos.photo_id \
              JOIN links ON links.id = album_photos.photo_id \
              WHERE album_photos.album_id = ? AND links.state = 1 \
@@ -634,7 +633,7 @@ impl AlbumStore for SqliteStore {
         sql.push_str(&format!(
             " ORDER BY {key} {order}, album_photos.seq {order} LIMIT ?"
         ));
-        let mut q = sqlx::query(&sql).bind(album.as_str());
+        let mut q = crate::sql::query(&sql).bind(album.as_str());
         if let Some(tag) = query.tag {
             q = q.bind(i64::from(tag.get()));
         }
@@ -663,7 +662,7 @@ impl AlbumStore for SqliteStore {
                         added_at: UnixTime(row.get("added_at")),
                         tags: tags.remove(&id).unwrap_or_default(),
                         related: related.remove(&id).unwrap_or_default(),
-                        child_of_album: row.get("child_of_album"),
+                        child_of_album: flag_of(row, "child_of_album"),
                         link_id: LinkId::new(id),
                     }
                 })
@@ -673,7 +672,7 @@ impl AlbumStore for SqliteStore {
     }
 }
 
-async fn album_tags(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, Vec<PhotoTag>>> {
+async fn album_tags(pool: &AnyPool, ids: &[&str]) -> Result<HashMap<String, Vec<PhotoTag>>> {
     let mut tags: HashMap<String, Vec<PhotoTag>> = HashMap::new();
     if ids.is_empty() {
         return Ok(tags);
@@ -682,7 +681,7 @@ async fn album_tags(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, V
         "SELECT link_id, tag FROM photo_tags WHERE link_id IN ({}) ORDER BY link_id, tag",
         placeholders(ids.len())
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = query(&sql);
     for id in ids {
         query = query.bind(*id);
     }
@@ -697,7 +696,7 @@ async fn album_tags(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, V
 
 /// Related photos in `album` of each of `mains`, hashed under the album key.
 async fn album_related(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     album: &LinkId,
     mains: &[&str],
 ) -> Result<HashMap<String, Vec<RelatedPhoto>>> {
@@ -714,7 +713,7 @@ async fn album_related(
          AND photos.main_photo_link_id IN ({}) ORDER BY album_photos.seq",
         placeholders(mains.len())
     );
-    let mut query = sqlx::query(&sql).bind(album.as_str());
+    let mut query = query(&sql).bind(album.as_str());
     for id in mains {
         query = query.bind(*id);
     }

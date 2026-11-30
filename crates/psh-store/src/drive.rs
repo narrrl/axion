@@ -1,7 +1,7 @@
-//! [`DriveStore`] over SQLite.
+//! [`DriveStore`] over SQL.
 //!
-//! Writes run in `BEGIN IMMEDIATE` transactions: the write lock is taken up
-//! front, so a check (does the name exist? is the parent a folder?) and the
+//! Writes run in [`SqlStore::write`] transactions: the write lock is taken
+//! up front, so a check (does the name exist? is the parent a folder?) and the
 //! write that depends on it cannot interleave with another writer.
 
 use async_trait::async_trait;
@@ -15,12 +15,13 @@ use psh_domain::model::drive::{
 use psh_domain::ports::DriveStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, Sqlite, Transaction};
+use sqlx::any::AnyRow;
+use sqlx::{Any, Row, Transaction};
 
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error, flag_of};
 
-pub(crate) type Tx = Transaction<'static, Sqlite>;
+pub(crate) type Tx = Transaction<'static, Any>;
 
 const VOLUME_COLUMNS: &str =
     "id, user_id, type, state, created_at, modified_at, used_space, share_id, root_link_id";
@@ -93,7 +94,7 @@ fn event_type(raw: i64) -> Result<EventType> {
     }
 }
 
-fn volume_from_row(row: &SqliteRow) -> Result<Volume> {
+fn volume_from_row(row: &AnyRow) -> Result<Volume> {
     Ok(Volume {
         id: VolumeId::new(row.get::<String, _>("id")),
         user_id: UserId::new(row.get::<String, _>("user_id")),
@@ -107,7 +108,7 @@ fn volume_from_row(row: &SqliteRow) -> Result<Volume> {
     })
 }
 
-fn share_from_row(row: &SqliteRow) -> Result<Share> {
+fn share_from_row(row: &AnyRow) -> Result<Share> {
     Ok(Share {
         id: ShareId::new(row.get::<String, _>("id")),
         volume_id: VolumeId::new(row.get::<String, _>("volume_id")),
@@ -124,7 +125,7 @@ fn share_from_row(row: &SqliteRow) -> Result<Share> {
     })
 }
 
-fn link_from_row(row: &SqliteRow) -> Result<Link> {
+fn link_from_row(row: &AnyRow) -> Result<Link> {
     let kind = link_type(row.get("type"))?;
     let folder = match kind {
         LinkType::Folder | LinkType::Album => Some(FolderProperties {
@@ -177,14 +178,14 @@ fn link_from_row(row: &SqliteRow) -> Result<Link> {
     })
 }
 
-fn event_from_row(row: &SqliteRow) -> Result<Event> {
+fn event_from_row(row: &AnyRow) -> Result<Event> {
     Ok(Event {
         id: EventId::new(row.get::<String, _>("id")),
         kind: event_type(row.get("type"))?,
         link_id: LinkId::new(row.get::<String, _>("link_id")),
         parent_id: row.get::<Option<String>, _>("parent_id").map(LinkId::new),
-        is_trashed: row.get("is_trashed"),
-        is_shared: row.get("is_shared"),
+        is_trashed: flag_of(row, "is_trashed"),
+        is_shared: flag_of(row, "is_shared"),
         created_at: UnixTime(row.get("created_at")),
     })
 }
@@ -197,7 +198,7 @@ pub(crate) fn placeholders(n: usize) -> String {
 pub(crate) async fn insert_link(tx: &mut Tx, link: &Link) -> Result<()> {
     let folder = link.folder.as_ref();
     let file = link.file.as_ref();
-    sqlx::query(&format!(
+    query(&format!(
         "INSERT INTO links ({LINK_COLUMNS}) VALUES ({})",
         placeholders(20)
     ))
@@ -228,7 +229,7 @@ pub(crate) async fn insert_link(tx: &mut Tx, link: &Link) -> Result<()> {
 }
 
 pub(crate) async fn insert_share(tx: &mut Tx, share: &Share) -> Result<()> {
-    sqlx::query(&format!(
+    query(&format!(
         "INSERT INTO shares ({SHARE_COLUMNS}) VALUES ({})",
         placeholders(12)
     ))
@@ -251,7 +252,7 @@ pub(crate) async fn insert_share(tx: &mut Tx, share: &Share) -> Result<()> {
 }
 
 pub(crate) async fn link_in(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -> Result<Option<Link>> {
-    sqlx::query(&format!(
+    query(&format!(
         "SELECT {LINK_COLUMNS} FROM links WHERE id = ? AND volume_id = ?"
     ))
     .bind(id.as_str())
@@ -286,13 +287,12 @@ pub(crate) async fn target_folder(tx: &mut Tx, volume: &VolumeId, id: &LinkId) -
 /// What stands in `link`'s way: the link and, for a file, its active and
 /// draft revisions.
 pub(crate) async fn conflict_with(tx: &mut Tx, link: LinkId) -> Result<Conflict> {
-    let rows = sqlx::query(
-        "SELECT id, state, client_uid FROM revisions WHERE link_id = ? AND state IN (0, 1)",
-    )
-    .bind(link.as_str())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db_error)?;
+    let rows =
+        query("SELECT id, state, client_uid FROM revisions WHERE link_id = ? AND state IN (0, 1)")
+            .bind(link.as_str())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db_error)?;
     let mut conflict = Conflict::link(link);
     for row in rows {
         let id = RevisionId::new(row.get::<String, _>("id"));
@@ -314,9 +314,9 @@ pub(crate) async fn ensure_name_free(
     name_hash: &str,
     except: Option<&LinkId>,
 ) -> Result<()> {
-    let existing: Option<String> = sqlx::query_scalar(
+    let existing: Option<String> = query_scalar(
         "SELECT id FROM links WHERE parent_id = ? AND name_hash = ? AND state IN (0, 1) \
-         AND type IN (1, 2) AND id IS NOT ?",
+         AND type IN (1, 2) AND id IS DISTINCT FROM ?",
     )
     .bind(parent.as_str())
     .bind(name_hash)
@@ -340,10 +340,10 @@ pub(crate) async fn record_event(
     link: &LinkId,
     now: UnixTime,
 ) -> Result<()> {
-    sqlx::query(
+    query(
         "INSERT INTO volume_events \
          (id, volume_id, type, link_id, parent_id, is_trashed, is_shared, created_at) \
-         SELECT ?, volume_id, ?, id, parent_id, state = 2, 0, ? FROM links \
+         SELECT ?, volume_id, ?, id, parent_id, CASE WHEN state = 2 THEN 1 ELSE 0 END, 0, ? FROM links \
          WHERE id = ? AND volume_id = ?",
     )
     .bind(EventId::generate().as_str())
@@ -367,21 +367,12 @@ fn check_original_hash(link: &Link, original: Option<&str>) -> Result<()> {
     }
 }
 
-impl SqliteStore {
-    pub(crate) async fn write(&self) -> Result<Tx> {
-        self.pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(db_error)
-    }
-}
-
 #[async_trait]
-impl DriveStore for SqliteStore {
+impl DriveStore for SqlStore {
     async fn create_volume(&self, new: &NewVolume) -> Result<()> {
         let mut tx = self.write().await?;
         let volume = &new.volume;
-        sqlx::query(&format!(
+        query(&format!(
             "INSERT INTO volumes ({VOLUME_COLUMNS}) VALUES ({})",
             placeholders(9)
         ))
@@ -415,7 +406,7 @@ impl DriveStore for SqliteStore {
     }
 
     async fn volume(&self, id: &VolumeId) -> Result<Option<Volume>> {
-        sqlx::query(&format!(
+        query(&format!(
             "SELECT {VOLUME_COLUMNS} FROM volumes WHERE id = ?"
         ))
         .bind(id.as_str())
@@ -428,7 +419,7 @@ impl DriveStore for SqliteStore {
     }
 
     async fn volumes(&self, user: &UserId) -> Result<Vec<Volume>> {
-        sqlx::query(&format!(
+        query(&format!(
             "SELECT {VOLUME_COLUMNS} FROM volumes WHERE user_id = ? ORDER BY created_at, rowid"
         ))
         .bind(user.as_str())
@@ -441,7 +432,7 @@ impl DriveStore for SqliteStore {
     }
 
     async fn share(&self, id: &ShareId) -> Result<Option<Share>> {
-        sqlx::query(&format!("SELECT {SHARE_COLUMNS} FROM shares WHERE id = ?"))
+        query(&format!("SELECT {SHARE_COLUMNS} FROM shares WHERE id = ?"))
             .bind(id.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -452,7 +443,7 @@ impl DriveStore for SqliteStore {
     }
 
     async fn share_of(&self, volume: &VolumeId, link: &LinkId) -> Result<Option<ShareId>> {
-        let id: Option<String> = sqlx::query_scalar(
+        let id: Option<String> = query_scalar(
             "WITH RECURSIVE up(id, parent_id) AS ( \
                SELECT id, parent_id FROM links WHERE id = ? AND volume_id = ? \
                UNION ALL \
@@ -477,7 +468,7 @@ impl DriveStore for SqliteStore {
             "SELECT {LINK_COLUMNS} FROM links WHERE volume_id = ? AND id IN ({})",
             placeholders(ids.len())
         );
-        let mut query = sqlx::query(&sql).bind(volume.as_str());
+        let mut query = query(&sql).bind(volume.as_str());
         for id in ids {
             query = query.bind(id.as_str());
         }
@@ -511,7 +502,7 @@ impl DriveStore for SqliteStore {
     ) -> Result<(Vec<LinkId>, bool)> {
         let after: i64 = match anchor {
             None => 0,
-            Some(anchor) => sqlx::query_scalar(
+            Some(anchor) => query_scalar(
                 "SELECT seq FROM links WHERE id = ? AND parent_id = ? AND volume_id = ?",
             )
             .bind(anchor.as_str())
@@ -522,7 +513,7 @@ impl DriveStore for SqliteStore {
             .map_err(db_error)?
             .ok_or_else(|| Error::invalid("AnchorID is not a child of this folder"))?,
         };
-        let mut ids: Vec<String> = sqlx::query_scalar(
+        let mut ids: Vec<String> = query_scalar(
             "SELECT id FROM links WHERE parent_id = ? AND volume_id = ? AND state = 1 \
              AND seq > ? ORDER BY seq LIMIT ?",
         )
@@ -555,9 +546,7 @@ impl DriveStore for SqliteStore {
              AND links.state IN (0, 1) AND links.type IN (1, 2) AND links.name_hash IN ({})",
             placeholders(hashes.len())
         );
-        let mut query = sqlx::query(&sql)
-            .bind(parent.as_str())
-            .bind(volume.as_str());
+        let mut query = query(&sql).bind(parent.as_str()).bind(volume.as_str());
         for hash in hashes {
             query = query.bind(hash);
         }
@@ -664,7 +653,7 @@ impl DriveStore for SqliteStore {
                 ));
             }
         };
-        sqlx::query(
+        query(
             "UPDATE links SET name = ?, name_hash = ?, \
              name_signature_email = CASE WHEN ?3 = '' THEN NULL \
              ELSE COALESCE(?3, name_signature_email) END WHERE id = ?4",
@@ -702,7 +691,7 @@ impl DriveStore for SqliteStore {
         target_folder(&mut tx, volume, &change.new_parent_id).await?;
 
         // The new parent must not be the link or below it.
-        let cycle: Option<i64> = sqlx::query_scalar(
+        let cycle: Option<i64> = query_scalar(
             "WITH RECURSIVE up(id, parent_id) AS ( \
                SELECT id, parent_id FROM links WHERE id = ? \
                UNION ALL \
@@ -727,7 +716,7 @@ impl DriveStore for SqliteStore {
             Some(&change.link_id),
         )
         .await?;
-        sqlx::query(
+        query(
             "UPDATE links SET parent_id = ?, name = ?, name_hash = ?, node_passphrase = ?, \
              node_passphrase_signature = COALESCE(?, node_passphrase_signature), \
              signature_email = COALESCE(?, signature_email), \
@@ -749,7 +738,7 @@ impl DriveStore for SqliteStore {
     }
 
     async fn latest_event(&self, volume: &VolumeId) -> Result<Option<EventId>> {
-        let id: Option<String> = sqlx::query_scalar(
+        let id: Option<String> = query_scalar(
             "SELECT id FROM volume_events WHERE volume_id = ? ORDER BY seq DESC LIMIT 1",
         )
         .bind(volume.as_str())
@@ -765,9 +754,9 @@ impl DriveStore for SqliteStore {
         cursor: &EventId,
         limit: usize,
     ) -> Result<Option<(Vec<Event>, bool)>> {
-        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let mut tx = self.write().await?;
         let Some(after): Option<i64> =
-            sqlx::query_scalar("SELECT seq FROM volume_events WHERE id = ? AND volume_id = ?")
+            query_scalar("SELECT seq FROM volume_events WHERE id = ? AND volume_id = ?")
                 .bind(cursor.as_str())
                 .bind(volume.as_str())
                 .fetch_optional(&mut *tx)
@@ -776,7 +765,7 @@ impl DriveStore for SqliteStore {
         else {
             return Ok(None);
         };
-        let mut events = sqlx::query(&format!(
+        let mut events = query(&format!(
             "SELECT {EVENT_COLUMNS} FROM volume_events WHERE volume_id = ? AND seq > ? \
              ORDER BY seq LIMIT ?"
         ))

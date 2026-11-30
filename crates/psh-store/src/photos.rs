@@ -1,4 +1,4 @@
-//! [`PhotoStore`] over SQLite, and the photo half of sealing.
+//! [`PhotoStore`] over SQL, and the photo half of sealing.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,13 +12,14 @@ use psh_domain::model::drive::{
 use psh_domain::ports::PhotoStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
-use sqlx::{Row, SqlitePool};
+use sqlx::{AnyPool, Row};
 
 use crate::drive::{
     Tx, corrupt, ensure_name_free, link_in, link_state, placeholders, record_event, target_folder,
 };
 use crate::files::{copy_active_revision, insert_link_copy};
-use crate::{SqliteStore, db_error};
+use crate::sql::{query, query_scalar};
+use crate::{SqlStore, db_error};
 
 fn tag(raw: i64) -> Result<PhotoTag> {
     PhotoTag::new(raw).ok_or_else(|| corrupt("photo tag", raw))
@@ -40,7 +41,7 @@ pub(crate) async fn record_photo(
             .filter(|l| l.kind == LinkType::File)
             .ok_or(Error::NotFound("main photo"))?;
         let main_of_main: Option<Option<String>> =
-            sqlx::query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+            query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
                 .bind(main_link.id.as_str())
                 .fetch_optional(&mut **tx)
                 .await
@@ -54,20 +55,20 @@ pub(crate) async fn record_photo(
             }
             Some(None) => {}
         }
-        let has_related: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM photos WHERE main_photo_link_id = ?)")
+        let has_related: Option<i64> =
+            query_scalar("SELECT 1 FROM photos WHERE main_photo_link_id = ? LIMIT 1")
                 .bind(link.as_str())
-                .fetch_one(&mut **tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(db_error)?;
-        if has_related {
+        if has_related.is_some() {
             return Err(Error::IncompatibleState(
                 "a photo with related photos cannot become a related photo".into(),
             ));
         }
     }
 
-    sqlx::query(
+    query(
         "INSERT INTO photos (link_id, volume_id, capture_time, content_hash, main_photo_link_id) \
          VALUES (?, ?, ?, ?, ?) ON CONFLICT (link_id) DO UPDATE SET \
          capture_time = excluded.capture_time, content_hash = excluded.content_hash, \
@@ -82,7 +83,7 @@ pub(crate) async fn record_photo(
     .await
     .map_err(db_error)?;
     for tag in &photo.tags {
-        sqlx::query("INSERT OR IGNORE INTO photo_tags (link_id, tag) VALUES (?, ?)")
+        query("INSERT INTO photo_tags (link_id, tag) VALUES (?, ?) ON CONFLICT DO NOTHING")
             .bind(link.as_str())
             .bind(i64::from(tag.get()))
             .execute(&mut **tx)
@@ -94,7 +95,7 @@ pub(crate) async fn record_photo(
 
 /// Active related photos of `main`, in upload order.
 async fn related_ids(tx: &mut Tx, main: &str) -> Result<Vec<String>> {
-    sqlx::query_scalar(
+    query_scalar(
         "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
          WHERE photos.main_photo_link_id = ? AND links.state = 1 ORDER BY links.seq",
     )
@@ -114,7 +115,7 @@ async fn copy_photo_row(
     content_hash: &str,
     main: Option<&LinkId>,
 ) -> Result<()> {
-    sqlx::query(
+    query(
         "INSERT INTO photos (link_id, volume_id, capture_time, content_hash, main_photo_link_id) \
          SELECT ?, ?, capture_time, ?, ? FROM photos WHERE link_id = ?",
     )
@@ -126,7 +127,7 @@ async fn copy_photo_row(
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
-    sqlx::query(
+    query(
         "INSERT INTO photo_tags (link_id, tag) SELECT ?, tag FROM photo_tags \
          WHERE link_id = ? AND tag != ?",
     )
@@ -155,7 +156,7 @@ pub(crate) async fn copy_photo(
     now: UnixTime,
 ) -> Result<i64> {
     let main: Option<Option<String>> =
-        sqlx::query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+        query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
             .bind(original.id.as_str())
             .fetch_optional(&mut **tx)
             .await
@@ -239,7 +240,7 @@ pub(crate) async fn copy_photo(
 
 /// An active photo of `volume`: a file with photo attributes.
 pub(crate) async fn active_photo(tx: &mut Tx, volume: &VolumeId, photo: &LinkId) -> Result<()> {
-    let found: Option<i64> = sqlx::query_scalar(
+    let found: Option<i64> = query_scalar(
         "SELECT links.state FROM links JOIN photos ON photos.link_id = links.id \
          WHERE links.id = ? AND links.volume_id = ?",
     )
@@ -256,7 +257,7 @@ pub(crate) async fn active_photo(tx: &mut Tx, volume: &VolumeId, photo: &LinkId)
 }
 
 /// Tags of each of `ids`, ascending.
-async fn tags_of(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, Vec<PhotoTag>>> {
+async fn tags_of(pool: &AnyPool, ids: &[&str]) -> Result<HashMap<String, Vec<PhotoTag>>> {
     let mut tags: HashMap<String, Vec<PhotoTag>> = HashMap::new();
     if ids.is_empty() {
         return Ok(tags);
@@ -265,7 +266,7 @@ async fn tags_of(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, Vec<
         "SELECT link_id, tag FROM photo_tags WHERE link_id IN ({}) ORDER BY link_id, tag",
         placeholders(ids.len())
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = query(&sql);
     for id in ids {
         query = query.bind(*id);
     }
@@ -278,10 +279,7 @@ async fn tags_of(pool: &SqlitePool, ids: &[&str]) -> Result<HashMap<String, Vec<
 }
 
 /// Active related photos of each of `mains`, in upload order.
-async fn related_of(
-    pool: &SqlitePool,
-    mains: &[&str],
-) -> Result<HashMap<String, Vec<RelatedPhoto>>> {
+async fn related_of(pool: &AnyPool, mains: &[&str]) -> Result<HashMap<String, Vec<RelatedPhoto>>> {
     let mut related: HashMap<String, Vec<RelatedPhoto>> = HashMap::new();
     if mains.is_empty() {
         return Ok(related);
@@ -293,7 +291,7 @@ async fn related_of(
          WHERE links.state = 1 AND photos.main_photo_link_id IN ({}) ORDER BY links.seq",
         placeholders(mains.len())
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = query(&sql);
     for id in mains {
         query = query.bind(*id);
     }
@@ -314,7 +312,7 @@ async fn related_of(
 }
 
 /// Fill in the photo properties of the files among `links`.
-pub(crate) async fn attach_photo_state(pool: &SqlitePool, links: &mut [Link]) -> Result<()> {
+pub(crate) async fn attach_photo_state(pool: &AnyPool, links: &mut [Link]) -> Result<()> {
     let files: Vec<&str> = links
         .iter()
         .filter(|link| link.kind == LinkType::File)
@@ -328,7 +326,7 @@ pub(crate) async fn attach_photo_state(pool: &SqlitePool, links: &mut [Link]) ->
          WHERE link_id IN ({})",
         placeholders(files.len())
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = query(&sql);
     for id in &files {
         query = query.bind(*id);
     }
@@ -370,7 +368,7 @@ pub(crate) async fn attach_photo_state(pool: &SqlitePool, links: &mut [Link]) ->
 }
 
 #[async_trait]
-impl PhotoStore for SqliteStore {
+impl PhotoStore for SqlStore {
     async fn timeline(
         &self,
         volume: &VolumeId,
@@ -382,7 +380,7 @@ impl PhotoStore for SqliteStore {
         let anchor = match &query.after {
             None => None,
             Some(after) => {
-                let row = sqlx::query(
+                let row = crate::sql::query(
                     "SELECT photos.capture_time, links.seq FROM photos \
                      JOIN links ON links.id = photos.link_id \
                      WHERE photos.link_id = ? AND photos.volume_id = ?",
@@ -427,7 +425,7 @@ impl PhotoStore for SqliteStore {
             " ORDER BY photos.capture_time {order}, links.seq {order} LIMIT ?"
         ));
 
-        let mut q = sqlx::query(&sql).bind(volume.as_str());
+        let mut q = crate::sql::query(&sql).bind(volume.as_str());
         if let Some(min) = query.min_capture_time {
             q = q.bind(min.0);
         }
@@ -475,7 +473,7 @@ impl PhotoStore for SqliteStore {
         active_photo(&mut tx, volume, photo).await?;
         for tag in tags {
             let added =
-                sqlx::query("INSERT OR IGNORE INTO photo_tags (link_id, tag) VALUES (?, ?)")
+                query("INSERT INTO photo_tags (link_id, tag) VALUES (?, ?) ON CONFLICT DO NOTHING")
                     .bind(photo.as_str())
                     .bind(i64::from(tag.get()))
                     .execute(&mut *tx)
@@ -500,7 +498,7 @@ impl PhotoStore for SqliteStore {
         let mut tx = self.write().await?;
         active_photo(&mut tx, volume, photo).await?;
         for tag in tags {
-            sqlx::query("DELETE FROM photo_tags WHERE link_id = ? AND tag = ?")
+            query("DELETE FROM photo_tags WHERE link_id = ? AND tag = ?")
                 .bind(photo.as_str())
                 .bind(i64::from(tag.get()))
                 .execute(&mut *tx)
@@ -519,19 +517,18 @@ impl PhotoStore for SqliteStore {
     ) -> Result<Vec<LinkId>> {
         let mut tx = self.write().await?;
         active_photo(&mut tx, volume, photo).await?;
-        let is_related: bool = sqlx::query_scalar(
-            "SELECT main_photo_link_id IS NOT NULL FROM photos WHERE link_id = ?",
-        )
-        .bind(photo.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_error)?;
-        if is_related {
+        let main: Option<String> =
+            query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+                .bind(photo.as_str())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        if main.is_some() {
             return Err(Error::IncompatibleState(
                 "favorite the main photo, not a related one".into(),
             ));
         }
-        let related: Vec<String> = sqlx::query_scalar(
+        let related: Vec<String> = query_scalar(
             "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
              WHERE photos.main_photo_link_id = ? AND links.state = 1 ORDER BY links.seq",
         )
@@ -541,7 +538,7 @@ impl PhotoStore for SqliteStore {
         .map_err(db_error)?;
         let related: Vec<LinkId> = related.into_iter().map(LinkId::new).collect();
         for id in std::iter::once(photo).chain(&related) {
-            sqlx::query("INSERT OR IGNORE INTO photo_tags (link_id, tag) VALUES (?, ?)")
+            query("INSERT INTO photo_tags (link_id, tag) VALUES (?, ?) ON CONFLICT DO NOTHING")
                 .bind(id.as_str())
                 .bind(i64::from(PhotoTag::FAVORITE.get()))
                 .execute(&mut *tx)
@@ -575,7 +572,7 @@ impl PhotoStore for SqliteStore {
              ORDER BY links.seq",
             placeholders(name_hashes.len())
         );
-        let mut query = sqlx::query(&sql).bind(volume.as_str());
+        let mut query = query(&sql).bind(volume.as_str());
         for hash in name_hashes {
             query = query.bind(hash);
         }
@@ -636,10 +633,10 @@ impl PhotoStore for SqliteStore {
             if check.is_err() || mains.get(photo.link_id.as_str()) != Some(&None) {
                 continue;
             }
-            let missing: Vec<LinkId> = sqlx::query_scalar::<_, String>(
+            let missing: Vec<LinkId> = query_scalar::<String>(
                 "SELECT photos.link_id FROM photos JOIN links ON links.id = photos.link_id \
                  WHERE photos.main_photo_link_id = ? AND links.state = 1 \
-                 AND links.parent_id IS NOT ? ORDER BY links.seq",
+                 AND links.parent_id IS DISTINCT FROM ? ORDER BY links.seq",
             )
             .bind(photo.link_id.as_str())
             .bind(parent.as_str())
@@ -713,7 +710,7 @@ async fn transferable(
         return Ok(Err(Error::NotFound("photo")));
     };
     let main: Option<Option<String>> =
-        sqlx::query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
+        query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")
             .bind(photo.link_id.as_str())
             .fetch_optional(&mut **tx)
             .await
@@ -748,7 +745,7 @@ async fn move_photo(
     signature_email: Option<&str>,
     now: UnixTime,
 ) -> Result<()> {
-    sqlx::query(
+    query(
         "UPDATE links SET parent_id = ?, name = ?, name_hash = ?, name_signature_email = ?, \
          node_passphrase = ?, \
          node_passphrase_signature = COALESCE(?, node_passphrase_signature), \
@@ -768,7 +765,7 @@ async fn move_photo(
     .execute(&mut **tx)
     .await
     .map_err(db_error)?;
-    sqlx::query("UPDATE photos SET content_hash = ? WHERE link_id = ?")
+    query("UPDATE photos SET content_hash = ? WHERE link_id = ?")
         .bind(&photo.content_hash)
         .bind(photo.link_id.as_str())
         .execute(&mut **tx)

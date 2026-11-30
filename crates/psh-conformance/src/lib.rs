@@ -17,7 +17,7 @@ use psh_domain::time::{Clock, SystemClock};
 use psh_provision::AccountSpec;
 use psh_server::config::Config;
 use psh_server::server::{self, Running, Services};
-use psh_store::SqliteStore;
+use psh_store::SqlStore;
 use zeroize::Zeroizing;
 
 pub const APP_VERSION: &str = "external-drive-conformance@0.1.0";
@@ -27,6 +27,7 @@ pub const APP_VERSION: &str = "external-drive-conformance@0.1.0";
 pub struct Instance {
     pub services: Services,
     pub running: Running,
+    database_url: Option<String>,
     _dir: tempfile::TempDir,
 }
 
@@ -35,13 +36,22 @@ impl Instance {
         Self::start_with(Config::default()).await
     }
 
-    pub async fn start_with(config: Config) -> Self {
+    /// Start with `config`. With `PSH_TEST_POSTGRES_URL` set, and no
+    /// database named in `config`, the instance gets a new PostgreSQL
+    /// database on that server instead of a SQLite file.
+    pub async fn start_with(mut config: Config) -> Self {
+        if config.storage.database_url.is_none() {
+            config.storage.database_url = psh_store::testing::scratch_postgres().await;
+        }
         Self::open(config, tempfile::tempdir().expect("temp dir")).await
     }
 
     /// Stop this server and start another over the same data with
     /// `config`, as an operator restarting with a changed configuration.
-    pub async fn restart_with(self, config: Config) -> Self {
+    pub async fn restart_with(self, mut config: Config) -> Self {
+        if config.storage.database_url.is_none() {
+            config.storage.database_url = self.database_url.clone();
+        }
         self.running.stop().await.expect("stop");
         self.services.store.close().await;
         Self::open(config, self._dir).await
@@ -49,9 +59,11 @@ impl Instance {
 
     async fn open(mut config: Config, dir: tempfile::TempDir) -> Self {
         config.storage.data_dir = dir.path().to_path_buf();
-        let store = SqliteStore::open(&config.database_path())
-            .await
-            .expect("open store");
+        let store = match &config.storage.database_url {
+            Some(url) => SqlStore::open_url(url).await,
+            None => SqlStore::open(&config.database_path()).await,
+        }
+        .expect("open store");
         let services = Services::with_store(&config, store)
             .await
             .expect("build services");
@@ -61,6 +73,7 @@ impl Instance {
         Self {
             services,
             running,
+            database_url: config.storage.database_url,
             _dir: dir,
         }
     }
