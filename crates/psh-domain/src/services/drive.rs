@@ -61,6 +61,8 @@ pub struct ShareView {
     pub volume: Volume,
     pub share: Share,
     pub root: Link,
+    /// For a standard share: whether its editors may share it on.
+    pub editors_can_share: bool,
 }
 
 /// Links read from one volume, with the address that owns them.
@@ -209,7 +211,9 @@ impl DriveService {
             .links
             .pop()
             .ok_or(Error::NotFound("share"))?;
+        let editors_can_share = self.sharing.editors_can_share(id).await?;
         Ok(ShareView {
+            editors_can_share,
             volume: access.volume,
             share,
             root,
@@ -509,6 +513,7 @@ impl DriveService {
             volume,
             share,
             root,
+            editors_can_share: false,
         })
     }
 

@@ -139,6 +139,36 @@ async fn a_node_has_one_share_and_loses_it_with_the_node() {
     assert!(f.store.key_packets(&share).await.unwrap().is_none());
 }
 
+#[tokio::test]
+async fn a_share_with_members_is_deleted_only_by_force() {
+    let f = fixture().await;
+    let folder = f.new_folder(&f.root, 1).await;
+    let share = f.share(&folder).await;
+    let bob = f.bob().await;
+    f.invite(&share, &folder, &bob).await;
+    assert!(!f.store.editors_can_share(&share).await.unwrap());
+    f.store.set_editors_can_share(&share, true).await.unwrap();
+    assert!(f.store.editors_can_share(&share).await.unwrap());
+
+    assert!(matches!(
+        f.store.delete_share(&share, false, T1).await,
+        Err(Error::ShareNotEmpty(_))
+    ));
+    assert!(f.store.share(&share).await.unwrap().is_some());
+    f.store.delete_share(&share, true, T1).await.unwrap();
+    assert!(f.store.share(&share).await.unwrap().is_none());
+    assert!(f.store.incoming_invitations(&bob).await.unwrap().is_empty());
+    assert!(!f.store.editors_can_share(&share).await.unwrap());
+    assert!(matches!(
+        f.store.delete_share(&share, true, T1).await,
+        Err(Error::NotFound(_))
+    ));
+
+    // An empty share goes without force.
+    let share = f.share(&folder).await;
+    f.store.delete_share(&share, false, T1).await.unwrap();
+}
+
 async fn sample_share(f: &Fixture, link: &LinkId) -> NewShare {
     let address = f.store.addresses(&f.user).await.unwrap().remove(0);
     NewShare {

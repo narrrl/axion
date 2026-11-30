@@ -431,3 +431,128 @@ async fn members_follow_changes_below_a_shared_folder() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn unsharing_a_node_removes_members_invitations_and_its_link() {
+    let (instance, alice, bob) = alice_and_bob().await;
+    instance.create_user("carol", PASSWORD).await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice.create_folder(&root.uid, "Trip", None).await.unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Editor)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+    alice
+        .share_node(
+            &folder,
+            &[("carol@conformance.test".to_owned(), MemberRole::Viewer)],
+            None,
+        )
+        .await
+        .unwrap();
+    let url = alice
+        .create_public_link(&folder, MemberRole::Viewer, None, None)
+        .await
+        .unwrap()
+        .url
+        .unwrap();
+
+    // Only the owner or an admin may stop sharing.
+    assert_eq!(
+        api_code(&bob.unshare_node(&folder).await),
+        Some(ResponseCode::NotEnoughPermissions)
+    );
+    alice.unshare_node(&folder).await.unwrap();
+
+    assert!(!alice.get_node(&folder).await.unwrap().unwrap().is_shared);
+    assert!(alice.list_share_members(&folder).await.unwrap().is_empty());
+    assert!(
+        alice
+            .enumerate_shared_by_me_node_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        bob.enumerate_shared_with_me_node_uids()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(bob.get_node(&folder).await.unwrap_or(None).is_none());
+    let carol = instance.drive("carol", PASSWORD).await;
+    assert!(carol.list_incoming_invitations().await.unwrap().is_empty());
+    assert!(
+        proton_drive_rs::ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+            .await
+            .is_err()
+    );
+
+    // A node that is not shared has nothing to unshare; it can be shared
+    // again.
+    alice.unshare_node(&folder).await.unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Viewer)], None)
+        .await
+        .unwrap();
+    assert!(alice.get_node(&folder).await.unwrap().unwrap().is_shared);
+}
+
+#[tokio::test]
+async fn editors_share_on_when_the_share_lets_them() {
+    let (instance, alice, bob) = alice_and_bob().await;
+    instance.create_user("carol", PASSWORD).await;
+    let carol = instance.drive("carol", PASSWORD).await;
+    carol.get_my_files_folder().await.unwrap();
+    let root = alice.get_my_files_folder().await.unwrap();
+    let folder = alice.create_folder(&root.uid, "Band", None).await.unwrap();
+    alice
+        .share_node(&folder, &[(BOB.to_owned(), MemberRole::Editor)], None)
+        .await
+        .unwrap();
+    let bobs = bob.list_incoming_invitations().await.unwrap();
+    bob.accept_invitation(&bobs[0].invitation_id).await.unwrap();
+    let carol_email = "carol@conformance.test".to_owned();
+
+    assert_eq!(alice.editors_can_share(&folder).await.unwrap(), Some(false));
+    let refused = bob
+        .share_node(&folder, &[(carol_email.clone(), MemberRole::Viewer)], None)
+        .await;
+    assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
+    // Only the owner or an admin may change the setting.
+    assert_eq!(
+        api_code(&bob.set_editors_can_share(&folder, true).await),
+        Some(ResponseCode::NotEnoughPermissions)
+    );
+
+    alice.set_editors_can_share(&folder, true).await.unwrap();
+    assert_eq!(bob.editors_can_share(&folder).await.unwrap(), Some(true));
+    // Bob may now invite, but grant no more than he has.
+    let refused = bob
+        .share_node(&folder, &[(carol_email.clone(), MemberRole::Admin)], None)
+        .await;
+    assert_eq!(api_code(&refused), Some(ResponseCode::NotEnoughPermissions));
+    bob.share_node(&folder, &[(carol_email, MemberRole::Editor)], None)
+        .await
+        .unwrap();
+    let carols = carol.list_incoming_invitations().await.unwrap();
+    carol
+        .accept_invitation(&carols[0].invitation_id)
+        .await
+        .unwrap();
+    assert_eq!(carol.get_node(&folder).await.unwrap().unwrap().name, "Band");
+    // And make a public link.
+    bob.create_public_link(&folder, MemberRole::Viewer, None, None)
+        .await
+        .unwrap();
+
+    // Turned off again, he can no longer.
+    alice.set_editors_can_share(&folder, false).await.unwrap();
+    let link = bob.get_public_link(&folder).await.unwrap().unwrap();
+    assert_eq!(
+        api_code(&bob.remove_public_link(&link).await),
+        Some(ResponseCode::NotEnoughPermissions)
+    );
+}

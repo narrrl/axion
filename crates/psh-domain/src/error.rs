@@ -53,6 +53,10 @@ pub enum Error {
     /// as moving a folder into itself.
     #[error("{0}")]
     IncompatibleState(String),
+    /// A share still has members, invitations or public links, and the
+    /// caller did not ask to delete them with it.
+    #[error("{0}")]
+    ShareNotEmpty(String),
     #[error("{0}")]
     InvalidValue(String),
     /// An adapter failed. The message is for logs, never for clients.

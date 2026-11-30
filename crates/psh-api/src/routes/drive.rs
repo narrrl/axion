@@ -239,6 +239,7 @@ pub(super) fn root_share_wire(view: ShareView) -> MyFilesResponse {
         volume,
         share,
         root,
+        ..
     } = view;
     let link = link_wire(root, &share.creator_email);
     MyFilesResponse {
@@ -267,6 +268,7 @@ async fn share(
         volume,
         share,
         root,
+        editors_can_share,
     } = state.drive.share(&ctx, &ShareId::new(share)).await?;
     reply(ShareResponse {
         share_id: share.id.into_string(),
@@ -294,7 +296,7 @@ async fn share(
         memberships: Vec::new(),
         possible_key_packets: Vec::new(),
         root_link_recovery_passphrase: None,
-        editors_can_share: false,
+        editors_can_share,
     })
 }
 

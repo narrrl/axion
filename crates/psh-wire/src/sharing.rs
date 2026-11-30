@@ -161,6 +161,22 @@ pub struct PermissionsRequest {
     pub permissions: i64,
 }
 
+/// `DELETE shares/{id}` query (upstream `delete_drive-shares-{shareID}`).
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteShareQuery {
+    /// `1` deletes members, invitations and URLs with the share.
+    #[serde(rename = "Force", default)]
+    pub force: u8,
+}
+
+/// `PUT shares/{id}/editors-can-share` (upstream
+/// `UpdateShareEditorsCanShareRequestDto`).
+#[derive(Debug, Deserialize)]
+pub struct EditorsCanShareRequest {
+    #[serde(rename = "Value")]
+    pub value: bool,
+}
+
 // ---- Members --------------------------------------------------------------
 
 /// SDK `ShareMembersResponse`.

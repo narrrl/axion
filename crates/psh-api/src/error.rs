@@ -105,6 +105,11 @@ impl ApiError {
                     Code::INCOMPATIBLE_STATE,
                     message.clone(),
                 ),
+                Error::ShareNotEmpty(message) => (
+                    S::UNPROCESSABLE_ENTITY,
+                    Code::SHARE_NOT_EMPTY,
+                    message.clone(),
+                ),
                 Error::InvalidValue(message) => {
                     (S::BAD_REQUEST, Code::INVALID_VALUE, message.clone())
                 }

@@ -20,6 +20,9 @@ impl Code {
     pub const MULTIPLE_RESPONSES: Self = Self(1001);
     pub const INVALID_REQUIREMENTS: Self = Self(2000);
     pub const INVALID_VALUE: Self = Self(2001);
+    /// Upstream `delete_drive-shares-{shareID}`: the share still has
+    /// members, invitations or URLs.
+    pub const SHARE_NOT_EMPTY: Self = Self(2005);
     pub const NOT_ENOUGH_PERMISSIONS: Self = Self(2011);
     pub const ALREADY_EXISTS: Self = Self(2500);
     pub const DOES_NOT_EXIST: Self = Self(2501);

@@ -225,7 +225,7 @@ Notes:
 | `GET drive/v2/volumes/{vid}/shares` (shared by me) | ✅ |
 | Member writes (editors uploading, renaming, moving, trashing) | ✅ |
 | Volume events for members (`events/latest`, `v2/…/events/{cursor}`) | ✅ |
-| `DELETE drive/shares/{sid}`, `editors-can-share` | ⬜ (no SDK caller) |
+| `DELETE drive/shares/{sid}` (`Force`), `PUT drive/shares/{sid}/editors-can-share` | ✅ |
 | `GET`/`POST drive/shares/{sid}/urls`, `PUT`/`DELETE …/{urlid}` | ✅ |
 | Visitor `GET drive/urls/{token}/info`, `POST drive/urls/{token}/auth` | ✅ |
 | Visitor reads: `drive/unauth/v2/volumes/{vid}/links`, `…/folders/{lid}/children`, `…/files/{lid}/revisions/{rid}`, `drive/unauth/volumes/{vid}/thumbnails` | ✅ |
@@ -263,6 +263,16 @@ Notes:
   parent. Reach is judged on the tree as it is at the read, so a link moved
   out of a shared folder is not reported to its members; their apps keep it
   until they next list the folder.
+- `DELETE shares/{sid}` deletes a standard share; owner and admins only.
+  Without `Force=1` a share that still has members, invitations, external
+  invitations or a public link answers `2005`; with it they all go. Either
+  way an update event for the node follows. The SDK's `unshare_node`
+  always forces.
+- `EditorsCanShare` is on `GET shares/{sid}` and set with
+  `PUT shares/{sid}/editors-can-share` (`{"Value": bool}`) by the owner or
+  an admin. While it is on, editors may invite (up to editor), withdraw
+  invitations and manage the public link, like admins; changing or
+  removing members and the setting itself stay with admins.
 - Admins (the owner, or members with `22`) invite, change and remove;
   anyone in the share lists invitations and members; a member may remove
   their own membership (leave). Grants above the caller's role are `2011`.

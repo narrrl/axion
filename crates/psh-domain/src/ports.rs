@@ -674,6 +674,17 @@ pub trait SharingStore: Send + Sync {
     /// The key packets of a standard share.
     async fn key_packets(&self, share: &ShareId) -> Result<Option<ShareKeyPackets>>;
 
+    /// Delete a standard share. Unless `force`, `ShareNotEmpty` while it
+    /// has members, invitations, external invitations or public links;
+    /// with `force` they go with it. Appends an update event for the node.
+    async fn delete_share(&self, share: &ShareId, force: bool, now: UnixTime) -> Result<()>;
+
+    /// Whether editors of a standard share may share it on. `false` for
+    /// other shares.
+    async fn editors_can_share(&self, share: &ShareId) -> Result<bool>;
+
+    async fn set_editors_can_share(&self, share: &ShareId, value: bool) -> Result<()>;
+
     /// The standard shares rooted at any of `links`.
     async fn shares_on(&self, volume: &VolumeId, links: &[LinkId]) -> Result<Vec<OwnShare>>;
 

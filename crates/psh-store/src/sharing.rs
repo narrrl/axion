@@ -202,6 +202,72 @@ impl SharingStore for SqliteStore {
         }))
     }
 
+    async fn delete_share(&self, share: &ShareId, force: bool, now: UnixTime) -> Result<()> {
+        let mut tx = self.write().await?;
+        let row =
+            sqlx::query("SELECT volume_id, root_link_id FROM shares WHERE id = ? AND type = ?")
+                .bind(share.as_str())
+                .bind(ShareType::Standard as i64)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?
+                .ok_or(Error::NotFound("share"))?;
+        if !force {
+            let attached: i64 = sqlx::query_scalar(
+                "SELECT (SELECT COUNT(*) FROM share_members WHERE share_id = ?1) \
+                 + (SELECT COUNT(*) FROM share_invitations WHERE share_id = ?1) \
+                 + (SELECT COUNT(*) FROM share_external_invitations WHERE share_id = ?1) \
+                 + (SELECT COUNT(*) FROM share_urls WHERE share_id = ?1)",
+            )
+            .bind(share.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            if attached > 0 {
+                return Err(Error::ShareNotEmpty(
+                    "the share still has members, invitations or public links".into(),
+                ));
+            }
+        }
+        // Members, invitations and public links go with it by cascade.
+        sqlx::query("DELETE FROM shares WHERE id = ?")
+            .bind(share.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        record_event(
+            &mut tx,
+            &VolumeId::new(row.get::<String, _>("volume_id")),
+            EventType::UpdateMetadata,
+            &LinkId::new(row.get::<String, _>("root_link_id")),
+            now,
+        )
+        .await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn editors_can_share(&self, share: &ShareId) -> Result<bool> {
+        let value: Option<i64> =
+            sqlx::query_scalar("SELECT editors_can_share FROM standard_shares WHERE share_id = ?")
+                .bind(share.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_error)?;
+        Ok(value == Some(1))
+    }
+
+    async fn set_editors_can_share(&self, share: &ShareId, value: bool) -> Result<()> {
+        let rows =
+            sqlx::query("UPDATE standard_shares SET editors_can_share = ? WHERE share_id = ?")
+                .bind(i64::from(value))
+                .bind(share.as_str())
+                .execute(&self.pool)
+                .await
+                .map_err(db_error)?
+                .rows_affected();
+        affected(rows, "share")
+    }
+
     async fn shares_on(&self, volume: &VolumeId, links: &[LinkId]) -> Result<Vec<OwnShare>> {
         if links.is_empty() {
             return Ok(Vec::new());

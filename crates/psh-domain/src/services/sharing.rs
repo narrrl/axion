@@ -230,6 +230,39 @@ impl SharingService {
         Ok(id)
     }
 
+    /// `DELETE shares/{id}`: stop sharing a node. Owner and admins only.
+    /// Without `force`, a share that still has members, invitations or a
+    /// public link is kept (`2005`).
+    pub async fn delete_share(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        force: bool,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.admin(ctx, share).await?;
+        writable_volume_state(&in_share.volume)?;
+        self.sharing
+            .delete_share(&in_share.share.id, force, self.clock.now())
+            .await?;
+        tracing::info!(share = %share, "share deleted");
+        Ok(())
+    }
+
+    /// `PUT shares/{id}/editors-can-share`. Owner and admins only.
+    pub async fn set_editors_can_share(
+        &self,
+        ctx: &AuthContext,
+        share: &ShareId,
+        value: bool,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let in_share = self.admin(ctx, share).await?;
+        self.sharing
+            .set_editors_can_share(&in_share.share.id, value)
+            .await
+    }
+
     /// `GET v2/shares/{id}/invitations`
     pub async fn invitations(&self, ctx: &AuthContext, share: &ShareId) -> Result<Vec<Invitation>> {
         ctx.require(Scope::Full)?;
@@ -249,7 +282,7 @@ impl SharingService {
         email("InviteeEmail", &request.invitee_email)?;
         pgp::key_packet(&request.key_packet)?;
         signature("KeyPacketSignature", &request.key_packet_signature)?;
-        let in_share = self.admin(ctx, share).await?;
+        let in_share = self.manager(ctx, share).await?;
         if request.role > in_share.role {
             return Err(Error::PermissionDenied(
                 "an invitation cannot grant more than the inviter has".into(),
@@ -314,7 +347,7 @@ impl SharingService {
         role: Role,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        let in_share = self.admin(ctx, share).await?;
+        let in_share = self.manager(ctx, share).await?;
         if role > in_share.role {
             return Err(Error::PermissionDenied(
                 "an invitation cannot grant more than the inviter has".into(),
@@ -331,7 +364,7 @@ impl SharingService {
         id: &InvitationId,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        self.admin(ctx, share).await?;
+        self.manager(ctx, share).await?;
         self.sharing.delete_invitation(share, id).await
     }
 
@@ -402,7 +435,7 @@ impl SharingService {
         ctx.require(Scope::Full)?;
         email("InviteeEmail", &request.invitee_email)?;
         signature("ExternalInvitationSignature", &request.signature)?;
-        let in_share = self.admin(ctx, share).await?;
+        let in_share = self.manager(ctx, share).await?;
         if request.role > in_share.role {
             return Err(Error::PermissionDenied(
                 "an invitation cannot grant more than the inviter has".into(),
@@ -443,7 +476,7 @@ impl SharingService {
         id: &ExternalInvitationId,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        self.admin(ctx, share).await?;
+        self.manager(ctx, share).await?;
         self.sharing.delete_external_invitation(share, id).await
     }
 
@@ -589,7 +622,7 @@ impl SharingService {
         ctx.require(Scope::Full)?;
         let now = self.clock.now();
         let settings = url_settings(request, &self.moduli, now)?;
-        let in_share = self.admin(ctx, share).await?;
+        let in_share = self.manager(ctx, share).await?;
         writable_volume_state(&in_share.volume)?;
         let creator_email = self.own_email(ctx, creator_email).await?;
         let url = ShareUrl {
@@ -626,7 +659,7 @@ impl SharingService {
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
         let settings = url_settings(request, &self.moduli, self.clock.now())?;
-        let in_share = self.admin(ctx, share).await?;
+        let in_share = self.manager(ctx, share).await?;
         self.links
             .update_share_url(&in_share.share.id, url, &settings)
             .await
@@ -640,7 +673,7 @@ impl SharingService {
         url: &ShareUrlId,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        let in_share = self.admin(ctx, share).await?;
+        let in_share = self.manager(ctx, share).await?;
         self.links
             .delete_share_url(&in_share.share.id, url, self.clock.now())
             .await
@@ -772,6 +805,24 @@ impl SharingService {
             role,
             member,
         })
+    }
+
+    /// The share, if the caller may invite people to it and manage its
+    /// public link: an admin, or an editor when the share lets editors
+    /// share. Grants stay capped at the caller's own role.
+    async fn manager(&self, ctx: &AuthContext, id: &ShareId) -> Result<InShare> {
+        let in_share = self.in_share(ctx, id).await?;
+        let allowed = match in_share.role {
+            Role::Admin => true,
+            Role::Editor => self.sharing.editors_can_share(id).await?,
+            Role::Viewer => false,
+        };
+        if !allowed {
+            return Err(Error::PermissionDenied(
+                "only an admin of the share, or an editor it lets share, can do this".into(),
+            ));
+        }
+        Ok(in_share)
     }
 
     async fn admin(&self, ctx: &AuthContext, id: &ShareId) -> Result<InShare> {

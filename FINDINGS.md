@@ -241,8 +241,14 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   a photo with no related photos. The server first refused that as an
   empty batch; an empty list is the normal case and only the upper bound
   applies.
-- The SDK never deletes a share or toggles `editors-can-share`; an
-  unshared node keeps its share and `Sharing` block. drive-linux polls
+- proton-drive-rs up to 0.13 never deleted a share or toggled
+  `editors-can-share`, so an unshared node kept its share and `Sharing`
+  block. The next release adds `unshare_node`, `editors_can_share` and
+  `set_editors_can_share`.
+- The SDK's entity cache kept a node's `is_shared` after `share_node`,
+  so a node read before it was shared still read as unshared. The next
+  release drops the cached node after `share_node`, `unshare_node` and
+  `create_public_link`, as the TS SDK's `notifyNodeChanged` does. drive-linux polls
   events only for its own My Files and photos roots, but the SDK's
   `tree_event_scope_id` of a shared node names the owner's volume, so an
   app following a shared folder polls the owner's stream. The server serves

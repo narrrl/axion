@@ -14,12 +14,12 @@ use psh_domain::services::sharing::{ExternalInviteRequest, InviteRequest, ShareR
 use psh_wire::envelope::Empty;
 use psh_wire::sharing::{
     AcceptRequest, AnchorQuery, CreateShareRequest, CreateShareResponse, CreatedShare,
-    ExternalInvitation, ExternalInvitationResponse, ExternalInvitationsResponse,
-    IncomingInvitation, IncomingInvitationItem, IncomingInvitationsResponse,
-    InvitationDetailsResponse, InvitationLink, InvitationResponse, InvitationShare,
-    InvitationsResponse, LinkMembership, MembersResponse, PermissionsRequest, ShareInvitation,
-    ShareMember, SharedAlbum, SharedAlbumsResponse, SharedByMeLink, SharedByMeResponse,
-    SharedWithMeLink, SharedWithMeResponse,
+    DeleteShareQuery, EditorsCanShareRequest, ExternalInvitation, ExternalInvitationResponse,
+    ExternalInvitationsResponse, IncomingInvitation, IncomingInvitationItem,
+    IncomingInvitationsResponse, InvitationDetailsResponse, InvitationLink, InvitationResponse,
+    InvitationShare, InvitationsResponse, LinkMembership, MembersResponse, PermissionsRequest,
+    ShareInvitation, ShareMember, SharedAlbum, SharedAlbumsResponse, SharedByMeLink,
+    SharedByMeResponse, SharedWithMeLink, SharedWithMeResponse,
 };
 
 use super::drive::{Reply, reply};
@@ -30,6 +30,11 @@ use crate::state::AppState;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/drive/volumes/{volume}/shares", post(create_share))
+        .route("/drive/shares/{share}", axum::routing::delete(delete_share))
+        .route(
+            "/drive/shares/{share}/editors-can-share",
+            put(set_editors_can_share),
+        )
         .route("/drive/v2/volumes/{volume}/shares", get(shared_by_me))
         .route("/drive/v2/sharedwithme", get(shared_with_me))
         .route("/drive/photos/albums/shared-with-me", get(shared_albums))
@@ -170,6 +175,33 @@ async fn create_share(
             editors_can_share: false,
         },
     })
+}
+
+async fn delete_share(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(share): Path<String>,
+    query: Result<Query<DeleteShareQuery>, QueryRejection>,
+) -> Reply<Empty> {
+    let Query(query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    state
+        .sharing
+        .delete_share(&ctx, &ShareId::new(share), query.force == 1)
+        .await?;
+    reply(Empty {})
+}
+
+async fn set_editors_can_share(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(share): Path<String>,
+    WireJson(body): WireJson<EditorsCanShareRequest>,
+) -> Reply<Empty> {
+    state
+        .sharing
+        .set_editors_can_share(&ctx, &ShareId::new(share), body.value)
+        .await?;
+    reply(Empty {})
 }
 
 async fn shared_by_me(
