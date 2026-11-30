@@ -40,6 +40,25 @@ enum Command {
     /// Manage accounts.
     #[command(subcommand)]
     User(UserCommand),
+    /// Manage the instance's own SRP modulus.
+    #[command(subcommand)]
+    Modulus(ModulusCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum ModulusCommand {
+    /// Generate a 2048-bit safe prime, sign it with a fresh key, and write
+    /// `srp-modulus.asc` and `srp-modulus-key.asc` into a directory. The
+    /// signing key is thrown away. Point `auth.srp_modulus` and
+    /// `auth.srp_modulus_key` at the files, and give apps the key.
+    Generate {
+        /// Where to write the two files; must not hold them already.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Print the key apps must trust to sign in, or nothing if the instance
+    /// uses Proton's modulus.
+    Key,
 }
 
 #[derive(Debug, Subcommand)]
@@ -111,6 +130,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::User(command) => user(config, command).await,
+        Command::Modulus(command) => modulus(config, command).await,
         Command::Diagnose { output } => diagnose(config, output).await,
     }
 }
@@ -174,6 +194,41 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn modulus(config: Config, command: ModulusCommand) -> anyhow::Result<()> {
+    match command {
+        ModulusCommand::Generate { dir } => {
+            let modulus_path = dir.join("srp-modulus.asc");
+            let key_path = dir.join("srp-modulus-key.asc");
+            for path in [&modulus_path, &key_path] {
+                if path.exists() {
+                    bail!("{} exists; refusing to replace it", path.display());
+                }
+            }
+            eprintln!("searching for a 2048-bit safe prime; this takes a while");
+            let own = tokio::task::spawn_blocking(psh_provision::generate_modulus).await??;
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(&modulus_path, &own.signed)
+                .with_context(|| format!("writing {}", modulus_path.display()))?;
+            std::fs::write(&key_path, &own.public_key)
+                .with_context(|| format!("writing {}", key_path.display()))?;
+            println!(
+                "wrote {} and {}",
+                modulus_path.display(),
+                key_path.display()
+            );
+            println!(
+                "set auth.srp_modulus and auth.srp_modulus_key to them; apps need the key to sign in"
+            );
+        }
+        ModulusCommand::Key => {
+            if let Some(key) = config.auth.moduli()?.current().signer() {
+                print!("{key}");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
     let services = Services::open(&config).await?;
     let admin = &services.admin;
@@ -197,6 +252,7 @@ async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
                 email,
                 password,
                 max_space,
+                modulus: services.moduli.current().clone(),
             };
             let provisioned = tokio::task::spawn_blocking(move || {
                 psh_provision::build_account(&spec, SystemClock.now())

@@ -43,7 +43,7 @@ async fn info(
     let outcome = state.auth.info(&request.username).await?;
     reply(InfoResponse {
         version: outcome.version,
-        modulus: psh_srp::SIGNED_MODULUS.to_owned(),
+        modulus: outcome.modulus,
         server_ephemeral: BASE64.encode(&outcome.server_ephemeral),
         salt: BASE64.encode(&outcome.salt),
         srp_session: outcome.handshake.into_string(),
@@ -130,9 +130,10 @@ async fn refresh(
     })
 }
 
-async fn modulus() -> Reply<ModulusResponse> {
+async fn modulus(State(state): State<AppState>) -> Reply<ModulusResponse> {
+    let modulus = state.auth.current_modulus();
     reply(ModulusResponse {
-        modulus: psh_srp::SIGNED_MODULUS.to_owned(),
-        modulus_id: psh_srp::MODULUS_ID.to_owned(),
+        modulus: modulus.signed().to_owned(),
+        modulus_id: modulus.id().to_owned(),
     })
 }

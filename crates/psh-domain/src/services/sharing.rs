@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use psh_srp::Moduli;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
@@ -45,6 +47,7 @@ pub struct SharingService {
     sharing: Arc<dyn SharingStore>,
     links: Arc<dyn PublicLinkStore>,
     clock: Arc<dyn Clock>,
+    moduli: Moduli,
 }
 
 /// `POST volumes/{id}/shares` (upstream `CreateShareRequestDto`).
@@ -163,7 +166,14 @@ impl SharingService {
             sharing,
             links,
             clock,
+            moduli: Moduli::default(),
         }
+    }
+
+    /// Accept link passwords over these moduli instead of Proton's only.
+    pub fn with_moduli(mut self, moduli: Moduli) -> Self {
+        self.moduli = moduli;
+        self
     }
 
     /// `POST volumes/{id}/shares`: share a node of the caller's volume.
@@ -578,7 +588,7 @@ impl SharingService {
     ) -> Result<ShareUrl> {
         ctx.require(Scope::Full)?;
         let now = self.clock.now();
-        let settings = url_settings(request, now)?;
+        let settings = url_settings(request, &self.moduli, now)?;
         let in_share = self.admin(ctx, share).await?;
         writable_volume_state(&in_share.volume)?;
         let creator_email = self.own_email(ctx, creator_email).await?;
@@ -615,7 +625,7 @@ impl SharingService {
         request: ShareUrlRequest,
     ) -> Result<()> {
         ctx.require(Scope::Full)?;
-        let settings = url_settings(request, self.clock.now())?;
+        let settings = url_settings(request, &self.moduli, self.clock.now())?;
         let in_share = self.admin(ctx, share).await?;
         self.links
             .update_share_url(&in_share.share.id, url, &settings)
@@ -815,8 +825,12 @@ fn signature(field: &str, value: &str) -> Result<()> {
 }
 
 /// Check a public link's settings. Roles are viewer or editor; the SRP
-/// verifier must be over this server's modulus; an expiry lies ahead.
-fn url_settings(request: ShareUrlRequest, now: UnixTime) -> Result<ShareUrlSettings> {
+/// verifier must be over a modulus this server knows; an expiry lies ahead.
+fn url_settings(
+    request: ShareUrlRequest,
+    moduli: &Moduli,
+    now: UnixTime,
+) -> Result<ShareUrlSettings> {
     let role = match Role::from_permissions(request.permissions) {
         Some(role @ (Role::Viewer | Role::Editor)) => role,
         _ => return Err(Error::invalid("Permissions must be 4 or 6")),
@@ -836,7 +850,7 @@ fn url_settings(request: ShareUrlRequest, now: UnixTime) -> Result<ShareUrlSetti
     }
     pgp::password_key_packet(&request.share_passphrase_key_packet)?;
     armored("Password", &request.password)?;
-    if request.srp_modulus_id != psh_srp::MODULUS_ID {
+    if moduli.get(&request.srp_modulus_id).is_none() {
         return Err(Error::invalid("SRPModulusID names an unknown modulus"));
     }
     if request.srp_salt.is_empty() || request.srp_salt.len() > 64 {
@@ -860,6 +874,7 @@ fn url_settings(request: ShareUrlRequest, now: UnixTime) -> Result<ShareUrlSetti
         password: request.password,
         srp_salt: request.srp_salt,
         srp_verifier: request.srp_verifier,
+        srp_modulus_id: request.srp_modulus_id,
         expires_at,
         max_accesses: request.max_accesses,
     })

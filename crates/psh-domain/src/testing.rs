@@ -59,6 +59,7 @@ pub fn test_account(username: &str, password: &[u8]) -> NewAccount {
                 version: psh_srp::AUTH_VERSION,
                 salt: BASE64.decode(verifier.salt).unwrap(),
                 verifier: BASE64.decode(verifier.verifier).unwrap(),
+                modulus_id: psh_srp::MODULUS_ID.to_owned(),
             },
             totp_secret: None,
             disabled: false,

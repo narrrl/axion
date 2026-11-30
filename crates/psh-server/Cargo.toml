@@ -18,6 +18,7 @@ psh-api.workspace = true
 psh-blobs.workspace = true
 psh-domain.workspace = true
 psh-provision.workspace = true
+psh-srp.workspace = true
 psh-store.workspace = true
 anyhow.workspace = true
 axum.workspace = true

@@ -35,8 +35,19 @@ impl Instance {
         Self::start_with(Config::default()).await
     }
 
-    pub async fn start_with(mut config: Config) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
+    pub async fn start_with(config: Config) -> Self {
+        Self::open(config, tempfile::tempdir().expect("temp dir")).await
+    }
+
+    /// Stop this server and start another over the same data with
+    /// `config`, as an operator restarting with a changed configuration.
+    pub async fn restart_with(self, config: Config) -> Self {
+        self.running.stop().await.expect("stop");
+        self.services.store.close().await;
+        Self::open(config, self._dir).await
+    }
+
+    async fn open(mut config: Config, dir: tempfile::TempDir) -> Self {
         config.storage.data_dir = dir.path().to_path_buf();
         let store = SqliteStore::open(&config.database_path())
             .await
@@ -55,12 +66,17 @@ impl Instance {
     }
 
     /// An SDK configuration pointing at this instance. Retries are off so
-    /// a failing request fails the test at once.
+    /// a failing request fails the test at once. Trusts the instance's own
+    /// SRP modulus key, as a configured app would.
     pub fn client_config(&self) -> ProtonClientConfiguration {
-        ProtonClientConfiguration::new(APP_VERSION)
+        let config = ProtonClientConfiguration::new(APP_VERSION)
             .with_base_url(self.running.base_url())
             .with_request_timeout(Duration::from_secs(10))
-            .with_retry_policy(RetryPolicy::disabled())
+            .with_retry_policy(RetryPolicy::disabled());
+        match self.services.moduli.current().signer() {
+            Some(key) => config.with_trusted_modulus_key(key),
+            None => config,
+        }
     }
 
     /// Provision `username` with `password`.
@@ -72,7 +88,7 @@ impl Instance {
     /// As [`create_user`](Self::create_user), with `max_space` bytes of
     /// storage.
     pub async fn create_user_with_quota(&self, username: &str, password: &str, max_space: i64) {
-        let provisioned = provision(username, password, max_space).await;
+        let provisioned = self.provision(username, password, max_space).await;
         let user = self
             .services
             .admin
@@ -89,7 +105,7 @@ impl Instance {
     /// An account as `psh user create` made them before photos volumes were
     /// provisioned: no photos volume.
     pub async fn create_user_without_photos(&self, username: &str, password: &str) {
-        let provisioned = provision(username, password, 5 << 30).await;
+        let provisioned = self.provision(username, password, 5 << 30).await;
         self.services
             .admin
             .create_account(provisioned.account)
@@ -139,16 +155,24 @@ impl Instance {
     }
 }
 
-async fn provision(username: &str, password: &str, max_space: i64) -> psh_provision::Provisioned {
-    let spec = AccountSpec {
-        username: username.into(),
-        email: format!("{username}@conformance.test"),
-        display_name: username.into(),
-        password: Zeroizing::new(password.into()),
-        max_space,
-    };
-    tokio::task::spawn_blocking(move || psh_provision::build_account(&spec, SystemClock.now()))
-        .await
-        .unwrap()
-        .expect("provision")
+impl Instance {
+    async fn provision(
+        &self,
+        username: &str,
+        password: &str,
+        max_space: i64,
+    ) -> psh_provision::Provisioned {
+        let spec = AccountSpec {
+            username: username.into(),
+            email: format!("{username}@conformance.test"),
+            display_name: username.into(),
+            password: Zeroizing::new(password.into()),
+            max_space,
+            modulus: self.services.moduli.current().clone(),
+        };
+        tokio::task::spawn_blocking(move || psh_provision::build_account(&spec, SystemClock.now()))
+            .await
+            .unwrap()
+            .expect("provision")
+    }
 }

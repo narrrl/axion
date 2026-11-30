@@ -35,6 +35,8 @@ pub struct ShareUrlSettings {
     pub password: String,
     pub srp_salt: Vec<u8>,
     pub srp_verifier: Vec<u8>,
+    /// The modulus the verifier is over (`SRPModulusID`).
+    pub srp_modulus_id: String,
     pub expires_at: Option<UnixTime>,
     /// `0` for no limit; clients always send `0`.
     pub max_accesses: i64,

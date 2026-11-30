@@ -8,13 +8,19 @@
 //!
 //! # The modulus
 //!
-//! Clients only accept a modulus that is PGP clear-signed by Proton's
-//! hard-coded `proton@srp.modulus` key, so a self-hosted server cannot mint
-//! its own group. It serves one of Proton's published, signed moduli verbatim
-//! ([`SIGNED_MODULUS`]). The modulus is a public parameter: reusing it gives
-//! Proton no access to anything, the same way every TLS server shares the
-//! RFC 7919 groups. Per-user secrecy comes from the verifier, which never
-//! leaves this server.
+//! Clients accept a modulus that is PGP clear-signed by Proton's hard-coded
+//! `proton@srp.modulus` key, and from proton-sdk 0.13 on also one signed by a
+//! key the app was configured to trust (`with_trusted_modulus_key`).
+//!
+//! By default the server serves one of Proton's published, signed moduli
+//! verbatim ([`SIGNED_MODULUS`]), which every client accepts. The modulus is
+//! a public parameter: reusing it gives Proton no access to anything, the
+//! same way every TLS server shares the RFC 7919 groups. Per-user secrecy
+//! comes from the verifier, which never leaves this server.
+//!
+//! An instance can instead generate its own safe prime
+//! ([`generate_safe_prime`]) and sign it; [`Moduli`] then hands it out for
+//! new verifiers and keeps Proton's for old ones.
 //!
 //! # Protocol
 //!
@@ -37,8 +43,10 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 mod modulus;
+mod prime;
 
-pub use modulus::{MODULUS_ID, SIGNED_MODULUS};
+pub use modulus::{MODULUS_ID, Moduli, Modulus, SIGNED_MODULUS};
+pub use prime::generate_safe_prime;
 
 /// Group size in bits.
 pub const BIT_LENGTH: usize = 2048;
@@ -61,6 +69,8 @@ pub enum SrpError {
     Proof,
     #[error("random number generator failed")]
     Rng,
+    #[error("unusable modulus: {0}")]
+    Modulus(&'static str),
 }
 
 /// The group parameters, decoded once.

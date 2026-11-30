@@ -16,10 +16,12 @@ access to anything, and each user's verifier stays on the server.
 
 proton-sdk 0.13 adds
 `ProtonClientConfiguration::with_trusted_modulus_key`, checked at sign-in
-and for public links. Using it here needs more than serving another
-modulus: each user's verifier is computed over N, so the modulus has to be
-recorded per user (or per instance before the first user), and `psh user
-create` derives verifiers with the SDK, which must trust the key too.
+and for public links, and this server can serve its own modulus
+(`psh modulus generate`, `auth.srp_modulus`). Each verifier is computed over
+N, so the server records the modulus per account and per public link, and
+keeps Proton's for those made before the switch. Apps must be given the key,
+or they refuse to sign in to accounts over the instance's modulus. A safe
+prime of 2048 bits took between 10 seconds and 2 minutes on 8 cores.
 
 ### TLS accepts only publicly trusted certificates
 
@@ -210,9 +212,9 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
   `ProtonDriveClient::with_public_link_base`; apps pointed at a
   self-hosted server should set it to that server's public origin.
 - `create_public_link` decrypts nothing on the server's side and sends the
-  SRP verifier over the modulus from `auth/v4/modulus`; this server serves
-  Proton's signed modulus there, so its links use the same group as
-  sign-in.
+  SRP verifier over the modulus from `auth/v4/modulus`, which is the
+  instance's current one; the link records its `SRPModulusID`, so visitors
+  get the same group back from `urls/{token}/info`.
 - `recover_message_session_key` reads only the first key packet of a
   message. The share passphrase a member reads must therefore keep the
   packet for the node key first, or admin members cannot re-share.

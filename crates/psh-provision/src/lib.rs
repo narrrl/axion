@@ -24,9 +24,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pgp::composed::{
-    EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
+    CleartextSignedMessage, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey,
+    SubkeyParamsBuilder,
 };
-use pgp::types::{KeyDetails, KeyVersion, Timestamp};
+use pgp::types::{KeyDetails, KeyVersion, Password, Timestamp};
 use proton_sdk::crypto::{self, PrivateKey};
 use psh_domain::ids::{AddressId, AddressKeyId, UserId, UserKeyId, random_bytes};
 use psh_domain::model::{Address, AddressKey, NewAccount, SrpCredential, User, UserKey};
@@ -43,6 +44,8 @@ pub struct AccountSpec {
     pub password: Zeroizing<String>,
     /// Quota in bytes.
     pub max_space: i64,
+    /// The modulus to make the verifier over: the instance's current one.
+    pub modulus: psh_srp::Modulus,
 }
 
 /// A new account and the photos volume to give it once it exists.
@@ -74,12 +77,25 @@ pub fn build_account(spec: &AccountSpec, now: UnixTime) -> Result<Provisioned, P
     }
     let password = spec.password.as_bytes();
 
-    let verifier =
-        crypto::generate_verifier(password, psh_srp::SIGNED_MODULUS, psh_srp::BIT_LENGTH)?;
+    // The SDK checks the modulus signature the way apps will, so a modulus
+    // its key does not verify fails here instead of at every sign-in.
+    let trusted: Vec<String> = spec
+        .modulus
+        .signer()
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    let verifier = crypto::generate_verifier_trusting(
+        password,
+        spec.modulus.signed(),
+        psh_srp::BIT_LENGTH,
+        &trusted,
+    )?;
     let srp = SrpCredential {
         version: psh_srp::AUTH_VERSION,
         salt: decode(&verifier.salt)?,
         verifier: decode(&verifier.verifier)?,
+        modulus_id: spec.modulus.id().to_owned(),
     };
 
     let user_id = UserId::generate();
@@ -263,6 +279,58 @@ fn generate_key(
     Ok((key, armored))
 }
 
+/// An instance's own SRP modulus and the key apps trust it by.
+#[derive(Debug, Clone)]
+pub struct OwnModulus {
+    /// The clear-signed modulus the server serves.
+    pub signed: String,
+    /// The armored public key to give apps (`with_trusted_modulus_key`).
+    pub public_key: String,
+}
+
+/// Generate a 2048-bit safe prime and sign it with a fresh Ed25519 key, the
+/// way Proton signs theirs. The secret key is dropped once the modulus is
+/// signed, so nobody, the operator included, can sign another modulus that
+/// apps trusting this key would accept.
+///
+/// Slow: a few seconds to a few minutes on every core.
+pub fn generate_modulus() -> Result<OwnModulus, ProvisionError> {
+    let pgp_error = |e: &dyn std::fmt::Display| ProvisionError::Pgp(e.to_string());
+    let n = psh_srp::generate_safe_prime(psh_srp::BIT_LENGTH)
+        .map_err(|e| ProvisionError::Pgp(e.to_string()))?;
+    let mut n_bytes = n.to_bytes_le();
+    n_bytes.resize(psh_srp::BYTE_LENGTH, 0);
+
+    let params = SecretKeyParamsBuilder::default()
+        .version(KeyVersion::V4)
+        .created_at(Timestamp::now())
+        .key_type(KeyType::Ed25519)
+        .can_certify(true)
+        .can_sign(true)
+        .primary_user_id("SRP modulus <srp-modulus@proton-drive-selfhosted>".into())
+        .build()
+        .map_err(|e| pgp_error(&e))?;
+    let key = params
+        .generate(rand::thread_rng())
+        .map_err(|e| pgp_error(&e))?;
+    let message = CleartextSignedMessage::sign(
+        rand::thread_rng(),
+        &BASE64.encode(&n_bytes),
+        &key.primary_key,
+        &Password::empty(),
+    )
+    .map_err(|e| pgp_error(&e))?;
+    Ok(OwnModulus {
+        signed: message
+            .to_armored_string(None.into())
+            .map_err(|e| pgp_error(&e))?,
+        public_key: key
+            .to_public_key()
+            .to_armored_string(None.into())
+            .map_err(|e| pgp_error(&e))?,
+    })
+}
+
 fn fingerprint(key: &SignedSecretKey) -> String {
     format!("{:x}", key.primary_key.fingerprint())
 }
@@ -284,6 +352,7 @@ mod tests {
             display_name: "Alice".into(),
             password: Zeroizing::new(password.into()),
             max_space: 1 << 30,
+            modulus: psh_srp::Modulus::proton(),
         }
     }
 
@@ -357,5 +426,25 @@ mod tests {
     #[test]
     fn empty_password_is_refused() {
         assert!(build_account(&spec(""), UnixTime(1)).is_err());
+    }
+
+    /// Slow (a 2048-bit safe prime), so ignored; `psh modulus generate`
+    /// runs the same code.
+    #[test]
+    #[ignore = "searches for a 2048-bit safe prime"]
+    fn the_sdk_trusts_a_generated_modulus_by_its_key() {
+        let own = generate_modulus().unwrap();
+        let modulus = psh_srp::Modulus::from_signed(&own.signed, &own.public_key).unwrap();
+        let account = build_account(
+            &AccountSpec {
+                modulus: modulus.clone(),
+                ..spec("hunter2")
+            },
+            UnixTime(1),
+        )
+        .unwrap();
+        assert_eq!(account.account.user.srp.modulus_id, modulus.id());
+        // Without the key, the SDK refuses the modulus.
+        assert!(crypto::generate_verifier(b"pw", &own.signed, psh_srp::BIT_LENGTH).is_err());
     }
 }

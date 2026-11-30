@@ -23,12 +23,15 @@ pub struct SrpCredential {
     pub salt: Vec<u8>,
     /// Little-endian `v = g^x mod N`, 256 bytes.
     pub verifier: Vec<u8>,
+    /// The modulus `N` the verifier is over (`ModulusID`).
+    pub modulus_id: String,
 }
 
 impl std::fmt::Debug for SrpCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SrpCredential")
             .field("version", &self.version)
+            .field("modulus_id", &self.modulus_id)
             .finish_non_exhaustive()
     }
 }

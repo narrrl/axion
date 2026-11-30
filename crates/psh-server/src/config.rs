@@ -124,6 +124,33 @@ pub struct AuthTtls {
     pub access_token_ttl: Duration,
     #[serde(with = "humantime_serde")]
     pub refresh_token_ttl: Duration,
+    /// The instance's own SRP modulus, clear-signed (`psh modulus generate`
+    /// writes it). Unset, the server uses Proton's published modulus, which
+    /// every app accepts. Set, new accounts and link passwords use this one,
+    /// and apps need `srp_modulus_key` to sign in to those accounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub srp_modulus: Option<PathBuf>,
+    /// The armored public key that signed `srp_modulus`. Required with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub srp_modulus_key: Option<PathBuf>,
+}
+
+impl AuthTtls {
+    /// The moduli to serve: the instance's own if configured, and always
+    /// Proton's, which older accounts and links are over.
+    pub fn moduli(&self) -> anyhow::Result<psh_srp::Moduli> {
+        let (modulus, key) = match (&self.srp_modulus, &self.srp_modulus_key) {
+            (None, None) => return Ok(psh_srp::Moduli::proton()),
+            (Some(modulus), Some(key)) => (modulus, key),
+            _ => bail!("auth.srp_modulus and auth.srp_modulus_key must be set together"),
+        };
+        let read = |path: &Path| {
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+        };
+        let own = psh_srp::Modulus::from_signed(&read(modulus)?, &read(key)?)
+            .with_context(|| format!("auth.srp_modulus: {}", modulus.display()))?;
+        Ok(psh_srp::Moduli::own(own))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -340,6 +367,8 @@ impl Default for AuthTtls {
         Self {
             access_token_ttl: Duration::from_secs(60 * 60),
             refresh_token_ttl: Duration::from_secs(180 * 24 * 60 * 60),
+            srp_modulus: None,
+            srp_modulus_key: None,
         }
     }
 }

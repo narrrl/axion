@@ -33,7 +33,7 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
 | Crate | Role | Depends on |
 |---|---|---|
 | `psh-wire` | Serde types for every request and response, the `{"Code": …}` envelope, response codes. No logic. | serde |
-| `psh-srp` | Server side of Proton's SRP-6a variant, and the signed modulus. | num-bigint, sha2 |
+| `psh-srp` | Server side of Proton's SRP-6a variant; Proton's signed modulus and safe primes for an own one. | num-bigint, sha2 |
 | `psh-domain` | Entities, **ports** (storage and clock traits) and **services** (use cases). Knows nothing about HTTP or SQL. | psh-srp |
 | `psh-store` | SQLite adapter for the ports (sqlx, WAL, migrations in `migrations/`). | psh-domain |
 | `psh-blobs` | Block payload storage: files on disk (one per block, atomic rename), objects in an S3-compatible bucket (`object_store`), or memory for tests. | psh-domain |
@@ -60,12 +60,28 @@ the logs immediately.
 
 ## Authentication
 
-Proton clients only accept an SRP modulus that is clear-signed by Proton's
-hard-coded `proton@srp.modulus` key, so the server cannot mint its own group.
-It serves one of Proton's published signed moduli verbatim. The modulus is a
-public parameter; the per-user verifier, which never leaves the server, is
-what protects the account. proton-sdk 0.13's `trusted_modulus_key` option could
-let an instance use its own group.
+Proton clients accept an SRP modulus that is clear-signed by Proton's
+hard-coded `proton@srp.modulus` key, or, from proton-sdk 0.13 on, by a key the
+app was configured to trust (`with_trusted_modulus_key`). By default the
+server serves one of Proton's published signed moduli verbatim, which every
+app accepts. The modulus is a public parameter; the per-user verifier, which
+never leaves the server, is what protects the account.
+
+An instance can use its own group instead. `psh modulus generate` finds a
+2048-bit safe prime `N ≡ 3 (mod 8)` on every core (seconds to a few minutes),
+clear-signs it with a fresh Ed25519 key, writes the signed modulus and the
+public key, and drops the secret key, so no one can sign a second modulus
+that apps trusting this key would accept. `auth.srp_modulus` and
+`auth.srp_modulus_key` point the server at the two files; `psh modulus key`
+prints the key to give to apps.
+
+Each verifier records the modulus it was made over (`users.srp_modulus_id`,
+`share_urls.srp_modulus_id`). New accounts and link passwords use the current
+modulus; Proton's stays known, so accounts and links made before the switch
+keep working. The ID of an own modulus is derived from `N`. At startup the
+server checks the group the way clients do (size, `N mod 8`, `2` generating
+it); `psh user create` derives the verifier with the SDK, which checks the
+signature against the configured key.
 
 - `auth/v4/info` opens a single-use handshake (5 min). Unknown usernames get
   a decoy handshake with a stable fake salt, so probing cannot tell which

@@ -9,7 +9,7 @@
 //!   changes nothing.
 //! - `DELETE /faults` turns every fault off.
 //!
-//! The routes exist only with `faults.runtime_control = true`. They have no
+//! The routes exist only with `metrics.fault_control = true`. They have no
 //! authentication of their own: the metrics listener must stay on a private
 //! address.
 

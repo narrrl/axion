@@ -90,7 +90,7 @@ fn share_url_wire(state: &AppState, headers: &HeaderMap, url: ShareUrl) -> Share
         num_accesses: url.num_accesses,
         url_password_salt: BASE64.encode(&s.srp_salt),
         srp_verifier: BASE64.encode(&s.srp_verifier),
-        srp_modulus_id: psh_srp::MODULUS_ID.to_owned(),
+        srp_modulus_id: s.srp_modulus_id,
     }
 }
 
@@ -246,7 +246,7 @@ async fn info(State(state): State<AppState>, Path(token): Path<String>) -> Reply
     let info = state.public_links.info(&token).await?;
     reply(LinkInfoResponse {
         version: info.version,
-        modulus: info.modulus.to_owned(),
+        modulus: info.modulus,
         server_ephemeral: BASE64.encode(&info.server_ephemeral),
         url_password_salt: BASE64.encode(&info.srp_salt),
         srp_session: info.handshake.into_string(),

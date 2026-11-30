@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use psh_srp::{AUTH_VERSION, Challenge, Group, SIGNED_MODULUS};
+use psh_srp::{AUTH_VERSION, Challenge, Moduli, Modulus};
 use zeroize::Zeroizing;
 
 use crate::ids::{BlockId, HandshakeId, LinkId, RevisionId, SessionUid, VolumeId};
@@ -48,7 +48,7 @@ pub struct PublicLinkService {
     drive: DriveService,
     files: FileService,
     clock: Arc<dyn Clock>,
-    group: Arc<Group>,
+    moduli: Moduli,
     config: PublicLinkConfig,
 }
 
@@ -56,7 +56,7 @@ pub struct PublicLinkService {
 #[derive(Debug)]
 pub struct LinkInfo {
     pub version: u8,
-    pub modulus: &'static str,
+    pub modulus: String,
     pub server_ephemeral: Vec<u8>,
     pub srp_salt: Vec<u8>,
     pub handshake: HandshakeId,
@@ -110,9 +110,26 @@ impl PublicLinkService {
             drive,
             files,
             clock,
-            group: Arc::new(Group::proton()),
+            moduli: Moduli::default(),
             config,
         }
+    }
+
+    /// Accept link passwords over these moduli instead of Proton's only.
+    pub fn with_moduli(mut self, moduli: Moduli) -> Self {
+        self.moduli = moduli;
+        self
+    }
+
+    fn modulus(&self, url: &ShareUrl) -> Result<&Modulus> {
+        self.moduli
+            .get(&url.settings.srp_modulus_id)
+            .ok_or_else(|| {
+                Error::internal(format!(
+                    "a link password is over modulus {}, which is not configured",
+                    url.settings.srp_modulus_id
+                ))
+            })
     }
 
     /// `GET urls/{token}/info`. `NotFound` for a token that names no live
@@ -120,7 +137,8 @@ impl PublicLinkService {
     pub async fn info(&self, token: &str) -> Result<LinkInfo> {
         let url = self.live_url(token).await?;
         let challenge = self
-            .group
+            .modulus(&url)?
+            .group()
             .challenge(&url.settings.srp_verifier)
             .map_err(Error::internal)?;
         let handshake = PublicHandshake {
@@ -133,7 +151,7 @@ impl PublicLinkService {
         self.links.put_public_handshake(&handshake).await?;
         Ok(LinkInfo {
             version: AUTH_VERSION,
-            modulus: SIGNED_MODULUS,
+            modulus: self.modulus(&url)?.signed().to_owned(),
             server_ephemeral: challenge.server_ephemeral,
             srp_salt: url.settings.srp_salt,
             handshake: handshake.id,
@@ -158,7 +176,8 @@ impl PublicLinkService {
         let challenge = Challenge::from_parts(handshake.secret, handshake.server_ephemeral)
             .map_err(Error::internal)?;
         let server_proof = self
-            .group
+            .modulus(&url)?
+            .group()
             .verify(
                 &url.settings.srp_verifier,
                 &challenge,

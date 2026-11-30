@@ -10,7 +10,7 @@ use sqlx::sqlite::SqliteRow;
 use crate::{SqliteStore, db_error, flag};
 
 const USER_COLUMNS: &str = "id, username, display_name, email, created_at, max_space, used_space, \
-     srp_version, srp_salt, srp_verifier, totp_secret, disabled";
+     srp_version, srp_salt, srp_verifier, srp_modulus_id, totp_secret, disabled";
 
 fn user_from_row(row: &SqliteRow) -> User {
     User {
@@ -25,6 +25,7 @@ fn user_from_row(row: &SqliteRow) -> User {
             version: row.get::<u8, _>("srp_version"),
             salt: row.get("srp_salt"),
             verifier: row.get("srp_verifier"),
+            modulus_id: row.get("srp_modulus_id"),
         },
         totp_secret: row.get("totp_secret"),
         disabled: row.get("disabled"),
@@ -67,8 +68,8 @@ impl AccountStore for SqliteStore {
         let user = &account.user;
         sqlx::query(
             "INSERT INTO users (id, username, display_name, email, created_at, max_space, \
-             used_space, srp_version, srp_salt, srp_verifier, totp_secret, disabled) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             used_space, srp_version, srp_salt, srp_verifier, srp_modulus_id, totp_secret, \
+             disabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(user.id.as_str())
         .bind(&user.username)
@@ -80,6 +81,7 @@ impl AccountStore for SqliteStore {
         .bind(i64::from(user.srp.version))
         .bind(&user.srp.salt)
         .bind(&user.srp.verifier)
+        .bind(&user.srp.modulus_id)
         .bind(&user.totp_secret)
         .bind(flag(user.disabled))
         .execute(&mut *tx)

@@ -254,6 +254,7 @@ fn sample_url(f: &Fixture, share: &ShareId, link: &LinkId) -> ShareUrl {
             password: "password".into(),
             srp_salt: vec![1; 10],
             srp_verifier: vec![2; 256],
+            srp_modulus_id: "psh-modulus-1".into(),
             expires_at: None,
             max_accesses: 0,
         },

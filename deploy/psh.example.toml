@@ -41,6 +41,11 @@ default_quota = "50 GiB"
 [auth]
 access_token_ttl = "1h"
 refresh_token_ttl = "180days"
+# Serve the instance's own SRP modulus instead of Proton's. Make the pair
+# with `psh modulus generate /etc/psh`. Apps then need the key to sign in
+# (`psh modulus key` prints it); accounts made before keep Proton's modulus.
+# srp_modulus = "/etc/psh/srp-modulus.asc"
+# srp_modulus_key = "/etc/psh/srp-modulus-key.asc"
 
 [log]
 # "pretty" for terminals, "json" for log collectors.

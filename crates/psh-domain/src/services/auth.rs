@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use psh_srp::{AUTH_VERSION, Challenge, Group, SALT_LENGTH};
+use psh_srp::{AUTH_VERSION, Challenge, Moduli, Modulus, SALT_LENGTH};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -52,6 +52,8 @@ pub struct ClientInfo {
 #[derive(Debug)]
 pub struct InfoOutcome {
     pub version: u8,
+    /// The clear-signed modulus the user's verifier is over.
+    pub modulus: String,
     pub salt: Vec<u8>,
     pub server_ephemeral: Vec<u8>,
     pub handshake: HandshakeId,
@@ -128,7 +130,7 @@ const LAST_SEEN_GRANULARITY: i64 = 60;
 pub struct AuthService {
     store: Arc<dyn Store>,
     clock: Arc<dyn Clock>,
-    group: Arc<Group>,
+    moduli: Moduli,
     config: AuthConfig,
 }
 
@@ -137,9 +139,31 @@ impl AuthService {
         Self {
             store,
             clock,
-            group: Arc::new(Group::proton()),
+            moduli: Moduli::default(),
             config,
         }
+    }
+
+    /// Serve these moduli instead of Proton's only.
+    pub fn with_moduli(mut self, moduli: Moduli) -> Self {
+        self.moduli = moduli;
+        self
+    }
+
+    /// `auth/v4/modulus`: the modulus new verifiers are made over.
+    pub fn current_modulus(&self) -> &Modulus {
+        self.moduli.current()
+    }
+
+    /// The modulus a stored verifier is over. Missing only if the instance's
+    /// own modulus was removed from the configuration after verifiers were
+    /// made over it.
+    fn modulus(&self, id: &str) -> Result<&Modulus> {
+        self.moduli.get(id).ok_or_else(|| {
+            Error::internal(format!(
+                "a verifier is over modulus {id}, which is not configured"
+            ))
+        })
     }
 
     /// `auth/v4/info`: open a handshake.
@@ -155,19 +179,28 @@ impl AuthService {
             .await?
             .filter(|user| !user.disabled);
 
-        let (salt, challenge, user_id) = match &user {
-            Some(user) => (
-                user.srp.salt.clone(),
-                self.group
-                    .challenge(&user.srp.verifier)
-                    .map_err(Error::internal)?,
-                Some(user.id.clone()),
-            ),
-            None => (
-                self.decoy_salt(&login),
-                self.group.decoy_challenge().map_err(Error::internal)?,
-                None,
-            ),
+        let (salt, modulus, challenge, user_id) = match &user {
+            Some(user) => {
+                let modulus = self.modulus(&user.srp.modulus_id)?;
+                (
+                    user.srp.salt.clone(),
+                    modulus,
+                    modulus
+                        .group()
+                        .challenge(&user.srp.verifier)
+                        .map_err(Error::internal)?,
+                    Some(user.id.clone()),
+                )
+            }
+            None => {
+                let modulus = self.moduli.current();
+                (
+                    self.decoy_salt(&login),
+                    modulus,
+                    modulus.group().decoy_challenge().map_err(Error::internal)?,
+                    None,
+                )
+            }
         };
 
         let handshake = Handshake {
@@ -182,6 +215,7 @@ impl AuthService {
 
         Ok(InfoOutcome {
             version: user.map_or(AUTH_VERSION, |u| u.srp.version),
+            modulus: modulus.signed().to_owned(),
             salt,
             server_ephemeral: challenge.server_ephemeral,
             handshake: handshake.id,
@@ -212,7 +246,8 @@ impl AuthService {
         let challenge = Challenge::from_parts(handshake.secret, handshake.server_ephemeral)
             .map_err(Error::internal)?;
         let server_proof = self
-            .group
+            .modulus(&user.srp.modulus_id)?
+            .group()
             .verify(
                 &user.srp.verifier,
                 &challenge,

@@ -22,7 +22,8 @@ use crate::{SqliteStore, db_error};
 const URL_COLUMNS: &str = "share_urls.id, share_urls.token, share_urls.share_id, \
      shares.volume_id, shares.root_link_id, share_urls.creator_email, share_urls.permissions, \
      share_urls.flags, share_urls.share_password_salt, share_urls.share_passphrase_key_packet, \
-     share_urls.password, share_urls.srp_salt, share_urls.srp_verifier, share_urls.expires_at, \
+     share_urls.password, share_urls.srp_salt, share_urls.srp_verifier, share_urls.srp_modulus_id, \
+     share_urls.expires_at, \
      share_urls.max_accesses, share_urls.num_accesses, share_urls.created_at";
 
 fn url_from_row(row: &SqliteRow) -> Result<ShareUrl> {
@@ -43,6 +44,7 @@ fn url_from_row(row: &SqliteRow) -> Result<ShareUrl> {
             password: row.get("password"),
             srp_salt: row.get("srp_salt"),
             srp_verifier: row.get("srp_verifier"),
+            srp_modulus_id: row.get("srp_modulus_id"),
             expires_at: row.get::<Option<i64>, _>("expires_at").map(UnixTime),
             max_accesses: row.get("max_accesses"),
         },
@@ -85,8 +87,8 @@ impl PublicLinkStore for SqliteStore {
         sqlx::query(
             "INSERT INTO share_urls (id, token, share_id, creator_email, permissions, flags, \
              share_password_salt, share_passphrase_key_packet, password, srp_salt, srp_verifier, \
-             expires_at, max_accesses, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             srp_modulus_id, expires_at, max_accesses, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(url.id.as_str())
         .bind(&url.token)
@@ -99,6 +101,7 @@ impl PublicLinkStore for SqliteStore {
         .bind(&s.password)
         .bind(&s.srp_salt)
         .bind(&s.srp_verifier)
+        .bind(&s.srp_modulus_id)
         .bind(s.expires_at.map(|t| t.0))
         .bind(s.max_accesses)
         .bind(url.created_at.0)
@@ -149,7 +152,7 @@ impl PublicLinkStore for SqliteStore {
         let updated = sqlx::query(
             "UPDATE share_urls SET permissions = ?, flags = ?, share_password_salt = ?, \
              share_passphrase_key_packet = ?, password = ?, srp_salt = ?, srp_verifier = ?, \
-             expires_at = ?, max_accesses = ? WHERE id = ? AND share_id = ?",
+             srp_modulus_id = ?, expires_at = ?, max_accesses = ? WHERE id = ? AND share_id = ?",
         )
         .bind(i64::from(settings.role.permissions()))
         .bind(settings.flags)
@@ -158,6 +161,7 @@ impl PublicLinkStore for SqliteStore {
         .bind(&settings.password)
         .bind(&settings.srp_salt)
         .bind(&settings.srp_verifier)
+        .bind(&settings.srp_modulus_id)
         .bind(settings.expires_at.map(|t| t.0))
         .bind(settings.max_accesses)
         .bind(id.as_str())

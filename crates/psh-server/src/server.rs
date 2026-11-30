@@ -53,6 +53,8 @@ pub struct Services {
     pub metrics: Metrics,
     /// The configured fault profile; inactive unless `[faults]` sets one.
     pub faults: Faults,
+    /// The SRP moduli: Proton's, and the instance's own if configured.
+    pub moduli: psh_srp::Moduli,
     /// Whether the metrics listener also serves `/faults`.
     fault_control: bool,
     public_url: Option<Arc<str>>,
@@ -92,6 +94,11 @@ impl Services {
             None => Arc::new(psh_blobs::FsBlobs::open(config.blocks_path()).await?),
         };
 
+        let moduli = config.auth.moduli()?;
+        if moduli.current().signer().is_some() {
+            tracing::info!(modulus = moduli.current().id(), "own SRP modulus");
+        }
+
         let faults = Faults::new(config.faults.profile()?);
         if faults.is_active() {
             tracing::warn!(profile = ?faults.profile(), "fault injection is on");
@@ -117,7 +124,8 @@ impl Services {
                 files.clone(),
                 Arc::new(SystemClock),
                 PublicLinkConfig::default(),
-            ),
+            )
+            .with_moduli(moduli.clone()),
             drive,
             files,
             sharing: SharingService::new(
@@ -126,7 +134,8 @@ impl Services {
                 arc.clone(),
                 arc.clone(),
                 Arc::new(SystemClock),
-            ),
+            )
+            .with_moduli(moduli.clone()),
             trash: TrashService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
             photos: PhotoService::new(
                 arc.clone(),
@@ -147,7 +156,9 @@ impl Services {
             faults,
             fault_control: config.metrics.fault_control,
             public_url: config.server.public_url.as_deref().map(Arc::from),
-            auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config),
+            auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
+                .with_moduli(moduli.clone()),
+            moduli,
             accounts: AccountService::new(shared.clone()),
             admin: AdminService::new(shared, arc, Arc::new(SystemClock)),
             store,

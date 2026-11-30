@@ -14,7 +14,7 @@ conformance tests, ⬜ not yet.
 | `GET auth/v4/scopes` | ✅ |
 | `POST auth/v4/refresh` | ✅ |
 | `DELETE auth/v4` | ✅ |
-| `GET auth/v4/modulus` | ✅ |
+| `GET auth/v4/modulus` | ✅ Proton's modulus, or the instance's own (`auth.srp_modulus`) |
 
 ## Core — M1
 
@@ -279,8 +279,8 @@ Notes:
 - Public links: one per share, made by admins. Permissions `4` or `6`,
   `Flags` `2` or `3` (legacy links are refused), a 16-byte
   `SharePasswordSalt`, one SKESK as `SharePassphraseKeyPacket`, and an SRP
-  verifier over this server's modulus (`SRPModulusID` from
-  `auth/v4/modulus`). `ExpirationTime` must lie ahead; `null` on update
+  verifier over a modulus this server knows (`SRPModulusID` from
+  `auth/v4/modulus`, or Proton's). `ExpirationTime` must lie ahead; `null` on update
   clears it. `PublicUrl` is `<server.public_url>/urls/{token}`, or built
   from the request's host. Tokens are 19 characters of `[A-Z0-9]`.
 - The visitor's `urls/{token}/info` opens an SRP handshake on the link's
