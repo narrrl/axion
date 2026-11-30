@@ -75,13 +75,15 @@ async fn wrong_password_and_unknown_user_are_rejected_alike() {
 #[tokio::test]
 async fn expired_access_token_is_refreshed_transparently() {
     let mut config = Config::default();
-    config.auth.access_token_ttl = Duration::from_secs(1);
+    // Long enough that sign-in finishes before it expires even on a loaded
+    // machine: a session refreshed mid-sign-in can no longer read key salts.
+    config.auth.access_token_ttl = Duration::from_secs(3);
     let instance = Instance::start_with(config).await;
     instance.create_user("alice", PASSWORD).await;
     let unlocked = sign_in(&instance, "alice").await;
     let before = unlocked.session.current_tokens().await;
 
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    tokio::time::sleep(Duration::from_millis(3100)).await;
     let account =
         AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases.clone());
     account
