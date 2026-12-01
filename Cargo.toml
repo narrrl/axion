@@ -36,8 +36,8 @@ psh-server = { path = "crates/psh-server" }
 # The client SDK the server must stay compatible with. Used by the
 # provisioning crate (key material is generated with the exact primitives the
 # clients unlock it with) and by the conformance suite.
-proton-sdk = "0.13.0"
-proton-drive-rs = "0.13.0"
+proton-sdk = "0.14.0"
+proton-drive-rs = "0.14.0"
 
 anyhow = "1"
 async-trait = "0.1"
