@@ -54,3 +54,38 @@ inventory. Account creation, login controls, session revocation, and TOTP
 enrollment are available through `psh user --help`. For Compose, run these
 commands with `docker compose -f deploy/compose.yaml exec psh psh` in place
 of `psh`.
+
+## Backup and restore
+
+```sh
+psh backup /srv/backups/psh
+psh restore /srv/backups/psh      # into an empty data_dir, server stopped
+```
+
+`psh backup` writes `psh.sqlite`, a consistent snapshot taken with SQLite's
+`VACUUM INTO`, then copies `blocks/`, then writes `backup.json`. The server
+may keep running. Blocks never change once written, so backing up into the
+same directory again copies only new blocks; blocks deleted since an earlier
+backup stay in the directory, which is harmless. To keep several
+generations, back up into a fresh directory or snapshot the backup directory
+with your filesystem or backup tool.
+
+The snapshot is taken before the blocks are copied, so every block it refers
+to is in the backup, unless it was deleted while the backup ran, and then
+it belonged to a file that was already gone.
+
+`psh restore` refuses a data directory that already holds a database. Stop
+the server, move the old `data_dir` aside, restore, then start the server.
+
+With PostgreSQL (`storage.database_url`), back up the database with
+`pg_dump` first and run `psh backup` after it for the blocks; restore with
+`pg_restore`, then `psh restore` for the blocks. With S3 block storage, back
+up the bucket with its own tooling (versioning, replication, `rclone`); the
+backup then holds only the database.
+
+With Compose, mount a host directory and run
+`docker compose -f deploy/compose.yaml exec psh psh backup /backup`.
+
+Backups hold the same end-to-end encrypted data as the server: names and
+contents stay encrypted, but account metadata, sizes and the session table
+do not. Store them as carefully as the server's disk.

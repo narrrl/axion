@@ -39,6 +39,20 @@ enum Command {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+    /// Copy the database (a consistent SQLite snapshot) and the block files
+    /// into a directory. The server may keep running. Backing up into the
+    /// same directory again copies only new blocks. With PostgreSQL, run
+    /// pg_dump first; this then copies the blocks.
+    Backup {
+        /// Backup directory, created if missing.
+        target: PathBuf,
+    },
+    /// Restore a backup made with `psh backup` into an empty data
+    /// directory. Stop the server first.
+    Restore {
+        /// Backup directory.
+        source: PathBuf,
+    },
     /// Manage accounts.
     #[command(subcommand)]
     User(UserCommand),
@@ -147,6 +161,37 @@ async fn main() -> anyhow::Result<()> {
         Command::User(command) => user(config, command).await,
         Command::Modulus(command) => modulus(config, command).await,
         Command::Diagnose { output } => diagnose(config, output).await,
+        Command::Backup { target } => {
+            let services = Services::open(&config).await?;
+            let result = psh_server::backup::backup(&config, &services.store, &target).await;
+            services.store.close().await;
+            let report = result?;
+            if config.storage.database_url.is_some() {
+                eprintln!("database not included: back it up with pg_dump before the blocks");
+            }
+            if config.storage.s3.is_some() {
+                eprintln!("blocks not included: back up the S3 bucket with its own tooling");
+            }
+            println!(
+                "backed up to {}: {} blocks copied ({}), {} already present",
+                target.display(),
+                report.copied,
+                size::format(i64::try_from(report.bytes).unwrap_or(i64::MAX)),
+                report.skipped
+            );
+            Ok(())
+        }
+        Command::Restore { source } => {
+            let report = psh_server::backup::restore(&config, &source).await?;
+            println!(
+                "restored {} into {}: {} blocks copied ({})",
+                source.display(),
+                config.storage.data_dir.display(),
+                report.copied,
+                size::format(i64::try_from(report.bytes).unwrap_or(i64::MAX)),
+            );
+            Ok(())
+        }
     }
 }
 

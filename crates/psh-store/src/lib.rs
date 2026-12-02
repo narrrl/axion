@@ -177,6 +177,26 @@ impl SqlStore {
         Ok(())
     }
 
+    /// Write a consistent copy of a SQLite database to `path`, which must
+    /// not exist, with `VACUUM INTO`. Writers may continue meanwhile; the
+    /// copy is the state at one instant. PostgreSQL databases are backed
+    /// up with `pg_dump` instead.
+    pub async fn snapshot_to(&self, path: &Path) -> Result<(), StoreError> {
+        if self.backend != Backend::Sqlite {
+            return Err(StoreError::Unsupported(
+                "snapshots of PostgreSQL databases: use pg_dump",
+            ));
+        }
+        let target = path.to_str().ok_or(StoreError::Unsupported(
+            "snapshot paths that are not valid UTF-8",
+        ))?;
+        query("VACUUM INTO ?")
+            .bind(target)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn close(&self) {
         self.pool.close().await;
     }
@@ -203,6 +223,8 @@ pub enum StoreError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("the database URL must start with sqlite: or postgres:")]
     Url,
+    #[error("not supported: {0}")]
+    Unsupported(&'static str),
 }
 
 impl From<StoreError> for Error {

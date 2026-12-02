@@ -1,6 +1,7 @@
 //! The `psh` binary's building blocks, as a library so the conformance
 //! suite can start a real server in-process.
 
+pub mod backup;
 pub mod config;
 mod dashboard;
 pub mod diagnose;
