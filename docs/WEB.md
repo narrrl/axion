@@ -108,14 +108,19 @@ links they name, unlocking a parent's key through its ancestors when the
 walk did not see it. A cursor past event retention, or `Refresh`, rebuilds
 the index.
 
-The index is stored on the server as the search-index blob
-`web-names-v1-{volume}` through `x/v1/search-indexes`: compressed JSON
-encrypted to and signed by the primary address key, plus a detached
-signature over the plaintext, which is checked on load because anyone can
-encrypt to a public key. A new session or another browser loads it and
-catches up from its cursor instead of walking the tree. A write that meets
-a newer revision replaces it once, since this copy is current; a failed
-write only costs the next session a walk.
+The index is stored on the server through `x/v1/search-indexes` as two
+blobs: a base snapshot, `web-names-v1-{volume}`, and a log of the items
+changed or removed since it, `web-names-v1-{volume}.log`. Updates rewrite
+only the log, which names the base cursor it applies to; after a walk, or
+once the log holds more than an eighth of the items (at least 256), the
+worker writes a new base, and the old log no longer matches and is ignored.
+Each blob is compressed JSON encrypted to and signed by the primary address
+key, plus a detached signature over the plaintext, which is checked on load
+because anyone can encrypt to a public key. A new session or another
+browser loads both and catches up from the cursor instead of walking the
+tree. A write that meets a newer revision replaces it once, since this copy
+is current; a failed write only costs the next session a walk or a longer
+catch-up.
 
 A query matches items whose name contains every word, ignoring case. Names
 that start with the first word rank first, then newer items. The page shows

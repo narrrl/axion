@@ -7,6 +7,10 @@
 //! primary address key, so later sessions and other browsers start from it.
 //! Each search first pulls the volume events since the index's cursor and
 //! re-reads only the links they name.
+//!
+//! The stored index has two blobs: a base snapshot and a log of the changes
+//! since it. Routine updates rewrite only the small log; the base is
+//! rewritten after a walk or once the log grows past an eighth of the index.
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,6 +32,8 @@ const VERSION: u8 = 1;
 const LIMIT: usize = 200;
 /// Stale-revision refusal from `PUT x/v1/search-indexes/{name}`.
 const STALE_REVISION: u64 = 2000;
+/// The log never forces a new base below this many changes.
+const LOG_FLOOR: usize = 256;
 
 /// One indexed link: parent, name, folder flag, modify time, media type.
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,10 +47,42 @@ struct Index {
     items: HashMap<String, Item>,
 }
 
+/// Changes since the stored base.
+#[derive(Default, Serialize, Deserialize)]
+struct Log {
+    /// The base's cursor; a log written for another base is ignored.
+    base: String,
+    /// The volume event the base plus this log is current up to.
+    cursor: String,
+    upserts: HashMap<String, Item>,
+    removed: HashSet<String>,
+}
+
+impl Log {
+    fn upsert(&mut self, id: &str, item: Item) {
+        self.removed.remove(id);
+        self.upserts.insert(id.to_owned(), item);
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.upserts.remove(id);
+        self.removed.insert(id.to_owned());
+    }
+
+    fn len(&self) -> usize {
+        self.upserts.len() + self.removed.len()
+    }
+}
+
 pub struct Search {
     name: String,
-    /// The stored blob's revision, 0 before the first write.
-    revision: i64,
+    /// The stored blobs' revisions, 0 before the first write.
+    base_revision: i64,
+    log_revision: i64,
+    /// The cursor of the stored base, empty when none is stored.
+    base_cursor: String,
+    /// Changes since the stored base, applied to `index` already.
+    log: Log,
     index: Index,
     /// Folder keys unlocked this session, by link ID; the root is always in.
     keys: HashMap<String, PrivateKey>,
@@ -55,18 +93,22 @@ impl Search {
     /// cannot be read.
     pub async fn open(drive: &Drive, account: &mut Account) -> Result<Self> {
         let root = drive.root();
+        // At most 13 + 44 + ".log" = 61 bytes; the server allows 64.
         let name = format!(
             "web-names-v{VERSION}-{}",
             drive
                 .volume
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric())
-                .take(48)
+                .take(44)
                 .collect::<String>()
         );
         let mut search = Self {
             name,
-            revision: 0,
+            base_revision: 0,
+            log_revision: 0,
+            base_cursor: String::new(),
+            log: Log::default(),
             index: Index {
                 version: VERSION,
                 cursor: String::new(),
@@ -74,25 +116,50 @@ impl Search {
             },
             keys: HashMap::from([(root.id.clone(), root.key.clone())]),
         };
-        let path = search.blob_path();
-        match account.session.call("GET", &path, None).await {
-            Ok(stored) => {
-                search.revision = stored["Index"]["Revision"].as_i64().ok_or(DATA)?;
-                if let Some(index) = decode(account, &stored) {
-                    search.index = index;
-                    return Ok(search);
-                }
+        if let Some((revision, stored)) = fetch(account, &search.blob_path(false)).await? {
+            search.base_revision = revision;
+            if let Some(index) =
+                stored.and_then(|plain| serde_json::from_slice::<Index>(&plain).ok())
+                && index.version == VERSION
+                && !index.cursor.is_empty()
+            {
+                search.base_cursor = index.cursor.clone();
+                search.index = index;
+                search.load_log(account).await?;
+                return Ok(search);
             }
-            Err(error) if error.status(404) || error.status(422) => {}
-            Err(error) => return Err(error),
         }
         search.rebuild(drive, &mut account.session).await?;
         search.save(account).await;
         Ok(search)
     }
 
-    fn blob_path(&self) -> String {
-        format!("/x/v1/search-indexes/{}", component(&self.name))
+    /// Applies the stored log when it belongs to the loaded base.
+    async fn load_log(&mut self, account: &mut Account) -> Result<()> {
+        let Some((revision, stored)) = fetch(account, &self.blob_path(true)).await? else {
+            return Ok(());
+        };
+        self.log_revision = revision;
+        let Some(log) = stored.and_then(|plain| serde_json::from_slice::<Log>(&plain).ok()) else {
+            return Ok(());
+        };
+        if log.base != self.base_cursor || log.cursor.is_empty() {
+            return Ok(());
+        }
+        for id in &log.removed {
+            self.index.items.remove(id);
+        }
+        for (id, item) in &log.upserts {
+            self.index.items.insert(id.clone(), item.clone());
+        }
+        self.index.cursor = log.cursor.clone();
+        self.log = log;
+        Ok(())
+    }
+
+    fn blob_path(&self, log: bool) -> String {
+        let suffix = if log { ".log" } else { "" };
+        format!("/x/v1/search-indexes/{}{suffix}", component(&self.name))
     }
 
     /// Brings the index up to date, then matches `query` against names.
@@ -202,6 +269,9 @@ impl Search {
             cursor,
             items,
         };
+        // The base is rewritten on the next save.
+        self.base_cursor.clear();
+        self.log = Log::default();
         Ok(())
     }
 
@@ -243,7 +313,10 @@ impl Search {
         }
         let mut dirty = cursor != self.index.cursor;
         for id in &removed {
-            dirty |= self.index.items.remove(id).is_some();
+            if self.index.items.remove(id).is_some() {
+                self.log.remove(id);
+                dirty = true;
+            }
             self.keys.remove(id);
         }
         changed.remove(&drive.root().id);
@@ -259,10 +332,13 @@ impl Search {
                     if let Some(folder_key) = folder_key {
                         self.keys.insert(id.clone(), folder_key);
                     }
+                    self.log.upsert(id, item.clone());
                     self.index.items.insert(id.clone(), item);
                 }
                 None => {
-                    self.index.items.remove(id);
+                    if self.index.items.remove(id).is_some() {
+                        self.log.remove(id);
+                    }
                     self.keys.remove(id);
                 }
             }
@@ -329,44 +405,80 @@ impl Search {
         Ok(self.keys.get(id).cloned())
     }
 
-    /// Stores the index. A failure only costs the next session a rebuild,
-    /// so it is not reported. A stale revision means another browser wrote
-    /// first; this index is as current, so it replaces that one once.
+    /// Stores the changes: the log alone while it stays small, otherwise a
+    /// new base. A failure only costs the next session a walk or a longer
+    /// catch-up, so it is not reported.
     async fn save(&mut self, account: &mut Account) {
+        let limit = LOG_FLOOR.max(self.index.items.len() / 8);
+        if !self.base_cursor.is_empty() && self.log.len() <= limit {
+            self.log.base = self.base_cursor.clone();
+            self.log.cursor = self.index.cursor.clone();
+            let path = self.blob_path(true);
+            if let Ok(plain) = serde_json::to_vec(&self.log) {
+                put(account, &path, &mut self.log_revision, &plain).await;
+            }
+            return;
+        }
+        let path = self.blob_path(false);
         let Ok(plain) = serde_json::to_vec(&self.index) else {
             return;
         };
-        let key = &account.primary().key;
-        let (Ok(message), Ok(signature)) = (
-            key.encrypt_and_sign(key, &plain, false, true),
-            key.sign_detached(&plain),
-        ) else {
-            return;
-        };
-        let envelope = json!({"Message": message, "Signature": signature});
-        let data = BASE64.encode(envelope.to_string());
-        let path = self.blob_path();
-        for _ in 0..2 {
-            let body = json!({"Revision": self.revision, "Data": data});
-            match account.session.call("PUT", &path, Some(&body)).await {
-                Ok(stored) => {
-                    if let Some(revision) = stored["Index"]["Revision"].as_i64() {
-                        self.revision = revision;
-                    }
-                    return;
-                }
-                Err(error) if error.code(STALE_REVISION) => {
-                    let Ok(current) = account.session.call("GET", &path, None).await else {
-                        return;
-                    };
-                    let Some(revision) = current["Index"]["Revision"].as_i64() else {
-                        return;
-                    };
-                    self.revision = revision;
-                }
-                Err(_) => return,
-            }
+        if put(account, &path, &mut self.base_revision, &plain).await {
+            // A log left over from the old base no longer matches it and is
+            // ignored by readers, so it needs no write.
+            self.base_cursor = self.index.cursor.clone();
+            self.log = Log::default();
         }
+    }
+}
+
+/// Writes one blob as a signed, encrypted envelope. A stale revision means
+/// another browser wrote first; this copy is as current, so it replaces that
+/// one once. Returns whether the write succeeded.
+async fn put(account: &mut Account, path: &str, revision: &mut i64, plain: &[u8]) -> bool {
+    let key = &account.primary().key;
+    let (Ok(message), Ok(signature)) = (
+        key.encrypt_and_sign(key, plain, false, true),
+        key.sign_detached(plain),
+    ) else {
+        return false;
+    };
+    let envelope = json!({"Message": message, "Signature": signature});
+    let data = BASE64.encode(envelope.to_string());
+    for _ in 0..2 {
+        let body = json!({"Revision": *revision, "Data": data});
+        match account.session.call("PUT", path, Some(&body)).await {
+            Ok(stored) => {
+                if let Some(stored) = stored["Index"]["Revision"].as_i64() {
+                    *revision = stored;
+                }
+                return true;
+            }
+            Err(error) if error.code(STALE_REVISION) => {
+                let Ok(current) = account.session.call("GET", path, None).await else {
+                    return false;
+                };
+                let Some(current) = current["Index"]["Revision"].as_i64() else {
+                    return false;
+                };
+                *revision = current;
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Reads one blob: `None` when it does not exist, otherwise its revision
+/// and its plaintext when it decrypts and its signature verifies.
+async fn fetch(account: &mut Account, path: &str) -> Result<Option<(i64, Option<Vec<u8>>)>> {
+    match account.session.call("GET", path, None).await {
+        Ok(stored) => {
+            let revision = stored["Index"]["Revision"].as_i64().ok_or(DATA)?;
+            Ok(Some((revision, decode(account, &stored))))
+        }
+        Err(error) if error.status(404) || error.status(422) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -392,9 +504,9 @@ fn indexed(entry: &Value, parent_key: &PrivateKey) -> Option<(String, Item, Opti
     Some((link.id, item, key))
 }
 
-/// Reads a stored index. The server could replace the blob with one
+/// Reads a stored blob. The server could replace the blob with one
 /// encrypted to the public key, so the detached signature must verify too.
-fn decode(account: &Account, stored: &Value) -> Option<Index> {
+fn decode(account: &Account, stored: &Value) -> Option<Vec<u8>> {
     let data = BASE64.decode(stored["Data"].as_str()?).ok()?;
     let envelope: Value = serde_json::from_slice(&data).ok()?;
     let key = &account.primary().key;
@@ -403,6 +515,5 @@ fn decode(account: &Account, stored: &Value) -> Option<Index> {
         .ok()?;
     key.verify_detached_signature(envelope["Signature"].as_str()?, &plain)
         .ok()?;
-    let index: Index = serde_json::from_slice(&plain).ok()?;
-    (index.version == VERSION && !index.cursor.is_empty()).then_some(index)
+    Some(plain)
 }
