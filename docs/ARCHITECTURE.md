@@ -443,4 +443,5 @@ transaction that checks the revision the client read; a refused write
 deletes its blob again. Triggers queue a replaced or deleted index's blob
 in `orphan_blobs`, so the same sweep that removes deleted blocks removes
 it, including when the user is deleted. Which key encrypts an index, and
-how it is split or merged, is up to the apps.
+how it is split or merged, is up to the apps. The web client keeps one name index per
+volume this way (see [WEB.md](WEB.md#search)).

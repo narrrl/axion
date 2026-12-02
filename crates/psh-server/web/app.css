@@ -98,6 +98,8 @@ progress { width: 100%; height: 7px; accent-color: var(--accent); }
 .breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; color: var(--muted); }
 .breadcrumbs button { min-height: 32px; padding: 0 8px; max-width: 38vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
 .breadcrumbs span { padding: 0 8px; overflow-wrap: anywhere; }
+.search { flex: 1 1 220px; max-width: 360px; margin-left: auto; }
+.search input { width: 100%; background: var(--paper); }
 .identity { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: .89rem; font-weight: 630; }
 .identity span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
 #avatar, #account-avatar { display: grid; place-items: center; flex: 0 0 auto; width: 33px; height: 33px; border-radius: 50%; background: var(--soft); color: var(--accent); font-weight: 700; }
@@ -125,6 +127,8 @@ td:first-child { padding-left: 2px; }
 .row-name { width: 100%; justify-content: flex-start; font-weight: 570; min-width: 0; text-align: left; padding-left: 8px; }
 .row-name .name, .row-plain .name { min-width: 0; overflow-wrap: anywhere; }
 .badge { flex: 0 0 auto; margin-left: 4px; padding: 1px 7px; border-radius: 99px; font-size: .74rem; font-weight: 650; color: var(--accent); background: var(--soft); }
+.row-path { display: block; padding: 0 8px 4px; font-size: .78rem; color: var(--muted); overflow-wrap: anywhere; }
+tr.found td { background: var(--soft); }
 .row-plain { display: flex; align-items: center; gap: 8px; padding: 8px; min-height: 40px; overflow-wrap: anywhere; }
 .row-menu { position: relative; display: inline-block; text-align: left; }
 .row-menu summary { list-style: none; display: grid; place-items: center; min-width: 40px; height: 38px; border-radius: 8px; cursor: pointer; font-weight: 800; }
@@ -164,7 +168,8 @@ dialog .actions { justify-content: end; margin-top: 14px; }
   .sidebar-bottom label, .sidebar-bottom progress, .sidebar-bottom span { display: none; }
   .sidebar-bottom button { margin: 0; }
   .main { padding: 0 10px 10px; }
-  .topbar { min-height: 46px; padding-left: 3px; }
+  .topbar { min-height: 46px; padding-left: 3px; flex-wrap: wrap; }
+  .search { order: 3; flex-basis: 100%; max-width: none; padding-bottom: 8px; }
   .identity span:last-child { display: none; }
   .surface { min-height: calc(100dvh - 180px); }
 }

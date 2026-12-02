@@ -41,15 +41,17 @@ as native clients. Reloading the page starts a fresh browser session.
    and manages authenticator enrollment.
 4. **Public links.** Make, show and remove a view-only link on any item
    (see [Public links](#public-links)); open any link in the browser.
-5. **Next milestones.** Move browser transport support and shared crypto
+5. **Search.** Find items anywhere in My files by name (see
+   [Search](#search)).
+6. **Next milestones.** Move browser transport support and shared crypto
    into the SDK, then add sharing with other users, custom link passwords
    and expiry, Photos and devices. Account security work needs SDK and API design for
    password changes that preserve keys, authenticator enrollment, and session
    management.
 
 The browser client currently uses the normal block upload path for every
-file, including empty files. The browser searches the current listing by
-name. Sharing with other users and Photos have separate SDK/API flows.
+file, including empty files. The filter field narrows the current listing;
+the search field in the top bar searches the whole drive. Sharing with other users and Photos have separate SDK/API flows.
 
 ## Downloads
 
@@ -94,6 +96,35 @@ yet, and the page cannot upload to an editable link.
 
 Links made here open in the SDK, and links made through the SDK open
 here.
+
+## Search
+
+The server never sees names, so the worker builds the search index itself.
+The first search walks My files from the root, decrypting every name, and
+records each item's parent, name, folder flag, modify time and media type,
+plus the volume's latest event ID read before the walk. Later searches in
+the session pull the volume events since that cursor and re-read only the
+links they name, unlocking a parent's key through its ancestors when the
+walk did not see it. A cursor past event retention, or `Refresh`, rebuilds
+the index.
+
+The index is stored on the server as the search-index blob
+`web-names-v1-{volume}` through `x/v1/search-indexes`: compressed JSON
+encrypted to and signed by the primary address key, plus a detached
+signature over the plaintext, which is checked on load because anyone can
+encrypt to a public key. A new session or another browser loads it and
+catches up from its cursor instead of walking the tree. A write that meets
+a newer revision replaces it once, since this copy is current; a failed
+write only costs the next session a walk.
+
+A query matches items whose name contains every word, ignoring case. Names
+that start with the first word rank first, then newer items. The page shows
+200 results with their folder path. Items in trashed folders have no path
+to the root and stay hidden. Choosing a result opens its folder (or the
+folder itself) and highlights the file.
+
+The index holds names in memory for the session only. Content search is not
+part of the browser client.
 
 ## Crypto provenance
 

@@ -12,6 +12,7 @@ let client;
 let working = false;
 let view = "files";
 let listing;
+let query = "";
 let profile;
 let workerAvailable = false;
 const sort = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -149,28 +150,36 @@ function render() {
     trail.append(element);
   });
 
-  const query = $("filter").value.trim().toLocaleLowerCase();
-  const items = listing.items.filter(item => !query || item.name?.toLocaleLowerCase().includes(query));
-  items.sort((a, b) => Number(b.folder) - Number(a.folder) || sort.compare(a.name ?? "", b.name ?? ""));
-  text("item-count", query ? `${items.length} of ${listing.items.length} items`
-    : `${items.length} ${items.length === 1 ? "item" : "items"}`);
+  const filter = $("filter").value.trim().toLocaleLowerCase();
+  const items = listing.items.filter(item => !filter || item.name?.toLocaleLowerCase().includes(filter));
+  const searching = view === "search";
+  if (!searching) items.sort((a, b) => Number(b.folder) - Number(a.folder) || sort.compare(a.name ?? "", b.name ?? ""));
+  const count = searching ? listing.total : listing.items.length;
+  const noun = searching ? (count === 1 ? "result" : "results") : (count === 1 ? "item" : "items");
+  text("item-count", filter ? `${items.length} of ${listing.items.length} ${noun}`
+    : searching && listing.total > items.length ? `Showing ${items.length} of ${count} ${noun}`
+      : `${items.length} ${noun}`);
   show("empty", !items.length);
   show("listing", Boolean(items.length));
   if (!items.length) {
-    text("empty-title", query ? "No matching items" : view === "trash" ? "Trash is empty" : "This folder is empty");
-    text("empty-text", query ? "Try a different name." : view === "trash"
+    text("empty-title", filter || searching ? "No matching items" : view === "trash" ? "Trash is empty" : "This folder is empty");
+    text("empty-text", filter || searching ? "Try a different name." : view === "trash"
       ? "Items you move to trash appear here." : "Upload files or create a folder to get started.");
   }
 
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const row = rows.appendChild(document.createElement("tr"));
+    row.dataset.id = item.id;
     const name = item.name ?? "Encrypted item";
     const label = document.createElement("span");
     label.className = "name";
     label.textContent = name;
     let opener;
-    if (view === "files" && item.name) {
+    if (searching) {
+      opener = button("", () => reveal(item), "row-name");
+      opener.setAttribute("aria-label", `Show ${name} in ${["My files", ...item.path].join(" / ")}`);
+    } else if (view === "files" && item.name) {
       opener = button("", () => item.folder ? browse(item.id) : download(item), "row-name");
       if (!item.folder) opener.setAttribute("aria-label", `Download ${name}`);
     } else {
@@ -185,7 +194,13 @@ function render() {
       badge.title = "Anyone with the public link can open this item.";
       opener.append(badge);
     }
-    row.insertCell().append(opener);
+    const cell = row.insertCell();
+    cell.append(opener);
+    if (searching) {
+      const where = cell.appendChild(document.createElement("span"));
+      where.className = "row-path";
+      where.textContent = ["My files", ...item.path].join(" / ");
+    }
     row.insertCell().textContent = item.modified ? date.format(item.modified * 1000) : "—";
 
     const menu = document.createElement("details");
@@ -198,7 +213,9 @@ function render() {
       menu.open = false;
       action();
     }, style));
-    if (view === "trash") {
+    if (searching) {
+      option(item.folder ? "Open folder" : "Show in folder", () => reveal(item));
+    } else if (view === "trash") {
       option("Restore", () => changeItem("restore", item));
       option("Delete permanently", () => confirmItem("delete", item), "danger");
     } else {
@@ -214,23 +231,60 @@ function render() {
 }
 
 async function refreshListing(id) {
-  listing = await call(view === "trash" ? "trash" : "browse", { id });
+  if (view === "search") {
+    const result = await call("search", { query });
+    listing = { title: `Results for “${query}”`, crumbs: [], ...result };
+  } else {
+    listing = await call(view === "trash" ? "trash" : "browse", { id });
+  }
   render();
 }
 
-async function changeView(next) {
+function markView(next) {
   view = next;
-  const files = next === "files";
   document.querySelectorAll("[data-view]").forEach(button => {
     if (button.dataset.view === next) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   });
   show("explorer", next !== "account");
   show("account", next === "account");
-  show("new-folder", files);
-  show("upload", files);
-  $("breadcrumbs").replaceChildren();
+  show("new-folder", next === "files");
+  show("upload", next === "files");
   $("filter").value = "";
+}
+
+function search(input) {
+  query = input.trim();
+  if (!query) return;
+  run(async () => {
+    markView("search");
+    $("breadcrumbs").replaceChildren();
+    listing = undefined;
+    show("listing", false);
+    show("empty", false);
+    $("page-title").textContent = `Results for “${query}”`;
+    $("item-count").textContent = "Searching… The first search reads every folder once.";
+    await refreshListing();
+    $("page-title").focus();
+  });
+}
+
+function reveal(item) {
+  run(async () => {
+    listing = await call("reveal", { id: item.id });
+    markView("files");
+    render();
+    const row = [...document.querySelectorAll("#rows tr")].find(row => row.dataset.id === item.id);
+    (row?.querySelector(".row-name") ?? $("page-title")).focus();
+    if (row && !item.folder) row.classList.add("found");
+  });
+}
+
+async function changeView(next) {
+  const files = next === "files";
+  markView(next);
+  $("breadcrumbs").replaceChildren();
+  $("search-input").value = "";
   notice("drive-error");
   notice("account-error");
   if (next === "account") {
@@ -386,6 +440,8 @@ $("logout").onclick = () => run(async () => {
   show("signin", true);
   document.querySelector(".skip").href = "#content";
   listing = profile = undefined;
+  query = "";
+  $("search-input").value = "";
   $("rows").replaceChildren();
   $("breadcrumbs").replaceChildren();
   for (const id of ["identity-name", "display-name", "profile-email", "profile-user"]) text(id, "");
@@ -421,6 +477,10 @@ $("edit-profile").onclick = () => openDialog({
 });
 $("refresh").onclick = () => run(() => refreshListing());
 $("filter").oninput = render;
+$("search").onsubmit = event => {
+  event.preventDefault();
+  search($("search-input").value);
+};
 $("new-folder").onclick = () => nameDialog();
 $("upload").onclick = () => $("files").click();
 $("files").onchange = () => {

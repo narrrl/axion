@@ -26,7 +26,9 @@ pub(super) struct Link {
     name_hash: Option<String>,
     node_key: String,
     pub node_passphrase: String,
-    modify_time: i64,
+    pub modify_time: i64,
+    /// `1` active, `2` trashed; upstream `LinkState`.
+    pub state: Option<u8>,
 }
 
 pub(super) struct Folder {
@@ -76,6 +78,8 @@ pub(super) fn listed(entry: &Value, key: &PrivateKey) -> Option<Value> {
     item["link"] = entry["Sharing"]["ShareURLID"].is_string().into();
     Some(item)
 }
+
+const STALE: Error = Error::Message("This item has moved or was removed. Search again.");
 
 pub struct Drive {
     /// `/drive` for an account, `/drive/unauth` for a public link visitor.
@@ -193,22 +197,7 @@ impl Drive {
             }
         }
         let folder = next.as_ref().unwrap_or(&self.folders[depth - 1]);
-        let base = format!("{}/folders/{}/children", self.path(), component(&folder.id));
-        let mut path = base.clone();
-        let mut ids = Vec::new();
-        let mut anchors = HashSet::new();
-        loop {
-            let page = session.call("GET", &path, None).await?;
-            ids.extend(value::<Vec<String>>(&page["LinkIDs"])?);
-            if page["More"].as_bool() != Some(true) {
-                break;
-            }
-            let anchor = field(&page, "AnchorID")?;
-            if !anchors.insert(anchor.to_owned()) {
-                return Err(DATA);
-            }
-            path = format!("{base}?AnchorID={}", component(anchor));
-        }
+        let ids = self.children(session, &folder.id).await?;
         let entries = self.details(session, &ids).await?;
         let items: Vec<_> = entries
             .values()
@@ -225,6 +214,55 @@ impl Drive {
             .collect::<Vec<_>>();
         let current = self.folder();
         Ok(json!({"id": current.id, "title": current.name, "items": items, "crumbs": crumbs}))
+    }
+
+    /// Opens the folder chain `ids`, which starts below the root, and lists
+    /// its last folder. Search results use it to show where an item is.
+    pub async fn reveal(&mut self, session: &mut Session, ids: &[String]) -> Result<Value> {
+        let entries = self.details(session, ids).await?;
+        let mut chain: Vec<Folder> = Vec::with_capacity(ids.len());
+        for id in ids {
+            let parent = chain.last().unwrap_or(&self.folders[0]);
+            let entry = entries.get(id).ok_or(STALE)?;
+            let link: Link = value(&entry["Link"])?;
+            if link.kind != 1 || link.state != Some(1) || link.parent.as_deref() != Some(&parent.id)
+            {
+                return Err(STALE);
+            }
+            let name = link.name(&parent.key)?;
+            chain.push(Folder::open(entry, &parent.key, name)?);
+        }
+        self.folders.truncate(1);
+        self.folders.extend(chain);
+        self.browse(session, None).await
+    }
+
+    pub(super) fn root(&self) -> &Folder {
+        &self.folders[0]
+    }
+
+    /// Every child link ID of `folder`, across pages.
+    pub(super) async fn children(
+        &self,
+        session: &mut Session,
+        folder: &str,
+    ) -> Result<Vec<String>> {
+        let base = format!("{}/folders/{}/children", self.path(), component(folder));
+        let mut path = base.clone();
+        let mut ids = Vec::new();
+        let mut anchors = HashSet::new();
+        loop {
+            let page = session.call("GET", &path, None).await?;
+            ids.extend(value::<Vec<String>>(&page["LinkIDs"])?);
+            if page["More"].as_bool() != Some(true) {
+                return Ok(ids);
+            }
+            let anchor = field(&page, "AnchorID")?;
+            if !anchors.insert(anchor.to_owned()) {
+                return Err(DATA);
+            }
+            path = format!("{base}?AnchorID={}", component(anchor));
+        }
     }
 
     pub(super) async fn details(

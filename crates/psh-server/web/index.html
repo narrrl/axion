@@ -59,6 +59,10 @@
     <main id="drive-content" class="main">
       <header class="topbar">
         <nav id="breadcrumbs" class="breadcrumbs" aria-label="Current folder"></nav>
+        <form id="search" class="search" role="search">
+          <label class="sr-only" for="search-input">Search all files by name</label>
+          <input type="search" id="search-input" placeholder="Search all files" autocomplete="off" spellcheck="false" maxlength="255">
+        </form>
         <div id="identity" class="identity"><span id="avatar" aria-hidden="true"></span><span id="identity-name"></span></div>
       </header>
       <section class="surface" id="explorer" aria-labelledby="page-title">

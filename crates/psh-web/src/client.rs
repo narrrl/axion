@@ -1,6 +1,7 @@
 mod account;
 mod drive;
 mod public;
+mod search;
 mod sharing;
 mod transfer;
 
@@ -16,6 +17,7 @@ use crate::api::{DATA, Error, Result, field, js_json};
 use self::account::{Account, Pending};
 use self::drive::Drive;
 use self::public::Visitor;
+use self::search::Search;
 
 #[derive(Default)]
 struct Client {
@@ -24,6 +26,8 @@ struct Client {
     drive: Option<Drive>,
     /// Set instead of an account on a public link page.
     visitor: Option<Visitor>,
+    /// Built or loaded on the first search.
+    search: Option<Search>,
 }
 
 thread_local! {
@@ -130,6 +134,7 @@ impl Client {
             }
             "logout" => {
                 self.drive = None;
+                self.search = None;
                 if let Some(mut account) = self.account.take() {
                     account.session.call("DELETE", "/auth/v4", None).await?;
                 }
@@ -153,6 +158,30 @@ impl Client {
                     .ok_or(Error::Message("Sign in to continue."))?;
                 account.quota().await?;
                 js_json(&account.profile())
+            }
+            "search" => {
+                let query = field(&data, "query")?;
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let drive = open_drive(&mut self.drive, account).await?;
+                let search = match self.search.as_mut() {
+                    Some(search) => search,
+                    None => self.search.insert(Search::open(drive, account).await?),
+                };
+                js_json(&search.query(drive, account, query).await?)
+            }
+            "reveal" => {
+                let id = field(&data, "id")?;
+                let search = self.search.as_ref().ok_or(DATA)?;
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let drive = open_drive(&mut self.drive, account).await?;
+                let chain = search.location(&drive.root().id, id)?;
+                js_json(&drive.reveal(&mut account.session, &chain).await?)
             }
             command => {
                 let (drive, account) = self.drive_and_account().await?;
@@ -202,9 +231,16 @@ impl Client {
             .account
             .as_mut()
             .ok_or(Error::Message("Sign in to continue."))?;
-        if self.drive.is_none() {
-            self.drive = Some(Drive::open(account).await?);
-        }
-        Ok((self.drive.as_mut().ok_or(DATA)?, account))
+        Ok((open_drive(&mut self.drive, account).await?, account))
     }
+}
+
+async fn open_drive<'a>(
+    drive: &'a mut Option<Drive>,
+    account: &mut Account,
+) -> Result<&'a mut Drive> {
+    if drive.is_none() {
+        *drive = Some(Drive::open(account).await?);
+    }
+    drive.as_mut().ok_or(DATA)
 }
