@@ -24,6 +24,25 @@ fn api_code<T>(result: &Result<T, ProtonError>) -> Option<ResponseCode> {
     }
 }
 
+/// GET a URL from the instance over plain HTTP, dropping its fragment.
+async fn get_page(url: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    let path = path.split('#').next().unwrap();
+    let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+    stream
+        .write_all(
+            format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response[9..12].parse().unwrap();
+    (status, response)
+}
+
 #[tokio::test]
 async fn a_visitor_reads_a_public_folder_with_the_url_alone() {
     let (instance, alice) = alice().await;
@@ -83,6 +102,12 @@ async fn a_visitor_reads_a_public_folder_with_the_url_alone() {
         "beach.txt"
     );
     assert_eq!(visitor.download_file(&file).await.unwrap(), b"sand and sea");
+
+    // The URL itself opens the browser page, which reads the password from
+    // the fragment; the server never sees it.
+    let (status, page) = get_page(&url).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("/web/public.js"), "{page}");
 
     // Nothing outside the shared folder is reachable.
     assert!(visitor.get_node(&private).await.unwrap_or(None).is_none());

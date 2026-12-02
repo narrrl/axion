@@ -113,6 +113,23 @@
       <div class="actions"><button type="button" id="dialog-cancel" class="outline">Cancel</button><button type="submit" id="dialog-submit" class="primary"></button></div>
     </form>
   </dialog>
+  <dialog id="link-dialog" aria-labelledby="link-title">
+    <div class="dialog-body">
+      <h2 id="link-title"></h2>
+      <p id="link-description"></p>
+      <div id="link-row" class="link-row" hidden>
+        <label class="sr-only" for="link-url">Public link</label>
+        <input id="link-url" readonly>
+        <button type="button" id="link-copy" class="outline">Copy link</button>
+      </div>
+      <p id="link-error" class="notice" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" id="link-remove" class="outline danger" hidden>Remove link</button>
+        <button type="button" id="link-close" class="outline">Close</button>
+        <button type="button" id="link-create" class="primary" hidden>Create link</button>
+      </div>
+    </div>
+  </dialog>
   <div id="feedback" class="sr-only" role="status"></div>
 </body>
 </html>

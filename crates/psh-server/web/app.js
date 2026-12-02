@@ -1,3 +1,5 @@
+import { chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
+
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
 const text = (id, value) => { $(id).textContent = value; };
@@ -6,10 +8,7 @@ const notice = (id, message = "") => {
   show(id, Boolean(message));
 };
 
-let worker;
-let ready;
-let pending;
-let sequence = 0;
+let client;
 let working = false;
 let view = "files";
 let listing;
@@ -17,55 +16,22 @@ let profile;
 let workerAvailable = false;
 const sort = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const modulusKey = window.isSecureContext
-  ? fetch("/web/modulus.asc").then(response => response.ok ? response.text() : null).catch(() => null)
-  : Promise.resolve(null);
 
 async function launchWorker() {
-  worker?.terminate();
+  client?.terminate();
   workerAvailable = false;
-  worker = new Worker("/web/worker.js", { type: "module" });
-  ready = new Promise((resolve, reject) => {
-    const fail = message => {
+  client = startWorker({
+    onProgress: value => { $("transfer-progress").value = value; },
+    onFatal: () => {
       workerAvailable = false;
       $("login-button").disabled = true;
-      reject(message);
-      pending?.reject(message);
-      pending = undefined;
-    };
-    worker.onmessage = ({ data }) => {
-      if (data.fatal) return fail(data.fatal);
-      if (data.ready) {
-        workerAvailable = true;
-        return resolve();
-      }
-      if (typeof data.progress === "number") {
-        $("transfer-progress").value = data.progress;
-      } else if (pending?.id === data.id) {
-        const { resolve, reject } = pending;
-        pending = undefined;
-        if (data.error) reject(data.error);
-        else resolve(data.value);
-      }
-    };
-    worker.onerror = () => fail("The browser client could not load. Reload this page and try again.");
+    },
   });
-  return ready;
+  await client.ready;
+  workerAvailable = true;
 }
 
-async function call(command, payload = {}, transferred = []) {
-  await ready;
-  return new Promise((resolve, reject) => {
-    const id = ++sequence;
-    pending = { id, resolve, reject };
-    try {
-      worker.postMessage({ id, command, payload }, transferred);
-    } catch (error) {
-      pending = undefined;
-      reject(error);
-    }
-  });
-}
+const call = (...args) => client.call(...args);
 
 function setBusy(busy) {
   working = busy;
@@ -201,6 +167,7 @@ function render() {
     const row = rows.appendChild(document.createElement("tr"));
     const name = item.name ?? "Encrypted item";
     const label = document.createElement("span");
+    label.className = "name";
     label.textContent = name;
     let opener;
     if (view === "files" && item.name) {
@@ -211,6 +178,13 @@ function render() {
       opener.className = "row-plain";
     }
     opener.append(icon(item.folder ? "folder" : "file"), label);
+    if (item.link) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = "Link";
+      badge.title = "Anyone with the public link can open this item.";
+      opener.append(badge);
+    }
     row.insertCell().append(opener);
     row.insertCell().textContent = item.modified ? date.format(item.modified * 1000) : "—";
 
@@ -229,6 +203,7 @@ function render() {
       option("Delete permanently", () => confirmItem("delete", item), "danger");
     } else {
       if (!item.folder && item.name) option("Download", () => download(item));
+      if (item.name) option(item.link ? "Public link" : "Create public link", () => linkDialog(item));
       option("Rename", () => nameDialog(item));
       option("Move to trash", () => confirmItem("remove", item), "danger");
     }
@@ -295,47 +270,13 @@ function transfer(label) {
   show("transfer", true);
 }
 
-// Where the user wants the file, asked while the click still counts as a
-// user gesture. Browsers without a save dialog get null and save through
-// the worker's temporary file instead.
-function chooseDestination(name) {
-  if (!window.showSaveFilePicker || !window.isSecureContext) return Promise.resolve(null);
-  return showSaveFilePicker({ suggestedName: name })
-    .then(handle => handle.createWritable())
-    .catch(error => error?.name === "AbortError" ? "cancelled" : null);
-}
-
 function download(item) {
   const destination = chooseDestination(item.name);
   run(async () => {
-    const stream = await destination;
-    if (stream === "cancelled") return;
     transfer(`Downloading ${item.name}`);
     try {
-      let result;
-      try {
-        result = stream
-          ? await call("download", { id: item.id, stream }, [stream])
-          : await call("download", { id: item.id });
-      } catch (error) {
-        // This browser cannot hand the picked file to the worker.
-        if (error?.name !== "DataCloneError") throw error;
-        await stream.abort().catch(() => {});
-        result = await call("download", { id: item.id });
-      }
-      if (result.saved) {
-        text("feedback", `Saved ${result.name}.`);
-        return;
-      }
-      const { name, blob } = result;
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = name;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      const name = await save(call, item, destination);
+      if (name) text("feedback", `Saved ${name}.`);
     } finally { show("transfer", false); }
   });
 }
@@ -378,6 +319,30 @@ function openDialog({ title, description, name, optional = false, max = 255, sub
   $("dialog").showModal();
   if (named) $("dialog-name").select();
   else $("dialog-cancel").focus();
+}
+
+let linkItem;
+let linkUrl;
+function showLink(link) {
+  linkUrl = link?.url;
+  text("link-title", link ? "Public link" : "Create a public link?");
+  text("link-description", link
+    ? `Anyone with this link can view and download “${linkItem.name}” without an account. The part after # is the password; it never reaches the server.`
+    : `Anyone with the link will be able to view and download “${linkItem.name}”${linkItem.folder ? " and everything in it" : ""} without an account.`);
+  show("link-row", Boolean(link));
+  $("link-url").value = link?.url ?? "";
+  show("link-remove", Boolean(link));
+  show("link-create", !link);
+  notice("link-error");
+}
+
+function linkDialog(item) {
+  run(async () => {
+    linkItem = item;
+    showLink(await call("link", { id: item.id }));
+    $("link-dialog").showModal();
+    $(linkUrl ? "link-copy" : "link-create").focus();
+  });
 }
 
 function nameDialog(item) {
@@ -475,6 +440,24 @@ $("files").onchange = () => {
   });
 };
 $("dialog-cancel").onclick = () => $("dialog").close();
+$("link-close").onclick = () => $("link-dialog").close();
+$("link-dialog").addEventListener("cancel", event => { if (working) event.preventDefault(); });
+$("link-create").onclick = () => run(async () => {
+  showLink(await call("linkCreate", { id: linkItem.id }));
+  text("feedback", "Public link created.");
+  await refreshListing().catch(() => {});
+  $("link-copy").focus();
+}, "link-error");
+$("link-remove").onclick = () => run(async () => {
+  await call("linkDelete", { id: linkItem.id });
+  $("link-dialog").close();
+  await changed("Public link removed.");
+}, "link-error");
+$("link-copy").onclick = () => {
+  navigator.clipboard?.writeText(linkUrl)
+    .then(() => text("feedback", "Link copied."))
+    .catch(() => $("link-url").select()) ?? $("link-url").select();
+};
 $("dialog").addEventListener("cancel", event => { if (working) event.preventDefault(); });
 $("dialog-form").onsubmit = event => {
   event.preventDefault();

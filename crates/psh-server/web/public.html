@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Shared with you · Drive</title>
+  <link rel="icon" href="/web/drive.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/web/app.css">
+  <script type="module" src="/web/public.js"></script>
+</head>
+<body>
+  <main class="public" id="content">
+    <header class="public-head">
+      <div class="brand"><img src="/web/drive.svg" alt="" width="42" height="42"><span>Drive <small>Self-hosted</small></span></div>
+      <span class="privacy"><span class="dot"></span> Decrypted in your browser</span>
+    </header>
+    <section class="surface" aria-labelledby="page-title">
+      <nav id="breadcrumbs" class="breadcrumbs" aria-label="Current folder"></nav>
+      <div class="heading"><div><h1 id="page-title" tabindex="-1">Opening shared item…</h1><p id="item-count"></p></div></div>
+      <div id="transfer" class="transfer" role="status" hidden><span id="transfer-label"></span><progress id="transfer-progress" max="1"></progress></div>
+      <p id="error" class="notice" role="alert" hidden></p>
+      <div id="empty" class="empty" hidden>
+        <img src="/web/drive.svg" alt="" width="86" height="86">
+        <h2>This folder is empty</h2>
+      </div>
+      <table id="listing" hidden>
+        <thead><tr><th scope="col">Name</th><th scope="col">Modified</th><th scope="col"><span class="sr-only">Download</span></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+  </main>
+  <div id="feedback" class="sr-only" role="status"></div>
+</body>
+</html>

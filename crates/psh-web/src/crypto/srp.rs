@@ -215,6 +215,32 @@ fn generate_ephemeral(
     }
 }
 
+/// An SRP verifier for a public link's password: base64 of 10 random salt
+/// bytes (`UrlPasswordSalt`) and of the little-endian `g^x mod N`
+/// (`SRPVerifier`). Mirrors go-srp `GenerateVerifier`.
+pub struct SrpVerifier {
+    pub salt: String,
+    pub verifier: String,
+}
+
+pub fn generate_verifier_trusting(
+    password: &[u8],
+    signed_modulus: &str,
+    bit_length: usize,
+    extra_modulus_keys: &[String],
+) -> Result<SrpVerifier, CryptoError> {
+    let byte_len = bit_length / 8;
+    let modulus = verify_and_decode_modulus(signed_modulus, extra_modulus_keys)?;
+    let mut salt = [0u8; 10];
+    getrandom::fill(&mut salt).map_err(|e| CryptoError::Decrypt(format!("rng: {e}")))?;
+    let hashed_password = hash_password_v3(password, &salt, &modulus)?;
+    let verifier = BigUint::from(2u32).modpow(&from_le(&hashed_password), &from_le(&modulus));
+    Ok(SrpVerifier {
+        salt: BASE64.encode(salt),
+        verifier: BASE64.encode(to_le_fixed(&verifier, byte_len)?),
+    })
+}
+
 /// Generate SRP proofs, trusting a modulus signed by one of
 /// `extra_modulus_keys` (armored public keys) is trusted too, besides one
 /// signed by Proton's key. For a server that signs its own modulus.

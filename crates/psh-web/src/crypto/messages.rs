@@ -25,6 +25,21 @@ pub fn decrypt_armored(
     read_plaintext(decrypted)
 }
 
+/// Decrypt an armored message encrypted under a password (an SKESK), such
+/// as a public link's share passphrase. `password` is the bcrypt-derived key
+/// password, not the link password itself.
+pub fn decrypt_armored_with_password(
+    armored: &str,
+    password: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let (message, _headers) =
+        Message::from_string(armored).map_err(|e| CryptoError::Parse(format!("message: {e}")))?;
+    let decrypted = message
+        .decrypt_with_password(&Password::from(password))
+        .map_err(|e| CryptoError::Decrypt(e.to_string()))?;
+    read_plaintext(decrypted)
+}
+
 /// Decrypt a binary (already de-armored) PGP message.
 pub(crate) fn read_plaintext(mut message: Message<'_>) -> Result<Vec<u8>, CryptoError> {
     while message.is_compressed() {

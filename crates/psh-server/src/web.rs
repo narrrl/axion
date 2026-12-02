@@ -114,6 +114,35 @@ pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
             }),
         )
         .route(
+            "/web/client.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../web/client.js").as_slice().into(),
+                )
+            }),
+        )
+        .route(
+            "/web/public.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../web/public.js").as_slice().into(),
+                )
+            }),
+        )
+        // A public link's URL. The token is read by the page; the password
+        // after # never reaches the server.
+        .route(
+            "/urls/{token}",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_bytes!("../web/public.html").as_slice().into(),
+                )
+            }),
+        )
+        .route(
             "/web/worker.js",
             get(|| async {
                 asset(

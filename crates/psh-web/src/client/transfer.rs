@@ -11,11 +11,11 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::File;
 use zeroize::Zeroizing;
 
-use crate::api::{self, DATA, Error, NETWORK, Result, array, component, field};
+use crate::api::{self, DATA, Error, NETWORK, Result, Session, array, component, field};
 use crate::crypto::{self, ContentKey, PrivateKey};
 
 use super::account::{Account, decode};
-use super::drive::{Drive, encrypted_name, name_error};
+use super::drive::{Drive, Link, encrypted_name, name_error};
 
 const BLOCK_SIZE: u64 = 4 * 1024 * 1024;
 const FILE_INTEGRITY: Error = Error::Message("This file failed its integrity check.");
@@ -152,94 +152,159 @@ impl Drive {
         }))
     }
 
-    /// Download the active revision of `id`, handing each verified,
-    /// decrypted block to `write` (a JS function taking a `Uint8Array`,
-    /// optionally returning a promise). Returns the file name. The manifest
-    /// signature is checked only after the last block, so on any error the
-    /// caller must discard what `write` received.
+    /// Download the active revision of `id` from the current listing; see
+    /// [`fetch`]. The caller checks the manifest signature.
     pub async fn download(
         &self,
-        account: &mut Account,
+        session: &mut Session,
         id: &str,
         write: &Function,
-    ) -> Result<String> {
+    ) -> Result<Fetched> {
         let (entry, link) = self.entry(id)?;
-        let file = &entry["File"];
-        let revision = field(&file["ActiveRevision"], "RevisionID")?;
-        let parent = self.folder();
-        let key = link.unlock(&parent.key)?;
-        let name = link.name(&parent.key)?;
-        let packet = decode(field(file, "ContentKeyPacket")?)?;
-        let content_key = key.decrypt_content_key(&packet)?;
-        let path = self.revision_path(id, revision);
-        let mut index = 1u64;
-        let mut manifest = Vec::new();
-        let mut total = 0u64;
-        let mut revision_metadata = Value::Null;
-        const PAGE: usize = 50;
-        loop {
-            let url = format!("{path}?FromBlockIndex={index}&PageSize={PAGE}");
-            let response = account.session.call("GET", &url, None).await?;
-            let revision = &response["Revision"];
-            if index == 1 {
-                let mut thumbs = array(revision, "Thumbnails")?.iter().collect::<Vec<_>>();
-                thumbs.sort_by_key(|thumb| thumb["Type"].as_u64().unwrap_or(0));
-                for thumbnail in thumbs {
-                    let hash = decode(field(thumbnail, "Hash")?)?;
-                    if hash.len() != 32 {
-                        return Err(FILE_INTEGRITY);
-                    }
-                    manifest.extend_from_slice(&hash);
-                }
-                revision_metadata = json!({
-                    "ManifestSignature": revision["ManifestSignature"], "SignatureEmail": revision["SignatureEmail"],
-                    "Size": revision["Size"],
-                });
-                revision["Size"].as_u64().ok_or(DATA)?;
-            }
-
-            let blocks = array(revision, "Blocks")?;
-            for block in blocks {
-                if block["Index"].as_u64() != Some(index) {
-                    return Err(FILE_INTEGRITY);
-                }
-                let response = match api::storage("GET", block, None).await {
-                    Err(error) if error.status(404) => {
-                        let url = format!("{path}?FromBlockIndex={index}&PageSize=1");
-                        let fresh = account.session.call("GET", &url, None).await?;
-                        let grant = array(&fresh["Revision"], "Blocks")?.first().ok_or(DATA)?;
-                        api::storage("GET", grant, None).await?
-                    }
-                    result => result?,
-                };
-                let bytes = read_bytes(response.array_buffer().map_err(|_| NETWORK)?).await?;
-                let digest = Sha256::digest(&bytes);
-                if digest.as_slice() != decode(field(block, "Hash")?)? {
-                    return Err(FILE_INTEGRITY);
-                }
-                let plaintext = content_key.decrypt_block(&bytes)?;
-                total += plaintext.len() as u64;
-                deliver(write, &plaintext).await?;
-                manifest.extend_from_slice(&digest);
-                progress(total, revision_metadata["Size"].as_u64().unwrap_or(total))?;
-                index += 1;
-            }
-            if blocks.len() < PAGE {
-                break;
-            }
-        }
-        verify_manifest(account, &key, &revision_metadata, &manifest).await?;
-        Ok(name)
+        fetch(
+            session,
+            &self.path(),
+            entry,
+            &link,
+            &self.folder().key,
+            write,
+        )
+        .await
     }
 
     fn revision_path(&self, id: &str, rev: &str) -> String {
-        format!(
-            "{}/files/{}/revisions/{}",
-            self.path(),
-            component(id),
-            component(rev)
-        )
+        revision_path(&self.path(), id, rev)
     }
+}
+
+fn revision_path(volume_path: &str, id: &str, rev: &str) -> String {
+    format!(
+        "{volume_path}/files/{}/revisions/{}",
+        component(id),
+        component(rev)
+    )
+}
+
+/// A downloaded file whose blocks all matched their hashes, before its
+/// manifest signature is checked.
+pub(super) struct Fetched {
+    pub name: String,
+    key: PrivateKey,
+    revision: Value,
+    manifest: Vec<u8>,
+}
+
+impl Fetched {
+    /// Check the manifest signature with the signer's address keys: the
+    /// account's own, or another user's from `core/v4/keys/all`.
+    pub async fn verify(self, account: &mut Account) -> Result<String> {
+        verify_manifest(account, &self.key, &self.revision, &self.manifest).await?;
+        Ok(self.name)
+    }
+
+    /// Check what a visitor can. A public link visitor cannot look up the
+    /// owner's address keys, so only a manifest signed by the node key
+    /// (an anonymous upload) is checked; the SDK's public link client skips
+    /// this check the same way. Block hashes were checked either way.
+    pub fn verify_anonymous(self) -> Result<String> {
+        if self.revision["SignatureEmail"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+        {
+            self.key
+                .verify_detached_signature(
+                    field(&self.revision, "ManifestSignature")?,
+                    &self.manifest,
+                )
+                .map_err(|_| FILE_INTEGRITY)?;
+        }
+        Ok(self.name)
+    }
+}
+
+/// Download the active revision of a file, handing each verified,
+/// decrypted block to `write` (a JS function taking a `Uint8Array`,
+/// optionally returning a promise). The manifest signature is checked only
+/// afterwards, so on any error the caller must discard what `write` got.
+pub(super) async fn fetch(
+    session: &mut Session,
+    volume_path: &str,
+    entry: &Value,
+    link: &Link,
+    parent: &PrivateKey,
+    write: &Function,
+) -> Result<Fetched> {
+    let id = &link.id;
+    let file = &entry["File"];
+    let revision = field(&file["ActiveRevision"], "RevisionID")?;
+    let key = link.unlock(parent)?;
+    let name = link.name(parent)?;
+    let packet = decode(field(file, "ContentKeyPacket")?)?;
+    let content_key = key.decrypt_content_key(&packet)?;
+    let path = revision_path(volume_path, id, revision);
+    let mut index = 1u64;
+    let mut manifest = Vec::new();
+    let mut total = 0u64;
+    let mut revision_metadata = Value::Null;
+    const PAGE: usize = 50;
+    loop {
+        let url = format!("{path}?FromBlockIndex={index}&PageSize={PAGE}");
+        let response = session.call("GET", &url, None).await?;
+        let revision = &response["Revision"];
+        if index == 1 {
+            let mut thumbs = array(revision, "Thumbnails")?.iter().collect::<Vec<_>>();
+            thumbs.sort_by_key(|thumb| thumb["Type"].as_u64().unwrap_or(0));
+            for thumbnail in thumbs {
+                let hash = decode(field(thumbnail, "Hash")?)?;
+                if hash.len() != 32 {
+                    return Err(FILE_INTEGRITY);
+                }
+                manifest.extend_from_slice(&hash);
+            }
+            revision_metadata = json!({
+                "ManifestSignature": revision["ManifestSignature"], "SignatureEmail": revision["SignatureEmail"],
+                "Size": revision["Size"],
+            });
+            revision["Size"].as_u64().ok_or(DATA)?;
+        }
+
+        let blocks = array(revision, "Blocks")?;
+        for block in blocks {
+            if block["Index"].as_u64() != Some(index) {
+                return Err(FILE_INTEGRITY);
+            }
+            let response = match api::storage("GET", block, None).await {
+                Err(error) if error.status(404) => {
+                    let url = format!("{path}?FromBlockIndex={index}&PageSize=1");
+                    let fresh = session.call("GET", &url, None).await?;
+                    let grant = array(&fresh["Revision"], "Blocks")?.first().ok_or(DATA)?;
+                    api::storage("GET", grant, None).await?
+                }
+                result => result?,
+            };
+            let bytes = read_bytes(response.array_buffer().map_err(|_| NETWORK)?).await?;
+            let digest = Sha256::digest(&bytes);
+            if digest.as_slice() != decode(field(block, "Hash")?)? {
+                return Err(FILE_INTEGRITY);
+            }
+            let plaintext = content_key.decrypt_block(&bytes)?;
+            total += plaintext.len() as u64;
+            deliver(write, &plaintext).await?;
+            manifest.extend_from_slice(&digest);
+            progress(total, revision_metadata["Size"].as_u64().unwrap_or(total))?;
+            index += 1;
+        }
+        if blocks.len() < PAGE {
+            break;
+        }
+    }
+    Ok(Fetched {
+        name,
+        key,
+        revision: revision_metadata,
+        manifest,
+    })
 }
 
 async fn verify_manifest(

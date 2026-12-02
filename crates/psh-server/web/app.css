@@ -77,7 +77,9 @@ small { font-size: .79rem; }
 .signin-panel { display: grid; place-items: center; background: var(--paper); padding: 42px 25px; }
 .signin-inner { width: min(100%, 365px); }
 .signin-inner > p { margin: 14px 0 29px; color: var(--muted); }
-.signin form, dialog form { display: grid; gap: 9px; }
+.signin form, dialog form, .dialog-body { display: grid; gap: 9px; }
+.link-row { display: flex; gap: 8px; }
+.link-row input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: .82rem; }
 .signin label, dialog label { margin-top: 8px; font-weight: 620; }
 .signin form .primary { margin-top: 12px; min-height: 46px; }
 .notice { padding: 11px 14px; border-radius: 7px; color: var(--danger) !important; background: var(--danger-bg); }
@@ -121,7 +123,8 @@ td:last-child { text-align: right; }
 td:nth-child(2) { font-size: .87rem; color: var(--muted); }
 td:first-child { padding-left: 2px; }
 .row-name { width: 100%; justify-content: flex-start; font-weight: 570; min-width: 0; text-align: left; padding-left: 8px; }
-.row-name span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.row-name .name, .row-plain .name { min-width: 0; overflow-wrap: anywhere; }
+.badge { flex: 0 0 auto; margin-left: 4px; padding: 1px 7px; border-radius: 99px; font-size: .74rem; font-weight: 650; color: var(--accent); background: var(--soft); }
 .row-plain { display: flex; align-items: center; gap: 8px; padding: 8px; min-height: 40px; overflow-wrap: anywhere; }
 .row-menu { position: relative; display: inline-block; text-align: left; }
 .row-menu summary { list-style: none; display: grid; place-items: center; min-width: 40px; height: 38px; border-radius: 8px; cursor: pointer; font-weight: 800; }
@@ -170,3 +173,6 @@ dialog .actions { justify-content: end; margin-top: 14px; }
   th:last-child { width: 63px; }
   .privacy { display: none; }
 }
+.public { width: min(100% - 32px, 1100px); margin: 0 auto; padding-bottom: 32px; }
+.public-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-height: 88px; }
+.public .breadcrumbs { margin: -8px 0 12px -8px; }

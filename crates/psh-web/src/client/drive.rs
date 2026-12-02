@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::api::{DATA, Error, Result, array, component, field, value};
+use crate::api::{DATA, Error, Result, Session, array, component, field, value};
 use crate::crypto::{self, PrivateKey};
 
 use super::account::Account;
@@ -19,25 +19,25 @@ pub(super) struct Link {
     #[serde(rename = "LinkID")]
     pub id: String,
     #[serde(rename = "ParentLinkID")]
-    parent: Option<String>,
+    pub parent: Option<String>,
     #[serde(rename = "Type")]
-    kind: u8,
-    name: String,
+    pub kind: u8,
+    pub name: String,
     name_hash: Option<String>,
     node_key: String,
-    node_passphrase: String,
+    pub node_passphrase: String,
     modify_time: i64,
 }
 
 pub(super) struct Folder {
     pub id: String,
-    name: String,
+    pub name: String,
     pub key: PrivateKey,
     pub hash_key: Zeroizing<Vec<u8>>,
 }
 
 impl Folder {
-    fn open(details: &Value, parent: &PrivateKey, name: String) -> Result<Self> {
+    pub fn open(details: &Value, parent: &PrivateKey, name: String) -> Result<Self> {
         let link: Link = value(&details["Link"])?;
         let key = link.unlock(parent)?;
         let hash_key =
@@ -62,16 +62,28 @@ impl Link {
             .map_err(|_| Error::Message("A file name could not be decoded."))
     }
 
-    fn item(&self, name: Option<String>) -> Value {
+    pub fn item(&self, name: Option<String>) -> Value {
         json!({
             "id": self.id, "name": name, "folder": self.kind == 1, "modified": self.modify_time,
         })
     }
 }
 
+/// A listing row, marked when the item has a public link.
+pub(super) fn listed(entry: &Value, key: &PrivateKey) -> Option<Value> {
+    let link: Link = value(&entry["Link"]).ok()?;
+    let mut item = link.item(link.name(key).ok());
+    item["link"] = entry["Sharing"]["ShareURLID"].is_string().into();
+    Some(item)
+}
+
 pub struct Drive {
+    /// `/drive` for an account, `/drive/unauth` for a public link visitor.
+    prefix: &'static str,
     pub volume: String,
     share: String,
+    /// The address the My Files share belongs to; it signs shares made here.
+    pub address: String,
     folders: Vec<Folder>,
     entries: HashMap<String, Value>,
 }
@@ -129,15 +141,29 @@ impl Drive {
             ))?;
         let root = Folder::open(&data["Link"], &share_key, "My files".into())?;
         Ok(Self {
+            prefix: "/drive",
             volume: field(&data["Volume"], "VolumeID")?.into(),
             share: field(share, "ShareID")?.into(),
+            address: share_address.into(),
             folders: vec![root],
             entries: HashMap::new(),
         })
     }
 
+    /// A public link's shared folder, read through the visitor routes.
+    pub(super) fn public(volume: String, root: Folder) -> Self {
+        Self {
+            prefix: "/drive/unauth",
+            volume,
+            share: String::new(),
+            address: String::new(),
+            folders: vec![root],
+            entries: HashMap::new(),
+        }
+    }
+
     pub(super) fn path(&self) -> String {
-        format!("/drive/v2/volumes/{}", component(&self.volume))
+        format!("{}/v2/volumes/{}", self.prefix, component(&self.volume))
     }
 
     pub(super) fn folder(&self) -> &Folder {
@@ -151,7 +177,7 @@ impl Drive {
         Ok((entry, value(&entry["Link"])?))
     }
 
-    pub async fn browse(&mut self, account: &mut Account, target: Option<&str>) -> Result<Value> {
+    pub async fn browse(&mut self, session: &mut Session, target: Option<&str>) -> Result<Value> {
         let mut next = None;
         let mut depth = self.folders.len();
         if let Some(id) = target {
@@ -172,7 +198,7 @@ impl Drive {
         let mut ids = Vec::new();
         let mut anchors = HashSet::new();
         loop {
-            let page = account.session.call("GET", &path, None).await?;
+            let page = session.call("GET", &path, None).await?;
             ids.extend(value::<Vec<String>>(&page["LinkIDs"])?);
             if page["More"].as_bool() != Some(true) {
                 break;
@@ -183,13 +209,10 @@ impl Drive {
             }
             path = format!("{base}?AnchorID={}", component(anchor));
         }
-        let entries = self.details(account, &ids).await?;
+        let entries = self.details(session, &ids).await?;
         let items: Vec<_> = entries
             .values()
-            .filter_map(|entry| {
-                let link: Link = value(&entry["Link"]).ok()?;
-                Some(link.item(link.name(&folder.key).ok()))
-            })
+            .filter_map(|entry| listed(entry, &folder.key))
             .collect();
 
         self.entries = entries;
@@ -204,16 +227,15 @@ impl Drive {
         Ok(json!({"id": current.id, "title": current.name, "items": items, "crumbs": crumbs}))
     }
 
-    async fn details(
+    pub(super) async fn details(
         &self,
-        account: &mut Account,
+        session: &mut Session,
         ids: &[String],
     ) -> Result<HashMap<String, Value>> {
         let mut entries = HashMap::new();
         let path = format!("{}/links", self.path());
         for batch in ids.chunks(50) {
-            let mut list = account
-                .session
+            let mut list = session
                 .call("POST", &path, Some(&json!({"LinkIDs": batch})))
                 .await?;
             for entry in list["Links"].take().as_array_mut().ok_or(DATA)?.drain(..) {
@@ -286,7 +308,7 @@ impl Drive {
             }
             page += 1;
         }
-        let entries = self.details(account, &ids).await?;
+        let entries = self.details(&mut account.session, &ids).await?;
 
         // Trash is flat, but a name is encrypted to its immediate parent.
         // Resolve just the ancestors needed by this listing, in batched levels.
@@ -296,7 +318,7 @@ impl Drive {
         let mut seen = HashSet::from([root.id.clone()]);
         while !next.is_empty() {
             next.retain(|id| seen.insert(id.clone()));
-            let round = self.details(account, &next).await?;
+            let round = self.details(&mut account.session, &next).await?;
             next = parents(&round);
             ancestors.extend(round);
         }

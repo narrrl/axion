@@ -1,5 +1,7 @@
 mod account;
 mod drive;
+mod public;
+mod sharing;
 mod transfer;
 
 use std::cell::RefCell;
@@ -13,12 +15,15 @@ use crate::api::{DATA, Error, Result, field, js_json};
 
 use self::account::{Account, Pending};
 use self::drive::Drive;
+use self::public::Visitor;
 
 #[derive(Default)]
 struct Client {
     pending: Option<Pending>,
     account: Option<Account>,
     drive: Option<Drive>,
+    /// Set instead of an account on a public link page.
+    visitor: Option<Visitor>,
 }
 
 thread_local! {
@@ -55,8 +60,12 @@ impl Client {
                 .map_err(|_| DATA)?
                 .dyn_into()
                 .map_err(|_| DATA)?;
+            if let Some(visitor) = self.visitor.as_mut() {
+                return Ok(visitor.download(&id, &write).await?.into());
+            }
             let (drive, account) = self.drive_and_account().await?;
-            return Ok(drive.download(account, &id, &write).await?.into());
+            let fetched = drive.download(&mut account.session, &id, &write).await?;
+            return Ok(fetched.verify(account).await?.into());
         }
         let payload = JSON::stringify(&payload)
             .map_err(|_| DATA)?
@@ -64,7 +73,31 @@ impl Client {
             .ok_or(DATA)?;
         let payload = zeroize::Zeroizing::new(payload);
         let mut data: Value = serde_json::from_str(&payload)?;
+        if let Some(visitor) = self.visitor.as_mut() {
+            return match command {
+                "browse" => js_json(&visitor.browse(data["id"].as_str()).await?),
+                _ => Err(DATA),
+            };
+        }
         match command {
+            "publicOpen" => {
+                if self.pending.is_some() || self.account.is_some() {
+                    return Err(DATA);
+                }
+                let password = match data["password"].take() {
+                    Value::String(password) => zeroize::Zeroizing::new(password),
+                    _ => return Err(DATA),
+                };
+                let mut visitor = Visitor::open(
+                    field(&data, "token")?,
+                    &password,
+                    data["modulusKey"].as_str(),
+                )
+                .await?;
+                let listing = visitor.browse(None).await?;
+                self.visitor = Some(visitor);
+                js_json(&listing)
+            }
             "login" => {
                 if self.pending.is_some() || self.account.is_some() {
                     return Err(Error::Message("Sign out before starting another sign-in."));
@@ -124,7 +157,23 @@ impl Client {
             command => {
                 let (drive, account) = self.drive_and_account().await?;
                 match command {
-                    "browse" => js_json(&drive.browse(account, data["id"].as_str()).await?),
+                    "browse" => js_json(
+                        &drive
+                            .browse(&mut account.session, data["id"].as_str())
+                            .await?,
+                    ),
+                    "link" => js_json(&drive.public_link(account, field(&data, "id")?).await?),
+                    "linkCreate" => js_json(
+                        &drive
+                            .create_public_link(account, field(&data, "id")?)
+                            .await?,
+                    ),
+                    "linkDelete" => {
+                        drive
+                            .delete_public_link(account, field(&data, "id")?)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
                     "trash" => js_json(&drive.trash(account).await?),
                     "mkdir" => {
                         drive.mkdir(account, field(&data, "name")?).await?;

@@ -80,9 +80,24 @@ impl Session {
         })
     }
 
+    /// A public link visitor's session. It has no refresh token; the
+    /// visitor opens the link again instead.
+    pub fn anonymous(json: &Value) -> Result<Self> {
+        Ok(Self {
+            uid: field(json, "UID")?.to_owned(),
+            access: Zeroizing::new(field(json, "AccessToken")?.to_owned()),
+            refresh: Zeroizing::default(),
+        })
+    }
+
     pub async fn call(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
         let response = json_request(method, path, body, Some(&self.uid), Some(&self.access)).await;
         if response.as_ref().is_err_and(|error| error.status(401)) {
+            if self.refresh.is_empty() {
+                return Err(Error::Message(
+                    "This link’s session ended. Reload the page to open it again.",
+                ));
+            }
             let refreshed = json_request(
                 "POST",
                 "/auth/v4/refresh",

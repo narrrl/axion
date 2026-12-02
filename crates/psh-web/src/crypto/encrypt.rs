@@ -398,3 +398,46 @@ impl RecipientOp for EncryptSignOp<'_> {
         builder.to_armored_string(&mut rng, ArmorOptions::default())
     }
 }
+
+/// The crypto payload `volumes/{vid}/shares` needs to create a standard
+/// share on a node, and the unsent share passphrase session key that a
+/// public link wraps under its password.
+pub struct StandardShareMaterial {
+    pub share_key_armored: String,
+    /// The share passphrase encrypted to both the node key and the address
+    /// key.
+    pub share_passphrase: String,
+    pub share_passphrase_signature: String,
+    /// The node passphrase's session key, encrypted to the share key.
+    pub passphrase_key_packet: String,
+    /// The node name's session key, encrypted to the share key.
+    pub name_key_packet: String,
+    pub share_session_key: super::content::ContentKey,
+}
+
+/// Build a standard share over a node, as the SDK's
+/// `build_standard_share_material` and the web client's
+/// `generateShareKeys` do.
+pub fn build_standard_share_material(
+    node_key: &PrivateKey,
+    node_passphrase_session_key: &super::content::ContentKey,
+    node_name_session_key: &super::content::ContentKey,
+    address_key: &PrivateKey,
+) -> Result<StandardShareMaterial, CryptoError> {
+    let generated = generate_node_key()?;
+    let share_session_key = super::content::ContentKey::generate();
+    let share_passphrase =
+        share_session_key.encrypt_message_to(&[node_key, address_key], &generated.passphrase)?;
+    let share_passphrase_signature = address_key.sign_detached(&generated.passphrase)?;
+    let passphrase_key_packet =
+        BASE64.encode(node_passphrase_session_key.to_packet(&generated.key)?);
+    let name_key_packet = BASE64.encode(node_name_session_key.to_packet(&generated.key)?);
+    Ok(StandardShareMaterial {
+        share_key_armored: generated.locked_armored,
+        share_passphrase,
+        share_passphrase_signature,
+        passphrase_key_packet,
+        name_key_packet,
+        share_session_key,
+    })
+}

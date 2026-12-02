@@ -39,15 +39,17 @@ as native clients. Reloading the page starts a fresh browser session.
 3. **Account.** Add a profile and storage view with authenticator status,
    display-name editing, and sign-out. The operator CLI provisions accounts
    and manages authenticator enrollment.
-4. **Next milestones.** Move browser transport support and shared crypto
-   into the SDK, then add shared items and links,
-   Photos and devices. Account security work needs SDK and API design for
+4. **Public links.** Make, show and remove a view-only link on any item
+   (see [Public links](#public-links)); open any link in the browser.
+5. **Next milestones.** Move browser transport support and shared crypto
+   into the SDK, then add sharing with other users, custom link passwords
+   and expiry, Photos and devices. Account security work needs SDK and API design for
    password changes that preserve keys, authenticator enrollment, and session
    management.
 
 The browser client currently uses the normal block upload path for every
 file, including empty files. The browser searches the current listing by
-name. Public links, sharing, and Photos have separate SDK/API flows.
+name. Sharing with other users and Photos have separate SDK/API flows.
 
 ## Downloads
 
@@ -65,6 +67,33 @@ download needs about one block of memory whatever the file size:
    a normal download. Failed downloads are deleted at once, finished ones
    after an hour. The browser's storage quota for the origin limits the size.
 3. **Memory**, only where neither exists, with a 512 MiB limit.
+
+## Public links
+
+An item's menu has **Create public link**. The worker shares the item
+(a standard share whose passphrase is encrypted to the node and the
+owner's address key) and adds a view-only link with a random 12-character
+password, sealed the way the SDK's `create_public_link` seals it: the
+share's session key wrapped under the bcrypt-derived password, the
+password encrypted to the owner's address key, and an SRP verifier. The
+URL is `<instance>/urls/{token}#{password}`. Items with a link carry a
+**Link** badge; **Public link** shows the URL again, read back from the
+stored password, and **Remove link** deletes the link and the share, unless
+members added from another client still use it.
+
+The link opens `/urls/{token}`, a page of its own. It reads the password
+from the URL fragment, which the browser never sends, runs the SRP
+handshake on `drive/urls/{token}`, unlocks the share key and lists the
+shared folder or file through `drive/unauth/`. Downloads use the same
+sinks as the app. As in the SDK's public link client, a visitor cannot
+look up the owner's public keys, so block hashes are checked but the
+manifest signature only when the file was uploaded anonymously. The
+anonymous session lasts an hour; reload the page to continue after that.
+Links with a custom password are listed but cannot be opened on this page
+yet, and the page cannot upload to an editable link.
+
+Links made here open in the SDK, and links made through the SDK open
+here.
 
 ## Crypto provenance
 

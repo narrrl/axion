@@ -12,6 +12,7 @@ use crate::crypto::{self, PrivateKey};
 pub struct Pending {
     session: Session,
     password: Zeroizing<String>,
+    trusted_modulus: Vec<String>,
     pub totp: bool,
 }
 
@@ -24,6 +25,10 @@ pub struct Address {
 
 pub struct Account {
     pub session: Session,
+    /// The instance's own SRP modulus signer, if it has one, trusted besides
+    /// Proton's key. Public link passwords are sealed against the same
+    /// modulus as sign-in.
+    pub trusted_modulus: Vec<String>,
     pub addresses: Vec<Address>,
     pub primary: usize,
     username: String,
@@ -98,6 +103,7 @@ impl Pending {
         Ok(Self {
             session: Session::from_json(&auth)?,
             password,
+            trusted_modulus: trusted,
             totp: auth["2FA"]["TOTP"].as_u64() == Some(1),
         })
     }
@@ -131,6 +137,7 @@ impl Pending {
         match result {
             Ok((addresses, primary, user)) => Ok(Account {
                 session: self.session,
+                trusted_modulus: self.trusted_modulus,
                 addresses,
                 primary,
                 totp: self.totp,

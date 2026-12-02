@@ -9,13 +9,17 @@
 use std::io::Cursor;
 
 use bytes::Bytes;
+use pgp::armor::Dearmor;
 use pgp::composed::{MessageBuilder, PlainSessionKey, RawSessionKey};
 use pgp::crypto::aead::{AeadAlgorithm, ChunkSize};
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{
     Packet, PacketParser, PacketTrait, PublicKeyEncryptedSessionKey, SymEncryptedProtectedData,
+    SymKeyEncryptedSessionKey,
 };
-use pgp::types::{DecryptionKey, EncryptionKey, EskType, PkeskVersion, Seipdv1ReadMode};
+use pgp::types::{
+    DecryptionKey, EncryptionKey, EskType, Password, PkeskVersion, Seipdv1ReadMode, StringToKey,
+};
 
 use super::encrypt::{RecipientOp, recipient_encryption_key};
 use super::errors::CryptoError;
@@ -121,6 +125,59 @@ impl ContentKey {
         Ok(out)
     }
 
+    /// Encrypt `data` under this session key as one armored message that
+    /// every key in `recipients` can open: one PKESK per recipient, then the
+    /// data packet. Used for a share passphrase readable by both the node key
+    /// and the owner's address key.
+    pub fn encrypt_message_to(
+        &self,
+        recipients: &[&PrivateKey],
+        data: &[u8],
+    ) -> Result<String, CryptoError> {
+        if recipients.is_empty() {
+            return Err(CryptoError::Encrypt(
+                "encrypt_message_to needs at least one recipient".into(),
+            ));
+        }
+        let mut message = Vec::new();
+        for recipient in recipients {
+            message.extend_from_slice(&self.to_packet(recipient)?);
+        }
+        message.extend_from_slice(&self.encrypt_block(data)?);
+        let mut out = Vec::new();
+        pgp::armor::write(
+            &RawPackets(&message),
+            pgp::armor::BlockType::Message,
+            &mut out,
+            None,
+            true,
+        )
+        .map_err(|e| CryptoError::Encrypt(format!("armor message: {e}")))?;
+        String::from_utf8(out)
+            .map_err(|e| CryptoError::Encrypt(format!("armored message is not utf8: {e}")))
+    }
+
+    /// Encrypt this session key under a password as a v4 SKESK packet, the
+    /// public link's `SharePassphraseKeyPacket`. The S2K parameters travel in
+    /// the packet.
+    pub fn encrypt_with_password(&self, password: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let (sym_alg, key) = self.session_parts()?;
+        let mut rng = rand_08::thread_rng();
+        let s2k = StringToKey::new_default(&mut rng);
+        let skesk = SymKeyEncryptedSessionKey::encrypt_v4(
+            &Password::from(password),
+            &RawSessionKey::from(key),
+            s2k,
+            sym_alg,
+        )
+        .map_err(|e| CryptoError::Encrypt(format!("skesk encrypt: {e}")))?;
+        let mut out = Vec::new();
+        skesk
+            .to_writer_with_header(&mut out)
+            .map_err(|e| CryptoError::Encrypt(format!("serialize skesk: {e}")))?;
+        Ok(out)
+    }
+
     pub fn export(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, CryptoError> {
         let (_, key) = self.session_parts()?;
         Ok(zeroize::Zeroizing::new(key.to_vec()))
@@ -201,6 +258,20 @@ impl ContentKey {
 }
 
 impl PrivateKey {
+    /// The session key of an armored message addressed to this key, read
+    /// from its leading PKESK. Sharing a node re-encrypts the node's
+    /// passphrase and name session keys to the new share key.
+    pub fn recover_message_session_key(
+        &self,
+        armored_message: &str,
+    ) -> Result<ContentKey, CryptoError> {
+        let mut raw = Vec::new();
+        let mut dearmor = Dearmor::new(Cursor::new(armored_message.as_bytes()));
+        std::io::Read::read_to_end(&mut dearmor, &mut raw)
+            .map_err(|e| CryptoError::Parse(format!("de-armor message: {e}")))?;
+        self.decrypt_content_key(&raw)
+    }
+
     /// Decrypt a content-key packet — a bare PKESK addressed to this node key.
     ///
     /// Mirrors C# `nodeKey.DecryptSessionKey(contentKeyPacket.Span)`. The PKESK
@@ -250,6 +321,20 @@ impl PrivateKey {
             }
         }
         Err(last_err)
+    }
+}
+
+/// Already serialized packets, for armoring.
+struct RawPackets<'a>(&'a [u8]);
+
+impl pgp::ser::Serialize for RawPackets<'_> {
+    fn to_writer<W: std::io::Write>(&self, writer: &mut W) -> pgp::errors::Result<()> {
+        writer.write_all(self.0)?;
+        Ok(())
+    }
+
+    fn write_len(&self) -> usize {
+        self.0.len()
     }
 }
 
