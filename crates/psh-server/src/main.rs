@@ -90,6 +90,12 @@ enum UserCommand {
     },
     /// List accounts.
     List,
+    /// Change the storage quota for an existing account.
+    Quota {
+        username: String,
+        /// New quota, e.g. "100 GiB" or "0 B" to block new storage.
+        quota: String,
+    },
     /// Delete an account and everything it owns.
     Delete {
         username: String,
@@ -193,6 +199,14 @@ fn init_logging(config: &Config, serving: bool) -> anyhow::Result<Option<Telemet
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
+    if config.metrics.dashboard
+        && config
+            .metrics
+            .listen
+            .is_none_or(|addr| !addr.ip().is_loopback())
+    {
+        bail!("metrics.dashboard requires a loopback metrics.listen address");
+    }
     let services = Services::open(&config).await?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -328,6 +342,11 @@ async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
                     if user.disabled { "  disabled" } else { "" },
                 );
             }
+        }
+        UserCommand::Quota { username, quota } => {
+            let bytes = size::parse(&quota).map_err(anyhow::Error::msg)?;
+            admin.set_quota(&username, bytes).await?;
+            println!("set quota for {username} to {}", size::format(bytes));
         }
         UserCommand::Delete { username, yes } => {
             if !yes && !confirm(&format!("Delete {username} and all of its data?"))? {

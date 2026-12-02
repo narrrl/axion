@@ -57,6 +57,9 @@ pub struct Services {
     pub moduli: psh_srp::Moduli,
     /// Whether the metrics listener also serves `/faults`.
     fault_control: bool,
+    dashboard: bool,
+    started: std::time::Instant,
+    web: crate::web::Assets,
     public_url: Option<Arc<str>>,
 }
 
@@ -159,6 +162,9 @@ impl Services {
             metrics: Metrics::default(),
             faults,
             fault_control: config.metrics.fault_control,
+            dashboard: config.metrics.dashboard,
+            started: std::time::Instant::now(),
+            web: crate::web::Assets::load(config.server.web_assets.as_deref())?,
             public_url: config.server.public_url.as_deref().map(Arc::from),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
                 .with_moduli(moduli.clone()),
@@ -187,6 +193,10 @@ impl Services {
             metrics: self.metrics.clone(),
             faults: self.faults.clone(),
         })
+        .merge(crate::web::routes(
+            self.web.clone(),
+            self.moduli.current().signer(),
+        ))
     }
 
     /// `/metrics`, and `/faults` if `metrics.fault_control` is on, for the
@@ -197,8 +207,18 @@ impl Services {
             Some(self.diagnostics.clone()),
             ServerInfo::default(),
         );
-        if self.fault_control {
+        let router = if self.fault_control {
             router.merge(crate::ops::fault_routes(self.faults.clone()))
+        } else {
+            router
+        };
+        if self.dashboard {
+            router.merge(crate::dashboard::routes(
+                self.metrics.clone(),
+                self.diagnostics.clone(),
+                self.faults.clone(),
+                self.started,
+            ))
         } else {
             router
         }
@@ -290,6 +310,12 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
 /// Serve `/metrics` on its own listener until [`Running::stop`]. Keep it off
 /// the public API port: it describes the whole instance.
 pub async fn spawn_metrics(services: &Services, listen: SocketAddr) -> std::io::Result<Running> {
+    if services.dashboard && !listen.ip().is_loopback() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "metrics.dashboard requires a loopback metrics.listen address",
+        ));
+    }
     let listener = TcpListener::bind(listen).await?;
     let (shutdown, stopped) = tokio::sync::watch::channel(false);
     let running = serve(services.metrics_router(), listener, shutdown, stopped)?;

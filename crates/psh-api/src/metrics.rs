@@ -21,6 +21,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use psh_domain::services::diagnostics::DiagnosticsService;
+use serde::Serialize;
 
 use crate::state::ServerInfo;
 
@@ -60,6 +61,28 @@ struct Histogram {
     buckets: [u64; BUCKETS.len()],
     count: u64,
     sum: f64,
+}
+
+/// Cumulative measurements from the in-process registry.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Traffic {
+    pub requests: u64,
+    pub server_errors: u64,
+    pub duration_seconds: f64,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+    pub routes: Vec<RouteTraffic>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTraffic {
+    pub route: String,
+    pub requests: u64,
+    pub server_errors: u64,
+    /// Upper bound of the bucket containing p95, or null above the last bound.
+    pub p95_seconds: Option<f64>,
 }
 
 /// One finished request, as the request log sees it.
@@ -117,6 +140,46 @@ impl Metrics {
                 .entry(observation.route.to_owned())
                 .or_default() += bytes;
         }
+    }
+
+    pub fn snapshot(&self) -> Traffic {
+        let registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut errors = BTreeMap::<&str, u64>::new();
+        for (key, &count) in &registry.requests {
+            if (500..600).contains(&key.status) {
+                *errors.entry(&key.route).or_default() += count;
+            }
+        }
+        let mut traffic = Traffic {
+            server_errors: errors.values().sum(),
+            request_bytes: registry.request_bytes.values().sum(),
+            response_bytes: registry.response_bytes.values().sum(),
+            ..Traffic::default()
+        };
+        for (route, histogram) in &registry.latency {
+            traffic.requests += histogram.count;
+            traffic.duration_seconds += histogram.sum;
+            let threshold = histogram.count - histogram.count / 20;
+            let mut cumulative = 0;
+            let p95_seconds =
+                BUCKETS
+                    .into_iter()
+                    .zip(histogram.buckets)
+                    .find_map(|(bound, count)| {
+                        cumulative += count;
+                        (cumulative >= threshold).then_some(bound)
+                    });
+            traffic.routes.push(RouteTraffic {
+                route: route.clone(),
+                requests: histogram.count,
+                server_errors: errors.get(route.as_str()).copied().unwrap_or(0),
+                p95_seconds,
+            });
+        }
+        traffic
+            .routes
+            .sort_by_key(|route| std::cmp::Reverse(route.requests));
+        traffic
     }
 
     /// The request metrics in the Prometheus text format.

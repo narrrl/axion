@@ -33,6 +33,9 @@ pub struct ServerConfig {
     /// handed to clients are built from it. Unset, they follow each request's `Host` and
     /// `X-Forwarded-Proto` headers, which suits a single reverse proxy.
     pub public_url: Option<String>,
+    /// wasm-bindgen assets for the browser client. Defaults to target/web when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_assets: Option<PathBuf>,
     /// How long in-flight requests get to finish on shutdown.
     #[serde(with = "humantime_serde")]
     pub shutdown_grace: Duration,
@@ -231,6 +234,8 @@ pub struct MetricsConfig {
     /// authentication: only turn it on for a test instance whose metrics
     /// address nobody else can reach.
     pub fault_control: bool,
+    /// Serve the read-only operator dashboard on a loopback metrics listener.
+    pub dashboard: bool,
 }
 
 /// Fault injection, for testing apps against a slow or failing server.
@@ -390,6 +395,7 @@ impl Default for ServerConfig {
         Self {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             public_url: None,
+            web_assets: None,
             shutdown_grace: Duration::from_secs(10),
         }
     }

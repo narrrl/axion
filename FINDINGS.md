@@ -349,3 +349,29 @@ text on both backends, with these limits:
 - SQLite-only syntax that PostgreSQL refuses: `INSERT OR IGNORE`,
   `a IS NOT ?` (null-safe comparison; `IS DISTINCT FROM` works in both),
   `GROUP BY` an output alias that shadows a column, and `rowid`.
+
+## Browser SDK portability
+
+- The published Rust SDK's reqwest client builder, Send futures and Tokio
+  task APIs are native assumptions. A browser SDK needs Fetch, browser timers,
+  and local async tasks. A separately buildable crypto crate would let the
+  browser and native SDK share the same implementation in the meantime.
+- rPGP 0.21's `wasm` feature is needed even with Web Crypto-backed randomness
+  enabled. Its key and signature builders read the clock, which traps through
+  `std::time::SystemTime` on `wasm32-unknown-unknown`.
+- Browser storage requests can use the same-origin `/storage/blocks/` path
+  from each advertised grant. This lets browser users reach a LAN or proxy
+  origin even when `server.public_url` advertises a different host.
+- Generating node keys unlocked, signing them, and locking only the serialized
+  copy avoids repeated OpenPGP S2K derivations during creation. The browser
+  keeps the original key in memory and sends the locked copy through the
+  same wire fields.
+
+## Operator diagnostics
+
+- PostgreSQL's default READ COMMITTED isolation gives each statement its own
+  snapshot. Use a read-only REPEATABLE READ transaction when comparing
+  diagnostics counters assembled from several queries.
+- Clients see an operator quota change through their ordinary account quota
+  read. Updates share the write lock with block reservations, so a client
+  cannot reserve new blocks against the old quota after the change commits.

@@ -1,0 +1,176 @@
+const $ = id => document.getElementById(id);
+const show = (id, shown) => { $(id).hidden = !shown; };
+const text = (id, value) => { $(id).textContent = value; };
+const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+const cadence = 5_000;
+const windowSeconds = 120;
+
+let previous;
+let history = [];
+
+function bytes(value) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${number.format(value)} ${units[unit]}`;
+}
+
+function duration(seconds) {
+  if (seconds < 1) return `${number.format(seconds * 1000)} ms`;
+  return `${number.format(seconds)} s`;
+}
+
+function uptime(seconds) {
+  if (seconds < 60) return `${Math.floor(seconds)}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ${minutes % 60}m` : `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+async function get(path) {
+  const result = await fetch(path, { signal: AbortSignal.timeout(10_000) });
+  if (!result.ok) throw new Error(`HTTP ${result.status}`);
+  return result.json();
+}
+
+function draw() {
+  const canvas = $("history");
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  const css = getComputedStyle(canvas);
+  const colors = {
+    line: css.getPropertyValue("--line"),
+    ink: css.getPropertyValue("--muted"),
+    accent: css.getPropertyValue("--accent"),
+  };
+  const max = Math.max(1, ...history.map(sample => sample.rate));
+  const top = 14;
+  const bottom = height - 19;
+  const left = Math.min(60, width / 4);
+  const right = width - 8;
+  const span = right - left;
+  ctx.font = "11px system-ui";
+  ctx.textAlign = "right";
+  for (const fraction of [0, .5, 1]) {
+    const y = bottom - (bottom - top) * fraction;
+    ctx.strokeStyle = colors.line;
+    ctx.beginPath();
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+    ctx.stroke();
+    ctx.fillStyle = colors.ink;
+    ctx.fillText(number.format(max * fraction), left - 7, y + 4);
+  }
+  ctx.fillText("Now", right, height - 3);
+  ctx.textAlign = "left";
+  ctx.fillText("2 min ago", left, height - 3);
+  if (!history.length) return;
+  const now = history.at(-1).time;
+  ctx.strokeStyle = colors.accent;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  history.forEach(({ time: at, rate }, index) => {
+    const x = right - span * (now - at) / windowSeconds;
+    const y = bottom - (bottom - top) * rate / max;
+    if (index) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+    if (history.length === 1) ctx.lineTo(x - 2, y);
+  });
+  ctx.stroke();
+}
+
+function renderRoutes(routes) {
+  const rows = document.createDocumentFragment();
+  for (const route of routes) {
+    const row = rows.appendChild(document.createElement("tr"));
+    row.insertCell().textContent = route.route;
+    row.insertCell().textContent = number.format(route.requests);
+    row.insertCell().textContent = route.p95Seconds == null ? "> 10 s" : `≤ ${duration(route.p95Seconds)}`;
+    row.insertCell().textContent = number.format(route.serverErrors);
+  }
+  $("route-rows").replaceChildren(rows);
+  show("routes", routes.length > 0);
+  show("routes-empty", routes.length === 0);
+}
+
+async function traffic() {
+  try {
+    const next = await get("/admin/traffic");
+    const elapsed = next.uptimeSeconds - (previous?.uptimeSeconds ?? next.uptimeSeconds);
+    if (elapsed > 0 && next.requests >= previous.requests) {
+      const requests = next.requests - previous.requests;
+      const rate = requests / elapsed;
+      text("rate", number.format(rate));
+      text("latency", requests ? duration(Math.max(0, next.durationSeconds - previous.durationSeconds) / requests) : "—");
+      text("errors", requests ? `${number.format(100 * (next.serverErrors - previous.serverErrors) / requests)}%` : "—");
+      const incoming = bytes((next.requestBytes - previous.requestBytes) / elapsed);
+      const outgoing = bytes((next.responseBytes - previous.responseBytes) / elapsed);
+      text("throughput", `${incoming}/s · ${outgoing}/s`);
+      history.push({ time: next.uptimeSeconds, rate });
+      history = history.filter(sample => next.uptimeSeconds - sample.time <= windowSeconds);
+    } else {
+      history = [];
+      for (const id of ["rate", "latency", "errors", "throughput"]) text(id, "—");
+    }
+    previous = next;
+    text("build", `Version ${next.version} · Up ${uptime(next.uptimeSeconds)}`);
+    text("traffic-status", `Sampled at ${time.format(new Date())}`);
+    show("faults", next.faultsActive);
+    renderRoutes(next.routes);
+    draw();
+  } catch {
+    text("traffic-status", "Traffic unavailable. Retrying…");
+    previous = undefined;
+  } finally {
+    setTimeout(traffic, cadence);
+  }
+}
+
+async function diagnostics() {
+  $("refresh").disabled = true;
+  text("system-status", "Reading database…");
+  try {
+    const data = await get("/admin/diagnostics");
+    const counters = data.counters;
+    const used = counters["quota.used_bytes"];
+    const limit = counters["quota.limit_bytes"];
+    text("database", data.database);
+    text("schema", number.format(data.schemaVersion));
+    text("users", number.format(counters.users));
+    text("sessions", number.format(counters["sessions.live"]));
+    text("orphans", number.format(counters.orphan_blobs));
+    text("quota-label", `${bytes(used)} used of ${bytes(limit)} allocated`);
+    text("quota-full", `${number.format(counters["quota.accounts_at_limit"])} at or above quota`);
+    $("quota-bar").value = limit ? Math.min(used / limit, 1) : Number(used > 0);
+    const rows = document.createDocumentFragment();
+    for (const [label, value] of Object.entries(counters)) {
+      const row = rows.appendChild(document.createElement("div"));
+      row.appendChild(document.createElement("dt")).textContent = label;
+      row.appendChild(document.createElement("dd")).textContent = number.format(value);
+    }
+    $("counters").replaceChildren(rows);
+    show("system", true);
+    text("system-status", `Sampled at ${time.format(new Date(data.sampledAt * 1000))}`);
+  } catch {
+    text("system-status", "Database snapshot unavailable. Refresh to try again.");
+    show("system", false);
+  } finally {
+    $("refresh").disabled = false;
+  }
+}
+
+$("refresh").addEventListener("click", diagnostics);
+new ResizeObserver(draw).observe($("history"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+traffic();
+diagnostics();

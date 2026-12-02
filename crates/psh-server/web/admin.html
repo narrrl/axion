@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Drive administration</title>
+  <link rel="icon" href="/admin/drive.svg">
+  <link rel="stylesheet" href="/admin/style.css">
+  <script type="module" src="/admin/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <img src="/admin/drive.svg" width="46" height="46" alt="">
+    <div><h1>Drive administration</h1><p id="build"></p></div>
+    <a class="button" href="/metrics">Prometheus</a>
+  </header>
+  <main>
+    <p id="faults" class="notice" role="status" hidden>Fault injection is active.</p>
+    <section aria-labelledby="traffic-title">
+      <div class="section-title"><h2 id="traffic-title">Live traffic</h2><p id="traffic-status" role="status">Connecting…</p></div>
+      <dl class="stats">
+        <div><dt>Requests / second</dt><dd id="rate">—</dd></div>
+        <div><dt>Mean latency</dt><dd id="latency">—</dd></div>
+        <div><dt>HTTP 5xx</dt><dd id="errors">—</dd></div>
+        <div><dt>Traffic in / out</dt><dd id="throughput">—</dd></div>
+      </dl>
+      <div class="panel chart">
+        <h3 id="chart-title">Request rate</h3>
+        <p id="chart-label">Requests / second over the last 2 minutes</p>
+        <canvas id="history" role="img" aria-labelledby="chart-title chart-label"></canvas>
+      </div>
+    </section>
+    <div class="columns">
+      <section class="panel" aria-labelledby="routes-title">
+        <div class="section-title"><h2 id="routes-title">API routes</h2><p>Since startup</p></div>
+        <p id="routes-empty">Waiting for API traffic…</p>
+        <div class="table-wrap">
+          <table id="routes" hidden>
+            <thead><tr><th scope="col">Route</th><th scope="col">Requests</th><th scope="col">P95</th><th scope="col">5xx</th></tr></thead>
+            <tbody id="route-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="system-title">
+        <div class="section-title"><h2 id="system-title">System snapshot</h2><button id="refresh" type="button">Refresh</button></div>
+        <p id="system-status" role="status">Reading database…</p>
+        <div id="system" hidden>
+          <dl class="system-rows">
+            <div><dt>Database</dt><dd id="database"></dd></div>
+            <div><dt>Schema version</dt><dd id="schema"></dd></div>
+            <div><dt>Accounts</dt><dd id="users"></dd></div>
+            <div><dt>Active sessions</dt><dd id="sessions"></dd></div>
+            <div><dt>Pending blob cleanup</dt><dd id="orphans"></dd></div>
+          </dl>
+          <h3>Account quotas</h3>
+          <p id="quota-label"></p>
+          <progress id="quota-bar" value="0" max="1" aria-labelledby="quota-label"></progress>
+          <p id="quota-full"></p>
+          <details>
+            <summary>All system counters</summary>
+            <dl class="system-rows" id="counters"></dl>
+          </details>
+          <a class="button" href="/admin/diagnostics" download="psh-system-snapshot.json">Download snapshot</a>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

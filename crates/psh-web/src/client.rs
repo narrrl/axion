@@ -1,0 +1,155 @@
+mod account;
+mod drive;
+mod transfer;
+
+use std::cell::RefCell;
+
+use js_sys::{JSON, Reflect};
+use serde_json::{Value, json};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+use web_sys::File;
+
+use crate::api::{DATA, Error, Result, field, js_json};
+
+use self::account::{Account, Pending};
+use self::drive::Drive;
+
+#[derive(Default)]
+struct Client {
+    pending: Option<Pending>,
+    account: Option<Account>,
+    drive: Option<Drive>,
+}
+
+thread_local! {
+    static CLIENT: RefCell<Option<Client>> = RefCell::new(Some(Client::default()));
+}
+
+/// The worker serializes commands. Only view data and finished download blobs
+/// go back to the page. Tokens and unlocked keys stay in the worker.
+#[wasm_bindgen]
+pub async fn execute(command: String, payload: JsValue) -> std::result::Result<JsValue, JsValue> {
+    let mut client = CLIENT
+        .with_borrow_mut(Option::take)
+        .ok_or_else(|| JsValue::from_str("Wait for the current operation to finish."))?;
+    let result = client.execute(&command, payload).await;
+    CLIENT.with_borrow_mut(|current| *current = Some(client));
+    result.map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+impl Client {
+    async fn execute(&mut self, command: &str, payload: JsValue) -> Result<JsValue> {
+        if command == "upload" {
+            let file: File = payload.dyn_into().map_err(|_| DATA)?;
+            let (drive, account) = self.drive_and_account().await?;
+            drive.upload(account, &file).await?;
+            return Ok(JsValue::NULL);
+        }
+        let payload = JSON::stringify(&payload)
+            .map_err(|_| DATA)?
+            .as_string()
+            .ok_or(DATA)?;
+        let payload = zeroize::Zeroizing::new(payload);
+        let mut data: Value = serde_json::from_str(&payload)?;
+        match command {
+            "login" => {
+                if self.pending.is_some() || self.account.is_some() {
+                    return Err(Error::Message("Sign out before starting another sign-in."));
+                }
+                let password = match data["password"].take() {
+                    Value::String(password) => zeroize::Zeroizing::new(password),
+                    _ => return Err(DATA),
+                };
+                let pending = Pending::begin(
+                    field(&data, "username")?,
+                    password,
+                    data["modulusKey"].as_str(),
+                )
+                .await?;
+                if pending.totp {
+                    self.pending = Some(pending);
+                    return js_json(&json!({"totp": true}));
+                }
+                self.account = Some(pending.unlock().await?);
+                js_json(&self.account.as_ref().ok_or(DATA)?.profile())
+            }
+            "totp" => {
+                let pending = self
+                    .pending
+                    .take()
+                    .ok_or(Error::Message("Start sign-in again."))?;
+                let pending = pending.second_factor(field(&data, "code")?).await?;
+                self.account = Some(pending.unlock().await?);
+                js_json(&self.account.as_ref().ok_or(DATA)?.profile())
+            }
+            "logout" => {
+                self.drive = None;
+                if let Some(mut account) = self.account.take() {
+                    account.session.call("DELETE", "/auth/v4", None).await?;
+                }
+                if let Some(pending) = self.pending.take() {
+                    pending.cancel().await;
+                }
+                Ok(JsValue::NULL)
+            }
+            "profile" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                account.set_display_name(field(&data, "name")?).await?;
+                js_json(&account.profile())
+            }
+            "account" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                account.quota().await?;
+                js_json(&account.profile())
+            }
+            command => {
+                let (drive, account) = self.drive_and_account().await?;
+                match command {
+                    "browse" => js_json(&drive.browse(account, data["id"].as_str()).await?),
+                    "trash" => js_json(&drive.trash(account).await?),
+                    "mkdir" => {
+                        drive.mkdir(account, field(&data, "name")?).await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "rename" => {
+                        drive
+                            .rename(account, field(&data, "id")?, field(&data, "name")?)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "remove" | "restore" | "delete" => {
+                        drive
+                            .change_trash(account, command, field(&data, "id")?)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "download" => {
+                        let (name, blob) = drive.download(account, field(&data, "id")?).await?;
+                        let result = js_sys::Object::new();
+                        Reflect::set(&result, &"name".into(), &name.into()).map_err(|_| DATA)?;
+                        Reflect::set(&result, &"blob".into(), &blob).map_err(|_| DATA)?;
+                        Ok(result.into())
+                    }
+                    _ => Err(DATA),
+                }
+            }
+        }
+    }
+
+    async fn drive_and_account(&mut self) -> Result<(&mut Drive, &mut Account)> {
+        let account = self
+            .account
+            .as_mut()
+            .ok_or(Error::Message("Sign in to continue."))?;
+        if self.drive.is_none() {
+            self.drive = Some(Drive::open(account).await?);
+        }
+        Ok((self.drive.as_mut().ok_or(DATA)?, account))
+    }
+}

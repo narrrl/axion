@@ -1,0 +1,406 @@
+use std::collections::{HashMap, HashSet};
+
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+use crate::api::{DATA, Error, Result, array, component, field, value};
+use crate::crypto::{self, PrivateKey};
+
+use super::account::Account;
+
+// The personal volume and link shapes follow psh-wire::drive and upstream
+// PrimaryRootShareResponseDto / LoadLinkDetailsResponseDto.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(super) struct Link {
+    #[serde(rename = "LinkID")]
+    pub id: String,
+    #[serde(rename = "ParentLinkID")]
+    parent: Option<String>,
+    #[serde(rename = "Type")]
+    kind: u8,
+    name: String,
+    name_hash: Option<String>,
+    node_key: String,
+    node_passphrase: String,
+    modify_time: i64,
+}
+
+pub(super) struct Folder {
+    pub id: String,
+    name: String,
+    pub key: PrivateKey,
+    pub hash_key: Zeroizing<Vec<u8>>,
+}
+
+impl Folder {
+    fn open(details: &Value, parent: &PrivateKey, name: String) -> Result<Self> {
+        let link: Link = value(&details["Link"])?;
+        let key = link.unlock(parent)?;
+        let hash_key =
+            Zeroizing::new(key.decrypt_armored_message(field(&details["Folder"], "NodeHashKey")?)?);
+        Ok(Self {
+            id: link.id,
+            name,
+            key,
+            hash_key,
+        })
+    }
+}
+
+impl Link {
+    pub fn unlock(&self, parent: &PrivateKey) -> Result<PrivateKey> {
+        let passphrase = Zeroizing::new(parent.decrypt_armored_message(&self.node_passphrase)?);
+        Ok(PrivateKey::from_armored(&self.node_key, &passphrase)?)
+    }
+
+    pub fn name(&self, parent: &PrivateKey) -> Result<String> {
+        String::from_utf8(parent.decrypt_armored_message(&self.name)?)
+            .map_err(|_| Error::Message("A file name could not be decoded."))
+    }
+
+    fn item(&self, name: Option<String>) -> Value {
+        json!({
+            "id": self.id, "name": name, "folder": self.kind == 1, "modified": self.modify_time,
+        })
+    }
+}
+
+pub struct Drive {
+    pub volume: String,
+    share: String,
+    folders: Vec<Folder>,
+    entries: HashMap<String, Value>,
+}
+
+impl Drive {
+    pub async fn open(account: &mut Account) -> Result<Self> {
+        const ROOT: &str = "/drive/v2/shares/my-files";
+        let data = match account.session.call("GET", ROOT, None).await {
+            Err(error) if error.code(2501) => {
+                let address = account.primary();
+                let material = crypto::build_volume_creation_material(&address.key, "root")?;
+                let body = json!({
+                    "AddressID": address.id, "AddressKeyID": address.key_id,
+                    "ShareKey": material.share_key_armored, "SharePassphrase": material.share_passphrase,
+                    "SharePassphraseSignature": material.share_passphrase_signature,
+                    "FolderName": material.folder_name, "FolderKey": material.folder_key_armored,
+                    "FolderPassphrase": material.folder_passphrase, "FolderHashKey": material.folder_hash_key,
+                    "FolderPassphraseSignature": material.folder_passphrase_signature,
+                });
+                let creation = account
+                    .session
+                    .call("POST", "/drive/volumes", Some(&body))
+                    .await;
+                // Another tab or native client may have created the root.
+                match account.session.call("GET", ROOT, None).await {
+                    Ok(root) => root,
+                    Err(error) => return Err(creation.err().unwrap_or(error)),
+                }
+            }
+            result => result?,
+        };
+        let share = &data["Share"];
+        let share_address = field(share, "AddressID")?;
+        let passphrase_ciphertext = field(share, "Passphrase")?;
+        let signature = field(share, "PassphraseSignature")?;
+        let share_key = account
+            .addresses
+            .iter()
+            .filter(|address| address.id == share_address)
+            .find_map(|address| {
+                let passphrase = Zeroizing::new(
+                    address
+                        .key
+                        .decrypt_armored_message(passphrase_ciphertext)
+                        .ok()?,
+                );
+                address
+                    .key
+                    .verify_detached_signature(signature, &passphrase)
+                    .ok()?;
+                PrivateKey::from_armored(share["Key"].as_str()?, &passphrase).ok()
+            })
+            .ok_or(Error::Message(
+                "The personal Drive key could not be unlocked.",
+            ))?;
+        let root = Folder::open(&data["Link"], &share_key, "My files".into())?;
+        Ok(Self {
+            volume: field(&data["Volume"], "VolumeID")?.into(),
+            share: field(share, "ShareID")?.into(),
+            folders: vec![root],
+            entries: HashMap::new(),
+        })
+    }
+
+    pub(super) fn path(&self) -> String {
+        format!("/drive/v2/volumes/{}", component(&self.volume))
+    }
+
+    pub(super) fn folder(&self) -> &Folder {
+        self.folders.last().expect("Drive always has a root folder")
+    }
+
+    pub(super) fn entry(&self, id: &str) -> Result<(&Value, Link)> {
+        let entry = self.entries.get(id).ok_or(Error::Message(
+            "This item is no longer in the list. Refresh and try again.",
+        ))?;
+        Ok((entry, value(&entry["Link"])?))
+    }
+
+    pub async fn browse(&mut self, account: &mut Account, target: Option<&str>) -> Result<Value> {
+        let mut next = None;
+        let mut depth = self.folders.len();
+        if let Some(id) = target {
+            if let Some(index) = self.folders.iter().position(|folder| folder.id == id) {
+                depth = index + 1;
+            } else {
+                let (entry, link) = self.entry(id)?;
+                let parent = self.folder();
+                if link.kind != 1 || link.parent.as_deref() != Some(&parent.id) {
+                    return Err(DATA);
+                }
+                next = Some(Folder::open(entry, &parent.key, link.name(&parent.key)?)?);
+            }
+        }
+        let folder = next.as_ref().unwrap_or(&self.folders[depth - 1]);
+        let base = format!("{}/folders/{}/children", self.path(), component(&folder.id));
+        let mut path = base.clone();
+        let mut ids = Vec::new();
+        let mut anchors = HashSet::new();
+        loop {
+            let page = account.session.call("GET", &path, None).await?;
+            ids.extend(value::<Vec<String>>(&page["LinkIDs"])?);
+            if page["More"].as_bool() != Some(true) {
+                break;
+            }
+            let anchor = field(&page, "AnchorID")?;
+            if !anchors.insert(anchor.to_owned()) {
+                return Err(DATA);
+            }
+            path = format!("{base}?AnchorID={}", component(anchor));
+        }
+        let entries = self.details(account, &ids).await?;
+        let items: Vec<_> = entries
+            .values()
+            .filter_map(|entry| {
+                let link: Link = value(&entry["Link"]).ok()?;
+                Some(link.item(link.name(&folder.key).ok()))
+            })
+            .collect();
+
+        self.entries = entries;
+        self.folders.truncate(depth);
+        self.folders.extend(next);
+        let crumbs = self
+            .folders
+            .iter()
+            .map(|folder| json!({"id":folder.id, "name": folder.name}))
+            .collect::<Vec<_>>();
+        let current = self.folder();
+        Ok(json!({"id": current.id, "title": current.name, "items": items, "crumbs": crumbs}))
+    }
+
+    async fn details(
+        &self,
+        account: &mut Account,
+        ids: &[String],
+    ) -> Result<HashMap<String, Value>> {
+        let mut entries = HashMap::new();
+        let path = format!("{}/links", self.path());
+        for batch in ids.chunks(50) {
+            let mut list = account
+                .session
+                .call("POST", &path, Some(&json!({"LinkIDs": batch})))
+                .await?;
+            for entry in list["Links"].take().as_array_mut().ok_or(DATA)?.drain(..) {
+                entries.insert(field(&entry["Link"], "LinkID")?.to_owned(), entry);
+            }
+        }
+        Ok(entries)
+    }
+
+    pub async fn mkdir(&self, account: &mut Account, name: &str) -> Result<()> {
+        let parent = self.folder();
+        let signer = account.primary();
+        let (name, hash) = encrypted_name(parent, &signer.key, name)?;
+        let node = crypto::generate_node_key()?;
+        let body = json!({
+            "Name": name, "Hash": hash, "ParentLinkID": parent.id,
+            "NodeKey": node.locked_armored, "NodeHashKey": crypto::generate_node_hash_key(&node.key)?,
+            "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
+            "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
+            "SignatureEmail": signer.email,
+        });
+        account
+            .session
+            .call("POST", &format!("{}/folders", self.path()), Some(&body))
+            .await
+            .map_err(name_error)?;
+        Ok(())
+    }
+
+    pub async fn rename(&self, account: &mut Account, id: &str, name: &str) -> Result<()> {
+        let (_, link) = self.entry(id)?;
+        let parent = self.folder();
+        if link.parent.as_deref() != Some(&parent.id) {
+            return Err(DATA);
+        }
+        let signer = account.primary();
+        let (name, hash) = encrypted_name(parent, &signer.key, name)?;
+        let body = json!({
+            "Name": name, "Hash": hash, "OriginalHash": link.name_hash, "NameSignatureEmail": signer.email,
+        });
+        let path = format!("{}/links/{}/rename", self.path(), component(id));
+        account
+            .session
+            .call("PUT", &path, Some(&body))
+            .await
+            .map_err(name_error)?;
+        Ok(())
+    }
+
+    pub async fn trash(&mut self, account: &mut Account) -> Result<Value> {
+        const PAGE: usize = 100;
+        let mut ids = Vec::new();
+        let mut page = 0;
+        loop {
+            let path = format!(
+                "/drive/volumes/{}/trash?PageSize={PAGE}&Page={page}",
+                component(&self.volume)
+            );
+            let list = account.session.call("GET", &path, None).await?;
+            let mut total = 0;
+            for group in array(&list, "Trash")? {
+                let links: Vec<String> = value(&group["LinkIDs"])?;
+                total += links.len();
+                if group["ShareID"].as_str() == Some(&self.share) {
+                    ids.extend(links);
+                }
+            }
+            if total < PAGE {
+                break;
+            }
+            page += 1;
+        }
+        let entries = self.details(account, &ids).await?;
+
+        // Trash is flat, but a name is encrypted to its immediate parent.
+        // Resolve just the ancestors needed by this listing, in batched levels.
+        let mut ancestors = HashMap::new();
+        let mut next = parents(&entries);
+        let root = &self.folders[0];
+        let mut seen = HashSet::from([root.id.clone()]);
+        while !next.is_empty() {
+            next.retain(|id| seen.insert(id.clone()));
+            let round = self.details(account, &next).await?;
+            next = parents(&round);
+            ancestors.extend(round);
+        }
+        let mut keys = HashMap::from([(root.id.clone(), root.key.clone())]);
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in entries.values() {
+            let link: Link = value(&entry["Link"])?;
+            let name = link
+                .parent
+                .as_deref()
+                .and_then(|id| ancestor_key(id, &ancestors, &mut keys))
+                .and_then(|key| link.name(key).ok());
+            items.push(link.item(name));
+        }
+        self.entries = entries;
+        Ok(json!({"title":"Trash", "items":items, "crumbs":[]}))
+    }
+
+    pub async fn change_trash(&self, account: &mut Account, action: &str, id: &str) -> Result<()> {
+        let (_, link) = self.entry(id)?;
+        let (method, tail) = match action {
+            "remove" if link.parent.as_deref() == Some(&self.folder().id) => {
+                ("POST", "trash_multiple")
+            }
+            "restore" => ("PUT", "trash/restore_multiple"),
+            "delete" => ("POST", "trash/delete_multiple"),
+            _ => return Err(DATA),
+        };
+        let path = format!("{}/{tail}", self.path());
+        let reply = account
+            .session
+            .call(method, &path, Some(&json!({"LinkIDs": [id]})))
+            .await?;
+        let row = array(&reply, "Responses")?
+            .iter()
+            .find(|row| row["LinkID"].as_str() == Some(id))
+            .ok_or(DATA)?;
+        let code = row["Response"]["Code"].as_u64().ok_or(DATA)?;
+        if code != 1000 {
+            return Err(name_error(Error::Api { status: 200, code }));
+        }
+        Ok(())
+    }
+}
+
+fn parents(entries: &HashMap<String, Value>) -> Vec<String> {
+    entries
+        .values()
+        .filter_map(|entry| entry["Link"]["ParentLinkID"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn ancestor_key<'a>(
+    id: &str,
+    ancestors: &HashMap<String, Value>,
+    keys: &'a mut HashMap<String, PrivateKey>,
+) -> Option<&'a PrivateKey> {
+    let mut path = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = id.to_owned();
+    while !keys.contains_key(&current) {
+        if !seen.insert(current.clone()) {
+            return None;
+        }
+        let link: Link = value(&ancestors.get(&current)?["Link"]).ok()?;
+        current = link.parent.clone()?;
+        path.push(link);
+    }
+    for link in path.into_iter().rev() {
+        let key = link.unlock(keys.get(link.parent.as_deref()?)?).ok()?;
+        keys.insert(link.id, key);
+    }
+    keys.get(id)
+}
+
+pub(super) fn encrypted_name(
+    parent: &Folder,
+    signer: &PrivateKey,
+    name: &str,
+) -> Result<(String, String)> {
+    if name.trim().is_empty()
+        || name.len() > 255
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(Error::Message(
+            "Choose a name up to 255 bytes without slashes or control characters.",
+        ));
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(&parent.hash_key).map_err(|_| DATA)?;
+    mac.update(name.as_bytes());
+    Ok((
+        parent
+            .key
+            .encrypt_and_sign(signer, name.as_bytes(), true, false)?,
+        hex::encode(mac.finalize().into_bytes()),
+    ))
+}
+
+pub(super) fn name_error(error: Error) -> Error {
+    if error.code(2500) {
+        Error::Message("An item with that name already exists.")
+    } else {
+        error
+    }
+}

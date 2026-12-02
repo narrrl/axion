@@ -2643,6 +2643,7 @@ dependencies = [
  "elliptic-curve",
  "flate2",
  "generic-array",
+ "getrandom 0.2.17",
  "hex",
  "hkdf 0.12.4",
  "idea",
@@ -2671,6 +2672,7 @@ dependencies = [
  "snafu",
  "subtle",
  "twofish",
+ "web-time",
  "x25519-dalek",
  "zeroize",
 ]
@@ -2996,6 +2998,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",
@@ -3030,6 +3033,34 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "psh-web"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bcrypt",
+ "bytes",
+ "chrono",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.12.1",
+ "js-sys",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "pgp",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "zeroize",
 ]
 
 [[package]]

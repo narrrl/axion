@@ -139,6 +139,16 @@ which generates locally:
 The password is zeroised afterwards. Accounts are single-password
 (`PasswordMode = 1`).
 
+## Browser client
+
+`psh-server` serves the workspace at `/web/` on the API origin.
+`psh-web` compiles to WebAssembly and runs in a dedicated Web Worker.
+SRP, key unlocking, name decryption and file transfers use the browser's
+fetch and randomness APIs and the existing Proton endpoints. The worker
+keeps tokens and unlocked keys in memory and is discarded on sign-out.
+The page receives only the data it needs to render and verified download
+blobs. See [the web plan and setup](WEB.md).
+
 ## Drive tree
 
 A user has one active regular volume. Clients create it themselves on first
@@ -329,6 +339,13 @@ share passphrase and the shared node's passphrase and name
   `psh_faults_injected_total` counts it. `Services::faults` can replace the
   profile while the server runs, which the conformance tests use to sign in
   cleanly first.
+- With `metrics.dashboard = true`, the loopback metrics listener serves a
+  read-only operator dashboard at `/admin/`. Traffic samples read the
+  in-memory request registry. System snapshots reuse the diagnostics store
+  and read aggregate quota from the same database snapshot. Quota writes use
+  the operator CLI and the storage write lock shared with block reservations.
+  See [operator setup](ADMIN.md).
+
 - With `metrics.fault_control = true`, the metrics listener also serves
   `/faults` (`psh-server/src/ops.rs`): `GET` shows the profile in force as
   a `[faults]` table in JSON, `PUT` replaces it (keys left out take their

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Drive · Self-hosted</title>
+  <link rel="icon" href="/web/drive.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/web/app.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <main id="signin" class="signin">
+    <section class="signin-art">
+      <div class="brand"><img src="/web/drive.svg" alt="" width="42" height="42"><span>Drive <small>Self-hosted</small></span></div>
+      <div class="art-center">
+        <div class="orbit"><img src="/web/drive.svg" alt="" width="248" height="248"></div>
+      </div>
+      <div class="art-footer"><span class="dot"></span> End-to-end encrypted</div>
+    </section>
+    <section class="signin-panel" id="content">
+      <div class="signin-inner">
+        <h1 id="signin-title">Sign in to Drive</h1>
+        <p id="signin-description">Use the account created for you on this instance.</p>
+        <form id="login">
+          <label for="username">Username or email</label>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+          <button type="submit" class="primary" id="login-button" disabled>Sign in</button>
+        </form>
+        <form id="totp" hidden>
+          <label for="code">Verification code</label>
+          <input id="code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+          <button type="submit" class="primary" id="totp-button">Verify and sign in</button>
+          <button type="button" class="quiet" id="cancel-login">Back to sign-in</button>
+        </form>
+        <p id="login-error" class="notice" role="alert" hidden></p>
+        <noscript>Enable JavaScript to run the encrypted Drive client.</noscript>
+      </div>
+    </section>
+  </main>
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><img src="/web/drive.svg" alt="" width="42" height="42"><span>Drive <small>Self-hosted</small></span></div>
+      <nav aria-label="Workspace">
+        <button data-view="files" aria-current="page"><span class="icon folder" aria-hidden="true"></span>My files</button>
+        <button data-view="trash"><span class="icon bin" aria-hidden="true"></span>Trash</button>
+        <button data-view="account"><span class="icon person" aria-hidden="true"></span>Account</button>
+      </nav>
+      <section class="sidebar-bottom" aria-label="Storage and session">
+        <label for="quota-meter">Storage</label>
+        <progress id="quota-meter" value="0" max="1"></progress>
+        <span id="quota-label"></span>
+        <button id="logout" class="quiet">Sign out</button>
+      </section>
+    </aside>
+    <main id="drive-content" class="main">
+      <header class="topbar">
+        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Current folder"></nav>
+        <div id="identity" class="identity"><span id="avatar" aria-hidden="true"></span><span id="identity-name"></span></div>
+      </header>
+      <section class="surface" id="explorer" aria-labelledby="page-title">
+        <div class="heading">
+          <div><h1 id="page-title" tabindex="-1">My files</h1><p id="item-count"></p></div>
+          <div class="actions">
+            <button id="refresh" class="outline" aria-label="Refresh" title="Refresh">↻</button>
+            <button id="new-folder" class="outline">New folder</button>
+            <button id="upload" class="primary">Upload files</button>
+            <input id="files" type="file" multiple hidden>
+          </div>
+        </div>
+        <div class="toolbar" id="filterbar">
+          <label class="sr-only" for="filter">Filter this list by name</label>
+          <input type="search" id="filter" placeholder="Filter by name">
+          <span class="privacy"><span class="dot"></span> Browser encryption active</span>
+        </div>
+        <div id="transfer" class="transfer" role="status" hidden><span id="transfer-label"></span><progress id="transfer-progress" max="1"></progress></div>
+        <p id="drive-error" class="notice" role="alert" hidden></p>
+        <div id="empty" class="empty" hidden>
+          <img src="/web/drive.svg" alt="" width="86" height="86">
+          <h2 id="empty-title"></h2>
+          <p id="empty-text"></p>
+        </div>
+        <table id="listing" hidden>
+          <thead><tr><th scope="col">Name</th><th scope="col">Modified</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </section>
+      <section class="surface account" id="account" hidden aria-labelledby="account-title">
+        <div class="heading"><div><h1 id="account-title" tabindex="-1">Account</h1><p>Profile, storage and sign-in security</p></div><button id="edit-profile" class="outline">Edit display name</button></div>
+        <p id="account-error" class="notice" role="alert" hidden></p>
+        <div class="account-identity">
+          <div id="account-avatar" aria-hidden="true"></div>
+          <div><h2 id="display-name"></h2><p id="profile-email"></p></div>
+        </div>
+        <dl>
+          <div><dt>Username</dt><dd id="profile-user"></dd></div>
+          <div><dt>Storage used</dt><dd id="profile-quota"></dd></div>
+          <div><dt>Authenticator app</dt><dd id="profile-totp"></dd></div>
+        </dl>
+      </section>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-description" hidden></p>
+      <label id="dialog-name-label" for="dialog-name">Name</label>
+      <input id="dialog-name" maxlength="255">
+      <p id="dialog-error" class="notice" role="alert" hidden></p>
+      <div class="actions"><button type="button" id="dialog-cancel" class="outline">Cancel</button><button type="submit" id="dialog-submit" class="primary"></button></div>
+    </form>
+  </dialog>
+  <div id="feedback" class="sr-only" role="status"></div>
+</body>
+</html>

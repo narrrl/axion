@@ -91,6 +91,17 @@ impl AdminService {
         Ok(())
     }
 
+    pub async fn set_quota(&self, username: &str, bytes: i64) -> Result<()> {
+        if bytes < 0 {
+            return Err(Error::invalid("quota cannot be negative"));
+        }
+        let user = self.find(username).await?;
+        if !self.store.set_quota(&user.id, bytes).await? {
+            return Err(Error::NotFound("user"));
+        }
+        Ok(())
+    }
+
     /// Disabling also signs the user out everywhere.
     pub async fn set_disabled(&self, username: &str, disabled: bool) -> Result<()> {
         let user = self.find(username).await?;

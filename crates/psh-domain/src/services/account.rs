@@ -30,6 +30,21 @@ impl AccountService {
         Ok((user, keys))
     }
 
+    /// Update the display name for this session's account.
+    pub async fn set_display_name(&self, ctx: &AuthContext, name: &str) -> Result<String> {
+        ctx.require(Scope::Full)?;
+        if name.chars().any(char::is_control) || name.trim().chars().count() > 80 {
+            return Err(Error::invalid(
+                "DisplayName must be at most 80 characters without control characters",
+            ));
+        }
+        let name = name.trim();
+        if !self.store.set_display_name(ctx.user_id(), name).await? {
+            return Err(Error::Unauthorized);
+        }
+        Ok(name.to_owned())
+    }
+
     /// `core/v4/addresses`
     pub async fn addresses(&self, ctx: &AuthContext) -> Result<Vec<Address>> {
         ctx.require(Scope::Full)?;

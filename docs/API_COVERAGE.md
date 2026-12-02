@@ -331,9 +331,11 @@ Notes:
 | Endpoint | State |
 |---|---|
 | `GET x/v1/capabilities` | ✅ |
+| `PUT x/v1/account/profile` | ✅ |
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
+| `GET admin/`, `GET admin/traffic`, `GET admin/diagnostics` (opt-in loopback metrics listener) | ✅ |
 | `GET`/`PUT`/`DELETE faults` (metrics listener, `metrics.fault_control` only) | ✅ |
 
 Notes:
@@ -342,12 +344,20 @@ Notes:
   on the API port. Labels are route templates, status and Proton code, so
   they carry no IDs or names; `metrics.rs` in the conformance suite checks
   that SDK traffic shows up there and that the API port does not serve it.
+- The operator dashboard uses the same bounded request registry as Prometheus
+  and displays redacted system counters. The loopback listener serves the
+  page and JSON reads, and the conformance suite generates their traffic
+  through the native SDK. See [operator setup](ADMIN.md).
 - `/faults` is not part of any Proton API and no SDK calls it; it is for
   whoever drives a test. `fault_control.rs` switches faults on and off
   under a signed-in SDK client and checks the routes are absent unless
   configured, and never on the API port.
 - The SDK has no client for `x/v1`; the conformance tests call these
   endpoints through its authenticated `ApiHttpClient`, as an app would.
+- `x.account-profile` lets a full-scope session set its own user
+  `DisplayName` with `PUT x/v1/account/profile`. The updated name is visible
+  through `GET core/v4/users`. An empty name clears the override. The
+  extension conformance tests drive the write and read through the SDK.
 - Search indexes are opaque, client-encrypted blobs, at most 32 MiB each
   and 16 per user (`MaxSize` and `MaxCount` in the listing). The content
   travels base64 in `Data`. A `PUT` carries the `Revision` the client last

@@ -146,6 +146,28 @@ impl AccountStore for MemoryStore {
         Ok(state.accounts.len() != before)
     }
 
+    async fn set_display_name(&self, id: &UserId, name: &str) -> Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        let Some(account) = state
+            .accounts
+            .iter_mut()
+            .find(|a| &a.user.id == id && !a.user.disabled)
+        else {
+            return Ok(false);
+        };
+        account.user.display_name = name.to_owned();
+        Ok(true)
+    }
+
+    async fn set_quota(&self, id: &UserId, bytes: i64) -> Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        let Some(account) = state.accounts.iter_mut().find(|a| &a.user.id == id) else {
+            return Ok(false);
+        };
+        account.user.max_space = bytes;
+        Ok(true)
+    }
+
     async fn set_disabled(&self, id: &UserId, disabled: bool) -> Result<()> {
         let mut state = self.0.lock().unwrap();
         for a in state.accounts.iter_mut().filter(|a| &a.user.id == id) {

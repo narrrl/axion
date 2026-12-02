@@ -4,24 +4,31 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 
+use proton_sdk::account::AccountClient;
+use proton_sdk::api::ResponseCode;
+use proton_sdk::error::ProtonError;
 use psh_conformance::Instance;
+use psh_server::config::Config;
 use psh_server::server;
+use serde_json::Value;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-/// `GET /metrics` over plain HTTP/1.1.
-async fn scrape(addr: SocketAddr) -> String {
+async fn fetch(addr: SocketAddr, host: &str, path: &str) -> String {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     tokio::task::spawn_blocking(move || {
         let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .write_all(b"GET /metrics HTTP/1.1\r\nHost: metrics\r\nConnection: close\r\n\r\n")
-            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
     })
     .await
     .unwrap()
+}
+
+async fn scrape(addr: SocketAddr) -> String {
+    fetch(addr, "metrics", "/metrics").await
 }
 
 #[tokio::test]
@@ -68,4 +75,107 @@ async fn the_api_port_does_not_serve_metrics() {
     let response = scrape(instance.running.addr).await;
     assert!(!response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(!response.contains("psh_http_requests_total"));
+}
+
+#[tokio::test]
+async fn dashboard_is_opt_in_and_counts_sdk_traffic_on_loopback() {
+    let disabled = Instance::start().await;
+    let metrics = server::spawn_metrics(&disabled.services, "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        fetch(metrics.addr, "localhost", "/admin/")
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+    metrics.stop().await.unwrap();
+
+    let mut config = Config::default();
+    config.metrics.dashboard = true;
+    config.metrics.listen = Some("127.0.0.1:0".parse().unwrap());
+    let instance = Instance::start_with(config).await;
+    instance.create_user("test-operator-alice", PASSWORD).await;
+    let drive = instance.drive("test-operator-alice", PASSWORD).await;
+    let root = drive.get_my_files_folder().await.unwrap();
+    let bind = server::spawn_metrics(&instance.services, "0.0.0.0:0".parse().unwrap()).await;
+    assert_eq!(bind.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    let metrics = server::spawn_metrics(&instance.services, "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+
+    let page = fetch(metrics.addr, "127.0.0.1:9464", "/admin/").await;
+    assert!(page.starts_with("HTTP/1.1 200"));
+    assert!(page.contains("Drive administration"));
+    assert!(
+        fetch(metrics.addr, "example.test", "/admin/traffic")
+            .await
+            .starts_with("HTTP/1.1 403")
+    );
+    assert!(
+        !fetch(instance.running.addr, "localhost", "/admin/")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+
+    for path in ["/admin/traffic", "/admin/diagnostics"] {
+        let response = fetch(metrics.addr, "localhost", path).await;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.contains("cache-control: no-store"));
+        assert!(!response.contains("test-operator-alice"));
+        assert!(!response.contains(&root.uid.to_string()));
+        let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        if path.ends_with("traffic") {
+            assert!(
+                body["routes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|route| { route["route"] == "/auth/v4" && route["requests"] == 1 })
+            );
+        } else {
+            assert_eq!(body["counters"]["users"], 1);
+            assert_eq!(body["counters"]["quota.limit_bytes"], 5i64 << 30);
+        }
+    }
+    metrics.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn changing_quota_updates_sdk_reads_and_upload_enforcement() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = instance.sign_in("alice", PASSWORD).await;
+    let account = AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases);
+    let drive = instance.drive("alice", PASSWORD).await;
+    let root = drive.get_my_files_folder().await.unwrap();
+    let existing = drive
+        .upload_file(&root.uid, "existing.txt", "text/plain", b"existing")
+        .await
+        .unwrap();
+    let before = account.quota().await.unwrap();
+    assert!(before.used_space > 0);
+
+    instance.services.admin.set_quota("alice", 0).await.unwrap();
+    let quota = account.quota().await.unwrap();
+    assert_eq!(quota.max_space, 0);
+    assert_eq!(quota.used_space, before.used_space);
+    assert_eq!(drive.download_file(&existing).await.unwrap(), b"existing");
+    let error = drive
+        .upload_file(&root.uid, "new.txt", "text/plain", b"more")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ProtonError::Api(error) if error.code == ResponseCode::InsufficientQuota)
+    );
+
+    instance
+        .services
+        .admin
+        .set_quota("alice", 1 << 20)
+        .await
+        .unwrap();
+    drive
+        .upload_file(&root.uid, "new.txt", "text/plain", b"more")
+        .await
+        .unwrap();
 }

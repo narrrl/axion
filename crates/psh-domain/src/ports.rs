@@ -49,6 +49,12 @@ pub trait AccountStore: Send + Sync {
     /// Delete a user and everything it owns. `false` if there was none.
     async fn delete_user(&self, id: &UserId) -> Result<bool>;
 
+    /// Update the signed-in user's profile, returning false if unavailable.
+    async fn set_display_name(&self, id: &UserId, name: &str) -> Result<bool>;
+
+    /// Change the quota while preserving all usage counters.
+    async fn set_quota(&self, id: &UserId, bytes: i64) -> Result<bool>;
+
     async fn set_disabled(&self, id: &UserId, disabled: bool) -> Result<()>;
 
     async fn set_totp_secret(&self, id: &UserId, secret: Option<&[u8]>) -> Result<()>;

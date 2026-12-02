@@ -1,0 +1,20 @@
+//! Browser build of the Proton SDK crypto routines, pending upstream Wasm support.
+
+mod content;
+mod derive;
+mod encrypt;
+mod errors;
+mod keys;
+mod messages;
+mod srp;
+mod time;
+
+pub(crate) use content::ContentKey;
+pub(crate) use derive::derive_key_passphrase;
+pub(crate) use encrypt::{
+    build_volume_creation_material, generate_node_hash_key, generate_node_key,
+};
+pub(crate) use errors::CryptoError;
+pub(crate) use keys::PrivateKey;
+pub(crate) use srp::{DEFAULT_BIT_LENGTH, generate_proofs_trusting};
+pub(crate) use time::note_server_date;

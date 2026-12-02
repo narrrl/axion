@@ -184,6 +184,28 @@ impl AccountStore for SqlStore {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn set_display_name(&self, id: &UserId, name: &str) -> Result<bool> {
+        let result = query("UPDATE users SET display_name = ? WHERE id = ? AND disabled = 0")
+            .bind(name)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn set_quota(&self, id: &UserId, bytes: i64) -> Result<bool> {
+        let mut tx = self.write().await?;
+        let result = query("UPDATE users SET max_space = ? WHERE id = ?")
+            .bind(bytes)
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn set_disabled(&self, id: &UserId, disabled: bool) -> Result<()> {
         query("UPDATE users SET disabled = ? WHERE id = ?")
             .bind(flag(disabled))

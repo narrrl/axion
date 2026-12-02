@@ -14,15 +14,6 @@ use crate::{Backend, SqlStore, db_error};
 
 /// Counters with a fixed name: `(name, query)`, each query one integer.
 const SCALARS: &[(&str, &str)] = &[
-    ("users", "SELECT COUNT(*) FROM users"),
-    (
-        "users.disabled",
-        "SELECT COUNT(*) FROM users WHERE disabled != 0",
-    ),
-    (
-        "users.totp",
-        "SELECT COUNT(*) FROM users WHERE totp_secret IS NOT NULL",
-    ),
     ("blocks", "SELECT COUNT(*) FROM blocks"),
     (
         "blocks.bytes",
@@ -103,7 +94,43 @@ impl DiagnosticsStore for SqlStore {
         // One read transaction, so every counter sees the same snapshot.
         // Read only: no write lock, rolled back below.
         let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let mut counters = BTreeMap::new();
+        if matches!(self.backend, Backend::Postgres) {
+            query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+        let mut users = 0i64;
+        let mut disabled = 0i64;
+        let mut totp = 0i64;
+        let mut used = 0i64;
+        let mut quota = 0i64;
+        let mut full = 0i64;
+        let accounts = query(
+            "SELECT disabled, CAST(CASE WHEN totp_secret IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_totp, \
+             used_space, max_space FROM users",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        for row in accounts {
+            let max: i64 = row.get("max_space");
+            let current: i64 = row.get("used_space");
+            users += 1;
+            disabled += i64::from(crate::flag_of(&row, "disabled"));
+            totp += i64::from(crate::flag_of(&row, "has_totp"));
+            used = used.saturating_add(current);
+            quota = quota.saturating_add(max);
+            full += i64::from(current >= max);
+        }
+        let mut counters = BTreeMap::from([
+            ("users".to_owned(), users),
+            ("users.disabled".to_owned(), disabled),
+            ("users.totp".to_owned(), totp),
+            ("quota.used_bytes".to_owned(), used),
+            ("quota.limit_bytes".to_owned(), quota),
+            ("quota.accounts_at_limit".to_owned(), full),
+        ]);
         for (name, sql) in SCALARS {
             let n: i64 = query_scalar(sql)
                 .fetch_one(&mut *tx)

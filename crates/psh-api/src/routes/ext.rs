@@ -4,7 +4,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -14,8 +14,8 @@ use psh_domain::services::search_indexes::{MAX_SEARCH_INDEX_SIZE, MAX_SEARCH_IND
 use psh_wire::Ok;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
-    CapabilitiesResponse, DeleteSearchIndexQuery, PutSearchIndexRequest, PutSearchIndexResponse,
-    SearchIndexInfo, SearchIndexResponse, SearchIndexesResponse,
+    AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, PutSearchIndexRequest,
+    PutSearchIndexResponse, SearchIndexInfo, SearchIndexResponse, SearchIndexesResponse,
 };
 use serde::Serialize;
 
@@ -40,6 +40,7 @@ const FEATURES: &[&str] = &[
     "drive.sharing",
     "drive.public-links",
     "x.search-indexes",
+    "x.account-profile",
 ];
 
 /// Room for the largest index in base64 plus the JSON around it.
@@ -48,6 +49,10 @@ const SEARCH_INDEX_BODY_LIMIT: usize = MAX_SEARCH_INDEX_SIZE / 3 * 4 + 64 * 1024
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/x/v1/capabilities", get(capabilities))
+        .route(
+            "/x/v1/account/profile",
+            put(update_profile).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/x/v1/search-indexes", get(search_indexes))
         .route(
             "/x/v1/search-indexes/{name}",
@@ -69,6 +74,18 @@ async fn capabilities(State(state): State<AppState>) -> Json<Ok<CapabilitiesResp
         version: state.info.version,
         features: FEATURES.to_vec(),
     }))
+}
+
+async fn update_profile(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    WireJson(body): WireJson<AccountProfile>,
+) -> Reply<AccountProfile> {
+    let display_name = state
+        .accounts
+        .set_display_name(&ctx, &body.display_name)
+        .await?;
+    reply(AccountProfile { display_name })
 }
 
 fn index_info(index: SearchIndex) -> SearchIndexInfo {

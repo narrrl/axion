@@ -23,6 +23,14 @@ Why:
 - **Self-hosting.** Your data stays end-to-end encrypted: the server stores
   ciphertext and never sees a password or passphrase.
 
+## Web Drive and Account
+
+Open `/web/` on the instance to sign in with a provisioned account. The
+browser can browse, upload and download encrypted files, create or rename
+folders, manage Trash, and edit the account display name. Docker builds and
+installs the browser assets. For source builds, see [web setup](docs/WEB.md).
+
+
 ## Status
 
 Milestones 1 to 5 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
@@ -68,10 +76,12 @@ runs it behind Caddy.
 | `psh serve` | Run the server |
 | `psh config` | Print the effective configuration |
 | `psh serve` with `metrics.listen` set | Also serve Prometheus metrics at `/metrics` on that address |
+| `metrics.dashboard = true` | Open the read-only operator dashboard at `/admin/` on the loopback metrics listener ([setup](docs/ADMIN.md)) |
 | `psh diagnose [--output report.json]` | Print a report to attach to a bug report (counts and versions, no names or IDs) |
 | `psh user create <name> [--email] [--quota "100 GiB"] [--password-stdin]` | Provision an account and its photos volume |
 | `psh user photos <name> [--password-stdin]` | Give an older account a photos volume (needs its password) |
-| `psh user list` | List accounts |
+| `psh user list` | List accounts and their storage usage |
+| `psh user quota alice "100 GiB"` | Change an existing account’s storage quota |
 | `psh user delete <name> [--yes]` | Delete an account and its data |
 | `psh user disable/enable <name>` | Block or allow sign-ins |
 | `psh user sign-out <name>` | End all sessions |

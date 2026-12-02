@@ -10,6 +10,7 @@ members = [
     "crates/psh-api",
     "crates/psh-server",
     "crates/psh-conformance",
+    "crates/psh-web",
 ]
 default-members = ["crates/psh-server"]
 
@@ -95,3 +96,10 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Browser assets are downloaded before the user can sign in.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+codegen-units = 8
+panic = "abort"

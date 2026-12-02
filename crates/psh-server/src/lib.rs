@@ -2,8 +2,10 @@
 //! suite can start a real server in-process.
 
 pub mod config;
+mod dashboard;
 pub mod diagnose;
 pub mod ops;
 pub mod server;
 pub mod size;
 pub mod telemetry;
+mod web;

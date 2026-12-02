@@ -6,6 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Self-hosted profile extension. `DisplayName` follows the upstream `User`
+/// schema in `sdk/client/js/src/internal/apiService/coreTypes.ts`.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AccountProfile {
+    #[serde(rename = "DisplayName")]
+    pub display_name: String,
+}
+
 /// `GET x/v1/capabilities`
 #[derive(Debug, Serialize)]
 pub struct CapabilitiesResponse {

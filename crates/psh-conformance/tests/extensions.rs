@@ -116,3 +116,34 @@ async fn search_index_names_and_content_are_checked() {
         .await;
     assert_eq!(api_code(&not_base64), Some(ResponseCode::InvalidValue));
 }
+
+#[tokio::test]
+async fn authenticated_profile_edit_is_visible_through_core_and_scoped_to_the_session() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    instance.create_user("bob", PASSWORD).await;
+    let alice = instance.sign_in("alice", PASSWORD).await.session;
+    let bob = instance.sign_in("bob", PASSWORD).await.session;
+    let route = "x/v1/account/profile";
+
+    let changed: Value = alice
+        .http()
+        .put(
+            route,
+            &json!({"DisplayName": "  Alice Example  ", "UserID": "bob"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed["DisplayName"], "Alice Example");
+
+    let invalid: Result<Value, _> = alice
+        .http()
+        .put(route, &json!({"DisplayName": "a\nb"}))
+        .await;
+    assert_eq!(api_code(&invalid), Some(ResponseCode::InvalidValue));
+
+    let user: Value = alice.http().get("core/v4/users").await.unwrap();
+    let other: Value = bob.http().get("core/v4/users").await.unwrap();
+    assert_eq!(user["User"]["DisplayName"], "Alice Example");
+    assert_ne!(other["User"]["DisplayName"], "Alice Example");
+}

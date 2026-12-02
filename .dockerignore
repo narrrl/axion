@@ -1,0 +1,10 @@
+.git
+.agents
+.aws
+.codex
+target
+data
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+psh.local.toml
