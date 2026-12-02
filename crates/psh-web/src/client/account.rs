@@ -31,6 +31,10 @@ pub struct Account {
     pub trusted_modulus: Vec<String>,
     pub addresses: Vec<Address>,
     pub primary: usize,
+    /// Every user key with its ID, kept to re-lock them on a password change.
+    user_keys: Vec<(String, PrivateKey)>,
+    /// Whether every user key unlocked at sign-in.
+    all_user_keys: bool,
     username: String,
     display_name: String,
     used: u64,
@@ -135,11 +139,13 @@ impl Pending {
     pub async fn unlock(self) -> Result<Account> {
         let result = self.unlock_keys().await;
         match result {
-            Ok((addresses, primary, user)) => Ok(Account {
+            Ok((addresses, primary, user, user_keys, all_user_keys)) => Ok(Account {
                 session: self.session,
                 trusted_modulus: self.trusted_modulus,
                 addresses,
                 primary,
+                user_keys,
+                all_user_keys,
                 totp: self.totp,
                 username: user["Name"].as_str().unwrap_or_default().into(),
                 display_name: user["DisplayName"].as_str().unwrap_or_default().into(),
@@ -153,7 +159,10 @@ impl Pending {
         }
     }
 
-    async fn unlock_keys(&self) -> Result<(Vec<Address>, usize, Value)> {
+    #[allow(clippy::type_complexity)]
+    async fn unlock_keys(
+        &self,
+    ) -> Result<(Vec<Address>, usize, Value, Vec<(String, PrivateKey)>, bool)> {
         let salts = self
             .session
             .locked("GET", "/core/v4/keys/salts", None)
@@ -164,6 +173,7 @@ impl Pending {
             .locked("GET", "/core/v4/addresses", None)
             .await?;
         let mut user_keys = Vec::new();
+        let mut all_user_keys = true;
         for key in array(&user, "Keys")? {
             let id = field(key, "ID")?;
             if let Some(salt) = array(&salts, "KeySalts")?
@@ -178,9 +188,11 @@ impl Pending {
                 if let Ok(unlocked) =
                     PrivateKey::from_armored(field(key, "PrivateKey")?, &passphrase)
                 {
-                    user_keys.push(unlocked);
+                    user_keys.push((id.to_owned(), unlocked));
+                    continue;
                 }
             }
+            all_user_keys = false;
         }
         user["Keys"] = Value::Null;
         let mut addresses = Vec::new();
@@ -193,7 +205,7 @@ impl Pending {
             for key in array(address, "Keys")? {
                 let token = field(key, "Token")?;
                 let signature = field(key, "Signature")?;
-                let unlocked = user_keys.iter().find_map(|user_key| {
+                let unlocked = user_keys.iter().find_map(|(_, user_key)| {
                     let passphrase = Zeroizing::new(user_key.decrypt_armored_message(token).ok()?);
                     user_key
                         .verify_detached_signature(signature, &passphrase)
@@ -222,6 +234,8 @@ impl Pending {
                 "Could not unlock the account’s primary address key.",
             ))?,
             user,
+            user_keys,
+            all_user_keys,
         ))
     }
 }
@@ -254,6 +268,107 @@ impl Account {
             )
             .await?;
         self.display_name = field(&reply, "DisplayName")?.to_owned();
+        Ok(())
+    }
+
+    /// Changes the account password: proves the current one again, then
+    /// uploads every user key re-locked under the new one with its SRP
+    /// verifier. Address keys open through tokens encrypted to the user key,
+    /// so they stay as they are. Other sessions end; this one continues.
+    pub async fn change_password(
+        &mut self,
+        current: &str,
+        new: &str,
+        code: Option<&str>,
+    ) -> Result<()> {
+        if new.chars().count() < 8 || new.len() > 1024 {
+            return Err(Error::Message(
+                "Choose a new password of at least 8 characters.",
+            ));
+        }
+        if !self.all_user_keys {
+            return Err(Error::Message(
+                "Some account keys could not be unlocked, so the password cannot change here.",
+            ));
+        }
+        if self.totp && code.is_none_or(str::is_empty) {
+            return Err(Error::Message(
+                "Enter the code from your authenticator app.",
+            ));
+        }
+        let info = self
+            .session
+            .call(
+                "POST",
+                "/auth/v4/info",
+                Some(&json!({"Username": self.username})),
+            )
+            .await?;
+        let proofs = crypto::generate_proofs_trusting(
+            info["Version"]
+                .as_i64()
+                .ok_or(DATA)?
+                .try_into()
+                .map_err(|_| DATA)?,
+            current.as_bytes(),
+            &decode(field(&info, "Salt")?)?,
+            field(&info, "Modulus")?,
+            &decode(field(&info, "ServerEphemeral")?)?,
+            crypto::DEFAULT_BIT_LENGTH,
+            &self.trusted_modulus,
+        )
+        .map_err(|_| Error::Message("Could not verify this instance’s sign-in parameters."))?;
+        let mut unlock = json!({
+            "ClientEphemeral": BASE64.encode(proofs.client_ephemeral),
+            "ClientProof": BASE64.encode(proofs.client_proof),
+            "SRPSession": field(&info, "SRPSession")?,
+        });
+        if self.totp {
+            unlock["TwoFactorCode"] = code.unwrap_or_default().into();
+        }
+        let unlocked = self
+            .session
+            .call("PUT", "/core/v4/users/password", Some(&unlock))
+            .await
+            .map_err(|error| {
+                if error.code(8002) || error.status(422) {
+                    Error::Message("The current password or code is wrong.")
+                } else {
+                    error
+                }
+            })?;
+        let proof = decode(field(&unlocked, "ServerProof")?)?;
+        if !bool::from(proof.ct_eq(&proofs.expected_server_proof)) {
+            return Err(Error::Message("The instance could not prove its identity."));
+        }
+
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).map_err(|_| DATA)?;
+        let passphrase = Zeroizing::new(crypto::derive_key_passphrase(new.as_bytes(), &salt)?);
+        let keys = self
+            .user_keys
+            .iter()
+            .map(|(id, key)| Ok(json!({"ID": id, "PrivateKey": key.armored_locked(&passphrase)?})))
+            .collect::<Result<Vec<_>>>()?;
+        let modulus = self.session.call("GET", "/auth/v4/modulus", None).await?;
+        let verifier = crypto::generate_verifier_trusting(
+            new.as_bytes(),
+            field(&modulus, "Modulus")?,
+            crypto::DEFAULT_BIT_LENGTH,
+            &self.trusted_modulus,
+        )
+        .map_err(|_| Error::Message("Could not verify this instance’s sign-in parameters."))?;
+        let body = json!({
+            "KeySalt": BASE64.encode(salt),
+            "UserKeys": keys,
+            "Auth": {
+                "Version": 4, "ModulusID": field(&modulus, "ModulusID")?,
+                "Salt": verifier.salt, "Verifier": verifier.verifier,
+            },
+        });
+        self.session
+            .call("PUT", "/core/v4/keys/private", Some(&body))
+            .await?;
         Ok(())
     }
 

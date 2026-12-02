@@ -93,7 +93,7 @@
         </table>
       </section>
       <section class="surface account" id="account" hidden aria-labelledby="account-title">
-        <div class="heading"><div><h1 id="account-title" tabindex="-1">Account</h1><p>Profile, storage and sign-in security</p></div><button id="edit-profile" class="outline">Edit display name</button></div>
+        <div class="heading"><div><h1 id="account-title" tabindex="-1">Account</h1><p>Profile, storage and sign-in security</p></div><div class="actions"><button id="change-password" class="outline">Change password</button><button id="edit-profile" class="outline">Edit display name</button></div></div>
         <p id="account-error" class="notice" role="alert" hidden></p>
         <div class="account-identity">
           <div id="account-avatar" aria-hidden="true"></div>
@@ -133,6 +133,23 @@
         <button type="button" id="link-create" class="primary" hidden>Create link</button>
       </div>
     </div>
+  </dialog>
+  <dialog id="password-dialog" aria-labelledby="password-title">
+    <form id="password-form">
+      <h2 id="password-title">Change password</h2>
+      <p>Your files stay encrypted with the same keys. Other devices and browsers are signed out.</p>
+      <input type="text" name="username" id="password-username" autocomplete="username" hidden>
+      <label for="password-current">Current password</label>
+      <input type="password" id="password-current" autocomplete="current-password" required>
+      <label for="password-new">New password</label>
+      <input type="password" id="password-new" autocomplete="new-password" minlength="8" required>
+      <label for="password-confirm">Repeat new password</label>
+      <input type="password" id="password-confirm" autocomplete="new-password" minlength="8" required>
+      <label for="password-code" id="password-code-label">Authenticator code</label>
+      <input id="password-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6">
+      <p id="password-error" class="notice" role="alert" hidden></p>
+      <div class="actions"><button type="button" id="password-cancel" class="outline">Cancel</button><button type="submit" class="primary">Change password</button></div>
+    </form>
   </dialog>
   <div id="feedback" class="sr-only" role="status"></div>
 </body>

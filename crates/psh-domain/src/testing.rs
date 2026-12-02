@@ -11,7 +11,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crate::Result;
 use crate::ids::{AddressId, AddressKeyId, HandshakeId, SessionUid, UserId, UserKeyId};
 use crate::model::{
-    Address, AddressKey, Handshake, NewAccount, Session, SrpCredential, User, UserKey,
+    Address, AddressKey, Handshake, NewAccount, PasswordChange, Session, SrpCredential, User,
+    UserKey,
 };
 use crate::ports::{AccountStore, SessionStore};
 use crate::secret::TokenHash;
@@ -191,6 +192,36 @@ impl AccountStore for MemoryStore {
         }
         state.totp_steps.retain(|(u, _)| u != id);
         state.totp_steps.push((id.clone(), step));
+        Ok(true)
+    }
+
+    async fn change_password(&self, change: &PasswordChange) -> Result<bool> {
+        let mut guard = self.0.lock().unwrap();
+        let state = &mut *guard;
+        let Some(account) = state
+            .accounts
+            .iter_mut()
+            .find(|a| a.user.id == change.user_id)
+        else {
+            return Ok(false);
+        };
+        let mut stored: Vec<&str> = account.keys.iter().map(|k| k.id.as_str()).collect();
+        let mut given: Vec<&str> = change.keys.iter().map(|(id, _)| id.as_str()).collect();
+        stored.sort_unstable();
+        given.sort_unstable();
+        if stored.is_empty() || stored != given {
+            return Ok(false);
+        }
+        account.user.srp = change.srp.clone();
+        for key in &mut account.keys {
+            if let Some((_, armored)) = change.keys.iter().find(|(id, _)| id == &key.id) {
+                key.armored_private_key = armored.clone();
+                key.key_salt = change.key_salt.clone();
+            }
+        }
+        state
+            .sessions
+            .retain(|s| s.user_id != change.user_id || s.uid == change.keep_session);
         Ok(true)
     }
 

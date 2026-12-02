@@ -101,6 +101,19 @@ pub struct AddressKey {
     pub active: bool,
 }
 
+/// A password change: the new SRP credential and every user key locked with
+/// the passphrase derived from the new password and `key_salt`.
+#[derive(Debug, Clone)]
+pub struct PasswordChange {
+    pub user_id: UserId,
+    pub srp: SrpCredential,
+    /// 16 raw bytes.
+    pub key_salt: Vec<u8>,
+    pub keys: Vec<(UserKeyId, String)>,
+    /// The session that made the change; the user's others end.
+    pub keep_session: SessionUid,
+}
+
 /// Everything created when an account is provisioned, written atomically.
 #[derive(Debug, Clone)]
 pub struct NewAccount {
@@ -158,6 +171,9 @@ pub enum Scope {
     Full,
     /// Reading key salts: only right after a password sign-in.
     Locked,
+    /// Changing the password: right after a password sign-in, or after
+    /// `core/v4/users/password` proves it again.
+    Password,
     /// Only `auth/v4/2fa`, `auth/v4/scopes` and logout.
     TwoFactor,
 }
@@ -167,6 +183,7 @@ impl Scope {
         match self {
             Scope::Full => "full",
             Scope::Locked => "locked",
+            Scope::Password => "password",
             Scope::TwoFactor => "twofactor",
         }
     }
@@ -193,7 +210,9 @@ impl Session {
         match scope {
             Scope::TwoFactor => true,
             Scope::Full => !self.awaiting_second_factor,
-            Scope::Locked => !self.awaiting_second_factor && now < self.password_scope_until,
+            Scope::Locked | Scope::Password => {
+                !self.awaiting_second_factor && now < self.password_scope_until
+            }
         }
     }
 }

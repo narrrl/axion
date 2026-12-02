@@ -28,7 +28,9 @@ use crate::model::public_links::{
 use crate::model::sharing::{
     ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
 };
-use crate::model::{Address, AddressKey, Handshake, NewAccount, Session, User, UserKey};
+use crate::model::{
+    Address, AddressKey, Handshake, NewAccount, PasswordChange, Session, User, UserKey,
+};
 use crate::secret::TokenHash;
 use crate::time::UnixTime;
 
@@ -64,6 +66,12 @@ pub trait AccountStore: Send + Sync {
     async fn consume_totp_step(&self, id: &UserId, step: i64) -> Result<bool>;
 
     async fn user_keys(&self, id: &UserId) -> Result<Vec<UserKey>>;
+
+    /// Store a new password in one transaction: the SRP credential, every
+    /// user key and its salt, and the end of the user's other sessions.
+    /// `false`, with nothing written, unless `change.keys` names exactly the
+    /// user's keys.
+    async fn change_password(&self, change: &PasswordChange) -> Result<bool>;
 
     async fn addresses(&self, id: &UserId) -> Result<Vec<Address>>;
 

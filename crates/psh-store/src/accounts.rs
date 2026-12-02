@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use psh_domain::Result;
 use psh_domain::ids::{AddressId, AddressKeyId, UserId, UserKeyId};
-use psh_domain::model::{Address, AddressKey, NewAccount, SrpCredential, User, UserKey};
+use psh_domain::model::{
+    Address, AddressKey, NewAccount, PasswordChange, SrpCredential, User, UserKey,
+};
 use psh_domain::ports::AccountStore;
 use psh_domain::time::UnixTime;
 use sqlx::Row;
@@ -237,6 +239,57 @@ impl AccountStore for SqlStore {
         .await
         .map_err(db_error)?;
         Ok(result.rows_affected() == 1)
+    }
+
+    async fn change_password(&self, change: &PasswordChange) -> Result<bool> {
+        let user = change.user_id.as_str();
+        let mut tx = self.write().await?;
+        let mut stored: Vec<String> = query_scalar("SELECT id FROM user_keys WHERE user_id = ?")
+            .bind(user)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        let mut given: Vec<&str> = change.keys.iter().map(|(id, _)| id.as_str()).collect();
+        stored.sort_unstable();
+        given.sort_unstable();
+        if stored.is_empty() || !stored.iter().map(String::as_str).eq(given.iter().copied()) {
+            return Ok(false);
+        }
+        let updated = query(
+            "UPDATE users SET srp_version = ?, srp_salt = ?, srp_verifier = ?, \
+             srp_modulus_id = ? WHERE id = ?",
+        )
+        .bind(i64::from(change.srp.version))
+        .bind(change.srp.salt.as_slice())
+        .bind(change.srp.verifier.as_slice())
+        .bind(change.srp.modulus_id.as_str())
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if updated.rows_affected() != 1 {
+            return Ok(false);
+        }
+        for (id, armored) in &change.keys {
+            query(
+                "UPDATE user_keys SET private_key = ?, key_salt = ? WHERE id = ? AND user_id = ?",
+            )
+            .bind(armored.as_str())
+            .bind(change.key_salt.as_slice())
+            .bind(id.as_str())
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
+        query("DELETE FROM sessions WHERE user_id = ? AND uid <> ?")
+            .bind(user)
+            .bind(change.keep_session.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(true)
     }
 
     async fn user_keys(&self, id: &UserId) -> Result<Vec<UserKey>> {

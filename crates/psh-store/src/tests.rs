@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use psh_domain::Error;
 use psh_domain::ids::{HandshakeId, SessionUid};
-use psh_domain::model::{Handshake, Session};
+use psh_domain::model::{Handshake, PasswordChange, Session, SrpCredential};
 use psh_domain::ports::{AccountStore, SessionStore};
 use psh_domain::secret::TokenHash;
 use psh_domain::testing::test_account;
@@ -102,6 +102,61 @@ async fn totp_steps_only_move_forward() {
 
     store.set_totp_secret(id, None).await.unwrap();
     assert!(store.user(id).await.unwrap().unwrap().totp_secret.is_none());
+}
+
+#[tokio::test]
+async fn password_change_replaces_keys_and_verifier_and_ends_other_sessions() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+    let id = &account.user.id;
+    let now = UnixTime(1_000);
+    let kept = session(id, now);
+    let other = session(id, now);
+    store.insert_session(&kept).await.unwrap();
+    store.insert_session(&other).await.unwrap();
+    let keys: Vec<_> = account
+        .keys
+        .iter()
+        .map(|key| (key.id.clone(), "relocked".to_owned()))
+        .collect();
+    let srp = SrpCredential {
+        version: 4,
+        salt: vec![3; 10],
+        verifier: vec![4; 256],
+        modulus_id: "other-modulus".into(),
+    };
+    let change = |keys: Vec<_>| PasswordChange {
+        user_id: id.clone(),
+        srp: srp.clone(),
+        key_salt: vec![5; 16],
+        keys,
+        keep_session: kept.uid.clone(),
+    };
+
+    // A key list that is not exactly the user's writes nothing.
+    assert!(!store.change_password(&change(Vec::new())).await.unwrap());
+    let mut extra = keys.clone();
+    extra.push((psh_domain::ids::UserKeyId::generate(), "x".into()));
+    assert!(!store.change_password(&change(extra)).await.unwrap());
+    assert!(store.session(&other.uid).await.unwrap().is_some());
+    assert_eq!(
+        store.user(id).await.unwrap().unwrap().srp.verifier,
+        account.user.srp.verifier
+    );
+
+    assert!(store.change_password(&change(keys)).await.unwrap());
+    let user = store.user(id).await.unwrap().unwrap();
+    assert_eq!(user.srp.verifier, vec![4; 256]);
+    assert_eq!(user.srp.modulus_id, "other-modulus");
+    let stored = store.user_keys(id).await.unwrap();
+    assert!(
+        stored
+            .iter()
+            .all(|key| key.armored_private_key == "relocked" && key.key_salt == vec![5; 16])
+    );
+    assert!(store.session(&kept.uid).await.unwrap().is_some());
+    assert!(store.session(&other.uid).await.unwrap().is_none());
 }
 
 #[tokio::test]

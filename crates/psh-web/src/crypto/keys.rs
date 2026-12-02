@@ -74,6 +74,29 @@ impl PrivateKey {
         })
     }
 
+    /// This key, armored and locked under `passphrase`: what is uploaded
+    /// when the account password changes. A subkey still locked under the
+    /// old passphrase is unlocked with it first.
+    pub fn armored_locked(&self, passphrase: &[u8]) -> Result<String, CryptoError> {
+        let lock = |e: pgp::errors::Error| CryptoError::Unlock(e.to_string());
+        let mut key = self.key.clone();
+        let old = self.password();
+        let new = password_from_bytes(passphrase);
+        key.primary_key.remove_password(&old).map_err(lock)?;
+        key.primary_key
+            .set_password(rand_08::thread_rng(), &new)
+            .map_err(lock)?;
+        for subkey in &mut key.secret_subkeys {
+            subkey.key.remove_password(&old).map_err(lock)?;
+            subkey
+                .key
+                .set_password(rand_08::thread_rng(), &new)
+                .map_err(lock)?;
+        }
+        key.to_armored_string(None.into())
+            .map_err(|e| CryptoError::Parse(format!("secret key: {e}")))
+    }
+
     /// Decrypt an armored PGP message addressed to this key.
     pub fn decrypt_armored_message(&self, armored: &str) -> Result<Vec<u8>, CryptoError> {
         messages::decrypt_armored(armored, &self.key, &self.password())

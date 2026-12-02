@@ -3,7 +3,7 @@
 //! Shapes follow `crates/proton-sdk/src/account/dtos.rs` in proton-sdk-rs and
 //! `core/{_version}/keys/*` in the upstream OpenAPI schema.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// `GET core/v4/users`
 #[derive(Debug, Serialize)]
@@ -163,4 +163,72 @@ pub struct PublicKeyEntry {
     pub public_key: String,
     #[serde(rename = "Primary")]
     pub primary: u8,
+}
+
+// ---- Password change ------------------------------------------------------
+
+/// `PUT core/v4/users/password`: prove the current password again to unlock
+/// password changes, after a fresh `auth/v4/info`. Proton's web client
+/// sends this as `unlockPasswordChanges` (`packages/shared/lib/api/user.ts`
+/// in WebClients).
+#[derive(Debug, Deserialize)]
+pub struct UnlockPasswordRequest {
+    #[serde(rename = "ClientEphemeral")]
+    pub client_ephemeral: String,
+    #[serde(rename = "ClientProof")]
+    pub client_proof: String,
+    #[serde(rename = "SRPSession")]
+    pub srp_session: String,
+    /// Required when the account has an authenticator app.
+    #[serde(rename = "TwoFactorCode", default)]
+    pub two_factor_code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnlockPasswordResponse {
+    #[serde(rename = "ServerProof")]
+    pub server_proof: String,
+    #[serde(rename = "Scopes")]
+    pub scopes: Vec<String>,
+}
+
+/// `PUT core/v4/keys/private`: the user keys locked with a passphrase
+/// derived from the new password and `KeySalt`, and the new password's SRP
+/// verifier. Proton's `updatePrivateKeyRoute` (`packages/shared/lib/api/
+/// keys.ts` in WebClients); `Keys` and `OrganizationKey` are not used here,
+/// since address keys are unlocked through tokens.
+#[derive(Debug, Deserialize)]
+pub struct UpdatePrivateKeysRequest {
+    /// Base64, 16 bytes.
+    #[serde(rename = "KeySalt")]
+    pub key_salt: String,
+    #[serde(rename = "UserKeys")]
+    pub user_keys: Vec<PrivateKeyUpdate>,
+    #[serde(rename = "Auth")]
+    pub auth: PasswordVerifier,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PrivateKeyUpdate {
+    #[serde(rename = "ID")]
+    pub id: String,
+    /// Armored, locked with the new passphrase.
+    #[serde(rename = "PrivateKey")]
+    pub private_key: String,
+}
+
+/// The SRP verifier of a new password, over the modulus `ModulusID` from
+/// `auth/v4/modulus`.
+#[derive(Debug, Deserialize)]
+pub struct PasswordVerifier {
+    #[serde(rename = "Version")]
+    pub version: u8,
+    #[serde(rename = "ModulusID")]
+    pub modulus_id: String,
+    /// Base64, 10 bytes.
+    #[serde(rename = "Salt")]
+    pub salt: String,
+    /// Base64, 256 bytes.
+    #[serde(rename = "Verifier")]
+    pub verifier: String,
 }

@@ -37,17 +37,16 @@ as native clients. Reloading the page starts a fresh browser session.
    hash, then the revision's signed manifest, before the file is kept (see
    [Downloads](#downloads)).
 3. **Account.** Add a profile and storage view with authenticator status,
-   display-name editing, and sign-out. The operator CLI provisions accounts
-   and manages authenticator enrollment.
+   display-name editing, password change and sign-out. The operator CLI
+   provisions accounts and manages authenticator enrollment.
 4. **Public links.** Make, show and remove a view-only link on any item
    (see [Public links](#public-links)); open any link in the browser.
 5. **Search.** Find items anywhere in My files by name (see
    [Search](#search)).
 6. **Next milestones.** Move browser transport support and shared crypto
    into the SDK, then add sharing with other users, custom link passwords
-   and expiry, Photos and devices. Account security work needs SDK and API design for
-   password changes that preserve keys, authenticator enrollment, and session
-   management.
+   and expiry, Photos and devices. Account security work still needs
+   authenticator enrollment and session management in the browser.
 
 The browser client currently uses the normal block upload path for every
 file, including empty files. The filter field narrows the current listing;
@@ -96,6 +95,21 @@ yet, and the page cannot upload to an editable link.
 
 Links made here open in the SDK, and links made through the SDK open
 here.
+
+## Password change
+
+**Change password** on the Account view asks for the current password (and
+the authenticator code when one is set) and the new one twice. The worker
+proves the current password with a fresh SRP exchange to
+`PUT core/v4/users/password`, which grants the `password` scope. It then
+re-locks every user key it unlocked at sign-in under the passphrase derived
+from the new password and a new key salt, makes the new SRP verifier over
+the instance's modulus, and sends both to `PUT core/v4/keys/private`. The
+server stores them in one transaction and ends the account's other
+sessions. Address keys open through tokens encrypted to the user key, so
+they and everything below them, including the stored search index, keep
+working unchanged. The change is refused in the browser when a user key did
+not unlock at sign-in, since it could not be re-locked.
 
 ## Search
 

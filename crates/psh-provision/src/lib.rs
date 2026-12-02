@@ -24,8 +24,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pgp::composed::{
-    CleartextSignedMessage, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey,
-    SubkeyParamsBuilder,
+    CleartextSignedMessage, Deserializable, EncryptionCaps, KeyType, SecretKeyParamsBuilder,
+    SignedSecretKey, SubkeyParamsBuilder,
 };
 use pgp::types::{KeyDetails, KeyVersion, Password, Timestamp};
 use proton_sdk::crypto::{self, PrivateKey};
@@ -277,6 +277,33 @@ fn generate_key(
         .to_armored_string(None.into())
         .map_err(|e| pgp_error(&e))?;
     Ok((key, armored))
+}
+
+/// Re-lock an armored private key, locked with `old`, under `new`: what a
+/// client does to each user key when the password changes.
+pub fn relock_key(armored: &str, old: &[u8], new: &[u8]) -> Result<String, ProvisionError> {
+    let pgp_error = |e: &dyn std::fmt::Display| ProvisionError::Pgp(e.to_string());
+    let (mut key, _) = SignedSecretKey::from_string(armored).map_err(|e| pgp_error(&e))?;
+    let old = Password::from(old);
+    let new = Password::from(new);
+    key.primary_key
+        .remove_password(&old)
+        .map_err(|e| pgp_error(&e))?;
+    key.primary_key
+        .set_password(rand::thread_rng(), &new)
+        .map_err(|e| pgp_error(&e))?;
+    for subkey in &mut key.secret_subkeys {
+        subkey
+            .key
+            .remove_password(&old)
+            .map_err(|e| pgp_error(&e))?;
+        subkey
+            .key
+            .set_password(rand::thread_rng(), &new)
+            .map_err(|e| pgp_error(&e))?;
+    }
+    key.to_armored_string(None.into())
+        .map_err(|e| pgp_error(&e))
 }
 
 /// An instance's own SRP modulus and the key apps trust it by.

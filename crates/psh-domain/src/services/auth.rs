@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
-use psh_srp::{AUTH_VERSION, Challenge, Moduli, Modulus, SALT_LENGTH};
+use psh_srp::{AUTH_VERSION, BYTE_LENGTH, Challenge, Moduli, Modulus, SALT_LENGTH};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::ids::{HandshakeId, SessionUid, UserId};
-use crate::model::{Handshake, Scope, Session, User};
+use crate::ids::{HandshakeId, SessionUid, UserId, UserKeyId};
+use crate::model::{Handshake, PasswordChange, Scope, Session, SrpCredential, User};
 use crate::ports::Store;
 use crate::secret::{TokenHash, new_token};
 use crate::throttle::{Throttle, ThrottleConfig};
@@ -71,6 +71,20 @@ pub struct AuthAttempt {
     pub client_proof: Vec<u8>,
     pub handshake: HandshakeId,
 }
+
+/// A new password, as a client prepared it: the user keys locked with the
+/// passphrase derived from it and `key_salt`, and its SRP verifier.
+#[derive(Debug)]
+pub struct NewPassword {
+    pub key_salt: Vec<u8>,
+    pub keys: Vec<(UserKeyId, String)>,
+    pub srp: SrpCredential,
+}
+
+/// Longest armored user key accepted in a password change.
+const MAX_ARMORED_KEY: usize = 64 * 1024;
+/// Most user keys one password change may carry.
+const MAX_USER_KEYS: usize = 64;
 
 /// Tokens to hand the client once.
 #[derive(Debug)]
@@ -365,6 +379,124 @@ impl AuthService {
         Ok(session.scope_names(now))
     }
 
+    /// `core/v4/users/password`: prove the password again, after a fresh
+    /// `auth/v4/info` for the same user, to hold the `password` scope for
+    /// another while. An account with an authenticator app needs its code
+    /// too. Failures count toward the sign-in throttle.
+    pub async fn unlock_password(
+        &self,
+        ctx: &AuthContext,
+        proof: AuthAttempt,
+        code: Option<&str>,
+        address: Option<IpAddr>,
+    ) -> Result<(Vec<u8>, Vec<String>)> {
+        ctx.require(Scope::Full)?;
+        let user = self.active_user(ctx.user_id()).await?;
+        let target = throttle_target(&user.username);
+        self.throttle.check(&target, address)?;
+        let outcome = self.verify_unlock(&user, proof, code).await;
+        match &outcome {
+            Ok(_) => self.throttle.succeeded(&target, address),
+            Err(Error::InvalidCredentials) => self.throttle.failed(&target, address),
+            Err(_) => {}
+        }
+        let server_proof = outcome?;
+
+        let now = self.clock.now();
+        let mut session = ctx.session.clone();
+        session.password_scope_until = now.plus(self.config.password_scope_ttl);
+        self.store.update_session(&session).await?;
+        tracing::info!(user = %user.id, uid = %session.uid, "password scope unlocked");
+        Ok((server_proof, session.scope_names(now)))
+    }
+
+    async fn verify_unlock(
+        &self,
+        user: &User,
+        proof: AuthAttempt,
+        code: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let now = self.clock.now();
+        let handshake = self
+            .store
+            .take_handshake(&proof.handshake)
+            .await?
+            .filter(|h| h.expires_at > now && h.user_id.as_ref() == Some(&user.id))
+            .ok_or(Error::InvalidCredentials)?;
+        let challenge = Challenge::from_parts(handshake.secret, handshake.server_ephemeral)
+            .map_err(Error::internal)?;
+        let server_proof = self
+            .modulus(&user.srp.modulus_id)?
+            .group()
+            .verify(
+                &user.srp.verifier,
+                &challenge,
+                &proof.client_ephemeral,
+                &proof.client_proof,
+            )
+            .map_err(|_| Error::InvalidCredentials)?;
+        if let Some(secret) = user.totp_secret.as_deref() {
+            let code =
+                code.ok_or_else(|| Error::invalid("TwoFactorCode is required for this account"))?;
+            let accepted = match totp::matching_step(secret, code, now) {
+                Some(step) => self.store.consume_totp_step(&user.id, step).await?,
+                None => false,
+            };
+            if !accepted {
+                return Err(Error::InvalidCredentials);
+            }
+        }
+        Ok(server_proof)
+    }
+
+    /// `core/v4/keys/private`: store a new password. Needs the `password`
+    /// scope. The user's other sessions end; this one keeps going.
+    pub async fn change_password(&self, ctx: &AuthContext, new: NewPassword) -> Result<()> {
+        ctx.require(Scope::Password)?;
+        let srp = &new.srp;
+        if srp.version != AUTH_VERSION {
+            return Err(Error::invalid(format!(
+                "Auth.Version must be {AUTH_VERSION}"
+            )));
+        }
+        if srp.salt.len() != SALT_LENGTH || srp.verifier.len() != BYTE_LENGTH {
+            return Err(Error::invalid(format!(
+                "Auth.Salt must be {SALT_LENGTH} bytes and Auth.Verifier {BYTE_LENGTH}"
+            )));
+        }
+        if self.moduli.get(&srp.modulus_id).is_none() {
+            return Err(Error::invalid(
+                "Auth.ModulusID is not a modulus of this instance",
+            ));
+        }
+        if new.key_salt.len() != 16 {
+            return Err(Error::invalid("KeySalt must be 16 bytes"));
+        }
+        if new.keys.is_empty() || new.keys.len() > MAX_USER_KEYS {
+            return Err(Error::invalid("UserKeys must list every user key"));
+        }
+        if new.keys.iter().any(|(_, armored)| {
+            armored.len() > MAX_ARMORED_KEY
+                || !armored
+                    .trim_start()
+                    .starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----")
+        }) {
+            return Err(Error::invalid("UserKeys must hold armored private keys"));
+        }
+        let change = PasswordChange {
+            user_id: ctx.user_id().clone(),
+            srp: new.srp,
+            key_salt: new.key_salt,
+            keys: new.keys,
+            keep_session: ctx.uid().clone(),
+        };
+        if !self.store.change_password(&change).await? {
+            return Err(Error::invalid("UserKeys must list every user key"));
+        }
+        tracing::info!(user = %ctx.user_id(), uid = %ctx.uid(), "password changed");
+        Ok(())
+    }
+
     /// `auth/v4/refresh`: rotate both tokens. The password scope ends.
     pub async fn refresh(&self, uid: &SessionUid, refresh_token: &str) -> Result<RefreshOutcome> {
         let now = self.clock.now();
@@ -466,6 +598,10 @@ pub fn normalize_login(login: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+
+    use crate::ports::AccountStore;
     use crate::testing::{MemoryStore, client_proofs, test_account};
     use crate::time::ManualClock;
 
@@ -509,6 +645,104 @@ mod tests {
                 client(),
             )
             .await
+    }
+
+    async fn new_password(f: &Fixture, user: &UserId, password: &[u8]) -> NewPassword {
+        let verifier = proton_sdk::crypto::generate_verifier(
+            password,
+            psh_srp::SIGNED_MODULUS,
+            psh_srp::BIT_LENGTH,
+        )
+        .unwrap();
+        let keys = f
+            .store
+            .user_keys(user)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|key| {
+                (
+                    key.id.clone(),
+                    "-----BEGIN PGP PRIVATE KEY BLOCK-----\nnew".to_owned(),
+                )
+            })
+            .collect();
+        NewPassword {
+            key_salt: vec![7; 16],
+            keys,
+            srp: SrpCredential {
+                version: AUTH_VERSION,
+                salt: BASE64.decode(verifier.salt).unwrap(),
+                verifier: BASE64.decode(verifier.verifier).unwrap(),
+                modulus_id: psh_srp::MODULUS_ID.to_owned(),
+            },
+        }
+    }
+
+    async fn unlock(f: &Fixture, ctx: &AuthContext, password: &[u8]) -> Result<Vec<String>> {
+        let info = f.auth.info("alice", None).await?;
+        let proofs = client_proofs(password, &info.salt, &info.server_ephemeral);
+        let proof = AuthAttempt {
+            username: String::new(),
+            client_ephemeral: proofs.0,
+            client_proof: proofs.1,
+            handshake: info.handshake,
+        };
+        Ok(f.auth.unlock_password(ctx, proof, None, None).await?.1)
+    }
+
+    #[tokio::test]
+    async fn password_change_needs_a_fresh_proof_and_ends_other_sessions() {
+        let f = fixture();
+        f.store.add(test_account("alice", b"old"));
+        let other = sign_in(&f, "alice", b"old").await.unwrap();
+        let login = sign_in(&f, "alice", b"old").await.unwrap();
+        f.clock.advance(Duration::from_secs(11 * 60));
+        let ctx = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        let change = new_password(&f, &login.user_id, b"new").await;
+        assert!(matches!(
+            f.auth.change_password(&ctx, change).await,
+            Err(Error::InsufficientScope("password"))
+        ));
+
+        assert!(matches!(
+            unlock(&f, &ctx, b"wrong").await,
+            Err(Error::InvalidCredentials)
+        ));
+        let scopes = unlock(&f, &ctx, b"old").await.unwrap();
+        assert!(scopes.contains(&"password".to_string()));
+        let ctx = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+
+        let mut partial = new_password(&f, &login.user_id, b"new").await;
+        partial.keys.clear();
+        assert!(f.auth.change_password(&ctx, partial).await.is_err());
+        f.auth
+            .change_password(&ctx, new_password(&f, &login.user_id, b"new").await)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            f.auth
+                .authenticate_request(other.uid.as_str(), &other.tokens.access_token)
+                .await,
+            Err(Error::Unauthorized)
+        ));
+        f.auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        assert!(sign_in(&f, "alice", b"old").await.is_err());
+        sign_in(&f, "alice", b"new").await.unwrap();
+        let keys = f.store.user_keys(&login.user_id).await.unwrap();
+        assert!(keys.iter().all(|key| key.key_salt == vec![7; 16]));
     }
 
     #[tokio::test]

@@ -475,6 +475,37 @@ $("edit-profile").onclick = () => openDialog({
     text("feedback", "Display name saved.");
   },
 });
+$("change-password").onclick = () => {
+  $("password-form").reset();
+  $("password-username").value = profile.username;
+  show("password-code", profile.totp);
+  show("password-code-label", profile.totp);
+  $("password-code").required = profile.totp;
+  notice("password-error");
+  $("password-dialog").showModal();
+  $("password-current").focus();
+};
+$("password-cancel").onclick = () => $("password-dialog").close();
+$("password-dialog").addEventListener("cancel", event => { if (working) event.preventDefault(); });
+$("password-form").onsubmit = event => {
+  event.preventDefault();
+  if ($("password-new").value !== $("password-confirm").value) {
+    notice("password-error", "The new passwords do not match.");
+    $("password-confirm").focus();
+    return;
+  }
+  run(async () => {
+    await call("password", {
+      current: $("password-current").value,
+      new: $("password-new").value,
+      code: profile.totp ? $("password-code").value : undefined,
+    });
+    $("password-form").reset();
+    $("password-dialog").close();
+    text("feedback", "Password changed. Other sessions were signed out.");
+    notice("account-error");
+  }, "password-error");
+};
 $("refresh").onclick = () => run(() => refreshListing());
 $("filter").oninput = render;
 $("search").onsubmit = event => {

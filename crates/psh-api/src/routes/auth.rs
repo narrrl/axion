@@ -1,15 +1,17 @@
-//! `auth/v4/*`
+//! `auth/v4/*`, and the two `core/v4` routes that change the password.
 
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use psh_domain::ids::{HandshakeId, SessionUid};
-use psh_domain::services::auth::AuthAttempt;
+use psh_domain::ids::{HandshakeId, SessionUid, UserKeyId};
+use psh_domain::model::SrpCredential;
+use psh_domain::services::auth::{AuthAttempt, NewPassword};
 use psh_wire::auth::{
     AuthRequest, AuthResponse, InfoRequest, InfoResponse, ModulusResponse, RefreshRequest,
     RefreshResponse, ScopesResponse, SecondFactorRequest, TwoFactorInfo,
 };
+use psh_wire::core::{UnlockPasswordRequest, UnlockPasswordResponse, UpdatePrivateKeysRequest};
 use psh_wire::envelope::Empty;
 use psh_wire::{Ok, flag};
 
@@ -27,6 +29,8 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/v4/scopes", get(scopes))
         .route("/auth/v4/refresh", post(refresh))
         .route("/auth/v4/modulus", get(modulus))
+        .route("/core/v4/users/password", put(unlock_password))
+        .route("/core/v4/keys/private", put(update_private_keys))
 }
 
 type Reply<T> = ApiResult<Json<Ok<T>>>;
@@ -137,4 +141,51 @@ async fn modulus(State(state): State<AppState>) -> Reply<ModulusResponse> {
         modulus: modulus.signed().to_owned(),
         modulus_id: modulus.id().to_owned(),
     })
+}
+
+/// `PUT core/v4/users/password`
+async fn unlock_password(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    ClientAddress(address): ClientAddress,
+    WireJson(request): WireJson<UnlockPasswordRequest>,
+) -> Reply<UnlockPasswordResponse> {
+    let proof = AuthAttempt {
+        username: String::new(),
+        client_ephemeral: base64_field("ClientEphemeral", &request.client_ephemeral)?,
+        client_proof: base64_field("ClientProof", &request.client_proof)?,
+        handshake: HandshakeId::new(request.srp_session),
+    };
+    let (server_proof, scopes) = state
+        .auth
+        .unlock_password(&ctx, proof, request.two_factor_code.as_deref(), address)
+        .await?;
+    reply(UnlockPasswordResponse {
+        server_proof: BASE64.encode(server_proof),
+        scopes,
+    })
+}
+
+/// `PUT core/v4/keys/private`
+async fn update_private_keys(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    WireJson(request): WireJson<UpdatePrivateKeysRequest>,
+) -> Reply<Empty> {
+    let new = NewPassword {
+        key_salt: base64_field("KeySalt", &request.key_salt)?,
+        keys: request
+            .user_keys
+            .into_iter()
+            .map(|key| (UserKeyId::new(key.id), key.private_key))
+            .collect(),
+        srp: SrpCredential {
+            version: request.auth.version,
+            salt: base64_field("Auth.Salt", &request.auth.salt)?,
+            verifier: base64_field("Auth.Verifier", &request.auth.verifier)?,
+            modulus_id: request.auth.modulus_id,
+        },
+    };
+    state.auth.change_password(&ctx, new).await?;
+    reply(Empty {})
 }

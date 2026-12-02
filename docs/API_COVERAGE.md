@@ -25,6 +25,14 @@ conformance tests, ⬜ not yet.
 | `GET core/v4/addresses/{id}` | ✅ |
 | `GET core/v4/keys/salts` (`locked` scope) | ✅ |
 | `GET core/v4/keys/all?Email=` | ✅ |
+| `PUT core/v4/users/password` (unlock password changes) | ✅ SRP proof again after `auth/v4/info`; TOTP code when enabled; counts toward the sign-in throttle |
+| `PUT core/v4/keys/private` (`password` scope) | ✅ `KeySalt`, every `UserKeys` entry and `Auth` verifier in one transaction; the user's other sessions end |
+
+The SDK has no call for the password change, so
+`crates/psh-conformance/tests/password.rs` drives both routes over the
+SDK's HTTP client and checks the result through SDK sign-in and key
+unlock. Address keys open through tokens encrypted to the user key, so
+only user keys are re-locked; `Keys` and `OrganizationKey` are not read.
 
 ## Drive tree and events — M2
 

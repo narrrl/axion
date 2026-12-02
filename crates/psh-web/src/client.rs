@@ -151,6 +151,24 @@ impl Client {
                 account.set_display_name(field(&data, "name")?).await?;
                 js_json(&account.profile())
             }
+            "password" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let current = match data["current"].take() {
+                    Value::String(value) => zeroize::Zeroizing::new(value),
+                    _ => return Err(DATA),
+                };
+                let new = match data["new"].take() {
+                    Value::String(value) => zeroize::Zeroizing::new(value),
+                    _ => return Err(DATA),
+                };
+                account
+                    .change_password(&current, &new, data["code"].as_str())
+                    .await?;
+                Ok(JsValue::NULL)
+            }
             "account" => {
                 let account = self
                     .account
