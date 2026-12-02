@@ -587,7 +587,7 @@ impl DriveStore for SqlStore {
         folder: &NewFolder,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         target_folder(&mut tx, volume, &folder.parent_id).await?;
         ensure_name_free(&mut tx, &folder.parent_id, &folder.name_hash, None).await?;
         let link = Link {
@@ -626,7 +626,7 @@ impl DriveStore for SqlStore {
         rename: &Rename,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let link = link_in(&mut tx, volume, id)
             .await?
             .ok_or(Error::NotFound("link"))?;
@@ -670,7 +670,7 @@ impl DriveStore for SqlStore {
     }
 
     async fn move_link(&self, volume: &VolumeId, change: &Move, now: UnixTime) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let link = link_in(&mut tx, volume, &change.link_id)
             .await?
             .ok_or(Error::NotFound("link"))?;
@@ -754,7 +754,7 @@ impl DriveStore for SqlStore {
         cursor: &EventId,
         limit: usize,
     ) -> Result<Option<(Vec<Event>, bool)>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let Some(after): Option<i64> =
             query_scalar("SELECT seq FROM volume_events WHERE id = ? AND volume_id = ?")
                 .bind(cursor.as_str())

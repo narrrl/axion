@@ -469,7 +469,7 @@ impl PhotoStore for SqlStore {
         tags: &[PhotoTag],
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         active_photo(&mut tx, volume, photo).await?;
         for tag in tags {
             let added =
@@ -495,7 +495,7 @@ impl PhotoStore for SqlStore {
         tags: &[PhotoTag],
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         active_photo(&mut tx, volume, photo).await?;
         for tag in tags {
             query("DELETE FROM photo_tags WHERE link_id = ? AND tag = ?")
@@ -515,7 +515,7 @@ impl PhotoStore for SqlStore {
         photo: &LinkId,
         now: UnixTime,
     ) -> Result<Vec<LinkId>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         active_photo(&mut tx, volume, photo).await?;
         let main: Option<String> =
             query_scalar("SELECT main_photo_link_id FROM photos WHERE link_id = ?")

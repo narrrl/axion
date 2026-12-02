@@ -619,7 +619,7 @@ impl FileStore for SqlStore {
         file: &NewFile,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         create_file_tx(&mut tx, volume, link, revision, file, now).await?;
         tx.commit().await.map_err(db_error)
     }
@@ -631,7 +631,7 @@ impl FileStore for SqlStore {
         revision: &NewRevision,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         create_revision_tx(&mut tx, volume, link, revision, now).await?;
         tx.commit().await.map_err(db_error)
     }
@@ -645,7 +645,7 @@ impl FileStore for SqlStore {
         content: &SealedContent,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         create_file_tx(&mut tx, volume, link, revision, file, now).await?;
         insert_blocks_tx(
             &mut tx,
@@ -669,7 +669,7 @@ impl FileStore for SqlStore {
         content: &SealedContent,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let new = NewRevision {
             visitor_session: None,
             id: revision.clone(),
@@ -762,7 +762,7 @@ impl FileStore for SqlStore {
         blocks: &[NewBlock],
         thumbnails: &[NewThumbnail],
     ) -> Result<(Vec<BlockId>, Vec<BlockId>)> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let (_, current) = revision_of(&mut tx, volume, link, revision).await?;
         if current.state != RevisionState::Draft {
             return Err(not_draft());
@@ -819,7 +819,7 @@ impl FileStore for SqlStore {
         seal: &Seal,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         seal_tx(&mut tx, volume, link, revision, seal, now).await?;
         tx.commit().await.map_err(db_error)
     }
@@ -830,7 +830,7 @@ impl FileStore for SqlStore {
         link: &LinkId,
         revision: &RevisionId,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let (file, current) = revision_of(&mut tx, volume, link, revision).await?;
         match current.state {
             RevisionState::Active => {
@@ -861,7 +861,7 @@ impl FileStore for SqlStore {
         revision: &RevisionId,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let (file, current) = revision_of(&mut tx, volume, link, revision).await?;
         if current.state != RevisionState::Obsolete {
             return Err(Error::IncompatibleState(
@@ -900,7 +900,7 @@ impl FileStore for SqlStore {
         new_id: &LinkId,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[source, target]).await?;
         let original = link_in(&mut tx, source, &change.link_id)
             .await?
             .ok_or(Error::NotFound("link"))?;
@@ -1005,7 +1005,7 @@ impl FileStore for SqlStore {
     }
 
     async fn delete_draft(&self, volume: &VolumeId, link: &LinkId) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let file = link_in(&mut tx, volume, link)
             .await?
             .ok_or(Error::NotFound("link"))?;

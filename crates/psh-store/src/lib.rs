@@ -34,6 +34,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use psh_domain::Error;
+use psh_domain::ids::VolumeId;
 use sqlx::any::{AnyConnectOptions, AnyPoolOptions};
 use sqlx::{AnyPool, Row};
 
@@ -150,6 +151,50 @@ impl SqlStore {
         }
     }
 
+    /// Begin a write confined to the volumes `volumes` and their owners'
+    /// accounts (quota). On SQLite this is [`write`](Self::write). On
+    /// PostgreSQL it holds the instance write lock shared, so instance-wide
+    /// writers still exclude it, and an exclusive lock per owning account,
+    /// taken in a fixed order so two writers cannot deadlock. Writers on
+    /// different accounts then run in parallel.
+    ///
+    /// Use it only for writes that read and change nothing outside these
+    /// volumes and their owners' `users` rows.
+    pub(crate) async fn write_volumes(&self, volumes: &[&VolumeId]) -> psh_domain::Result<Tx> {
+        if self.backend == Backend::Sqlite {
+            return self.write().await;
+        }
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        query("SELECT pg_advisory_xact_lock_shared(?)")
+            .bind(WRITE_LOCK)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        // A volume's owner never changes, so reading it before the lock
+        // is safe. An unknown volume takes no lock; the write then fails.
+        let mut keys = Vec::with_capacity(volumes.len());
+        for volume in volumes {
+            let owner: Option<String> = query_scalar("SELECT user_id FROM volumes WHERE id = ?")
+                .bind(volume.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            if let Some(owner) = owner {
+                keys.push(account_lock(&owner));
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            query("SELECT pg_advisory_xact_lock(?)")
+                .bind(key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+        Ok(tx)
+    }
+
     /// A value from `instance_meta`, created with `init` on first use. Holds
     /// instance-wide secrets such as the decoy-salt key.
     pub async fn instance_secret(
@@ -200,6 +245,19 @@ impl SqlStore {
     pub async fn close(&self) {
         self.pool.close().await;
     }
+}
+
+/// The advisory lock key of an account's writes. A collision with another
+/// account, or with [`WRITE_LOCK`], only serialises writers needlessly.
+/// FNV-1a: stable across versions, which matters while two server versions
+/// share a database during a rolling restart.
+fn account_lock(user: &str) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in b"psh-account-lock:".iter().chain(user.as_bytes()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash as i64
 }
 
 /// `sqlite://` URL of a file, with the characters SQLite's URL parsing

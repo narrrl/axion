@@ -248,7 +248,7 @@ impl AlbumStore for SqlStore {
         album: &NewAlbum,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let root: String = query_scalar("SELECT root_link_id FROM volumes WHERE id = ?")
             .bind(volume.as_str())
             .fetch_optional(&mut *tx)
@@ -342,7 +342,7 @@ impl AlbumStore for SqlStore {
         update: &AlbumUpdate,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let link = active_album(&mut tx, volume, album).await?;
         if let Some(cover) = &update.cover_link_id {
             if members(&mut tx, album, &[cover.as_str()]).await?.is_empty() {
@@ -393,7 +393,7 @@ impl AlbumStore for SqlStore {
         delete_photos: bool,
         now: UnixTime,
     ) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         link_in(&mut tx, volume, album)
             .await?
             .filter(|l| l.kind == LinkType::Album)
@@ -526,7 +526,7 @@ impl AlbumStore for SqlStore {
         photos: &[LinkId],
         now: UnixTime,
     ) -> Result<Vec<(LinkId, Result<()>)>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         active_album(&mut tx, volume, album).await?;
         let mut outcomes = Vec::with_capacity(photos.len());
         let mut removed = false;

@@ -126,7 +126,7 @@ impl TrashStore for SqlStore {
         since: UnixTime,
         now: UnixTime,
     ) -> Result<Vec<(LinkId, Result<()>)>> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let mut outcomes = Vec::with_capacity(links.len());
         for link in links {
             let outcome = match visitor_may_remove(&mut tx, volume, link, session, since).await {
@@ -143,7 +143,7 @@ impl TrashStore for SqlStore {
     }
 
     async fn trash_link(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let link = link_in(&mut tx, volume, id)
             .await?
             .ok_or(Error::NotFound("link"))?;
@@ -168,7 +168,7 @@ impl TrashStore for SqlStore {
     }
 
     async fn restore_link(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let link = link_in(&mut tx, volume, id)
             .await?
             .ok_or(Error::NotFound("link"))?;
@@ -197,7 +197,7 @@ impl TrashStore for SqlStore {
     }
 
     async fn delete_trashed(&self, volume: &VolumeId, id: &LinkId, now: UnixTime) -> Result<()> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         trashed_link(&mut tx, volume, id).await?;
         delete_subtree(&mut tx, volume, id, now).await?;
         tx.commit().await.map_err(db_error)
@@ -262,7 +262,7 @@ impl TrashStore for SqlStore {
     }
 
     async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize> {
-        let mut tx = self.write().await?;
+        let mut tx = self.write_volumes(&[volume]).await?;
         let ids: Vec<String> =
             query_scalar("SELECT id FROM links WHERE volume_id = ? AND state = 2 ORDER BY seq")
                 .bind(volume.as_str())

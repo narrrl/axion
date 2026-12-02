@@ -477,7 +477,12 @@ impl Config {
             figment = figment.merge(Toml::file_exact(file));
         }
         figment
-            .merge(Env::prefixed("PSH_").split("__"))
+            .merge(
+                // PSH_TEST_* configure the test suites, not the server.
+                Env::prefixed("PSH_")
+                    .filter(|key| !key.as_str().to_ascii_lowercase().starts_with("test_"))
+                    .split("__"),
+            )
             .extract()
             .map_err(Box::new)
     }
