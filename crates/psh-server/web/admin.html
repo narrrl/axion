@@ -65,6 +65,24 @@
         </div>
       </section>
     </div>
+    <section class="panel accounts" aria-labelledby="accounts-title">
+      <div class="section-title"><h2 id="accounts-title">Accounts</h2><p id="accounts-status" role="status"></p></div>
+      <form id="unlock" class="inline-form">
+        <label for="token">Operator token</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+        <button type="submit">Unlock</button>
+        <p>Run <code>psh admin token</code> on the server to get one. It is kept for this tab only.</p>
+      </form>
+      <div id="accounts" hidden>
+        <div class="section-title"><p>Quota changes apply at once. Disabling and signing out end every session.</p><button id="lock" type="button">Lock</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Account</th><th scope="col">Used</th><th scope="col">Quota</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="account-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 </body>
 </html>

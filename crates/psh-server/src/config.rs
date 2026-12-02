@@ -248,7 +248,8 @@ pub struct MetricsConfig {
     /// authentication: only turn it on for a test instance whose metrics
     /// address nobody else can reach.
     pub fault_control: bool,
-    /// Serve the read-only operator dashboard on a loopback metrics listener.
+    /// Serve the operator dashboard on a loopback metrics listener. Its
+    /// account actions also need the token from `psh admin token`.
     pub dashboard: bool,
 }
 

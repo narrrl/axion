@@ -59,6 +59,19 @@ enum Command {
     /// Manage the instance's own SRP modulus.
     #[command(subcommand)]
     Modulus(ModulusCommand),
+    /// Manage the dashboard's operator token.
+    #[command(subcommand)]
+    Admin(AdminCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum AdminCommand {
+    /// Print a new operator token for the dashboard's account actions
+    /// (quota, disable, sign out). Replaces the previous token; the
+    /// running server picks it up without a restart.
+    Token,
+    /// Remove the operator token, turning the account actions off.
+    Revoke,
 }
 
 #[derive(Debug, Subcommand)]
@@ -160,6 +173,27 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::User(command) => user(config, command).await,
         Command::Modulus(command) => modulus(config, command).await,
+        Command::Admin(command) => {
+            let path = psh_server::admin_token::path(&config.storage.data_dir);
+            match command {
+                AdminCommand::Token => {
+                    std::fs::create_dir_all(&config.storage.data_dir)?;
+                    let token = psh_server::admin_token::issue(&path)?;
+                    eprintln!(
+                        "Paste this into the dashboard. It is shown once; the previous token no longer works."
+                    );
+                    println!("{token}");
+                }
+                AdminCommand::Revoke => {
+                    if psh_server::admin_token::revoke(&path)? {
+                        eprintln!("operator token removed; dashboard account actions are off");
+                    } else {
+                        eprintln!("no operator token was issued");
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::Diagnose { output } => diagnose(config, output).await,
         Command::Backup { target } => {
             let services = Services::open(&config).await?;

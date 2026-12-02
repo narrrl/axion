@@ -169,6 +169,116 @@ async function diagnostics() {
   }
 }
 
+const tokenKey = "psh-operator-token";
+
+function parseSize(input) {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)i?b?\s*$/i.exec(input);
+  if (!match) return null;
+  const power = " kmgtp".indexOf((match[2] || " ").toLowerCase());
+  return Math.round(Number(match[1]) * 1024 ** power);
+}
+
+async function operator(method, path, body) {
+  const result = await fetch(path, {
+    method,
+    headers: {
+      Authorization: `Bearer ${sessionStorage.getItem(tokenKey) ?? ""}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (result.status === 401 || result.status === 403) {
+    sessionStorage.removeItem(tokenKey);
+    showAccounts(false);
+  }
+  if (!result.ok) throw new Error((await result.text()) || `HTTP ${result.status}`);
+  return result.status === 204 ? null : result.json();
+}
+
+function showAccounts(unlocked) {
+  show("accounts", unlocked);
+  show("unlock", !unlocked);
+  if (!unlocked) $("account-rows").replaceChildren();
+}
+
+async function act(label, work) {
+  text("accounts-status", `${label}…`);
+  try {
+    await work();
+    text("accounts-status", `${label}: done`);
+    await accounts();
+    diagnostics();
+  } catch (error) {
+    text("accounts-status", `${label} failed: ${error.message}`);
+  }
+}
+
+function accountRow(account) {
+  const row = document.createElement("tr");
+  const path = `/admin/accounts/${encodeURIComponent(account.username)}`;
+  const name = row.insertCell();
+  name.textContent = account.username;
+  name.title = account.displayName;
+  row.insertCell().textContent = bytes(account.usedBytes);
+  row.insertCell().textContent = bytes(account.maxBytes);
+  const status = row.insertCell();
+  status.textContent = account.disabled ? "Disabled" : account.totp ? "Active · 2FA" : "Active";
+  status.className = account.disabled ? "off" : "";
+  const actions = row.insertCell().appendChild(document.createElement("div"));
+  actions.className = "actions";
+  const quota = actions.appendChild(document.createElement("input"));
+  quota.value = bytes(account.maxBytes).replace(" ", "");
+  quota.setAttribute("aria-label", `New quota for ${account.username}`);
+  const save = actions.appendChild(document.createElement("button"));
+  save.type = "button";
+  save.textContent = "Set quota";
+  save.addEventListener("click", () => {
+    const maxBytes = parseSize(quota.value);
+    if (maxBytes == null) {
+      text("accounts-status", "Write a quota like 5GiB, 500MiB or 0.");
+      return;
+    }
+    act(`Quota for ${account.username}`, () => operator("PUT", `${path}/quota`, { maxBytes }));
+  });
+  const toggle = actions.appendChild(document.createElement("button"));
+  toggle.type = "button";
+  toggle.textContent = account.disabled ? "Enable" : "Disable";
+  toggle.addEventListener("click", () =>
+    act(`${toggle.textContent} ${account.username}`, () =>
+      operator("PUT", `${path}/disabled`, { disabled: !account.disabled })));
+  const signOut = actions.appendChild(document.createElement("button"));
+  signOut.type = "button";
+  signOut.textContent = "Sign out";
+  signOut.addEventListener("click", () =>
+    act(`Sign out ${account.username}`, () => operator("POST", `${path}/sign-out`)));
+  return row;
+}
+
+async function accounts() {
+  const list = await operator("GET", "/admin/accounts");
+  $("account-rows").replaceChildren(...list.map(accountRow));
+  showAccounts(true);
+}
+
+$("unlock").addEventListener("submit", async event => {
+  event.preventDefault();
+  sessionStorage.setItem(tokenKey, $("token").value.trim());
+  $("token").value = "";
+  try {
+    await accounts();
+    text("accounts-status", "");
+  } catch (error) {
+    text("accounts-status", error.message);
+  }
+});
+$("lock").addEventListener("click", () => {
+  sessionStorage.removeItem(tokenKey);
+  showAccounts(false);
+  text("accounts-status", "");
+});
+if (sessionStorage.getItem(tokenKey)) accounts().catch(error => text("accounts-status", error.message));
+
 $("refresh").addEventListener("click", diagnostics);
 new ResizeObserver(draw).observe($("history"));
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);

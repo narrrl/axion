@@ -27,6 +27,43 @@ async fn fetch(addr: SocketAddr, host: &str, path: &str) -> String {
     .unwrap()
 }
 
+/// One request to the dashboard, as its page sends it: same origin, with
+/// the operator token when given.
+async fn send(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n"
+    );
+    if let Some(token) = token {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    let body = body.unwrap_or_default();
+    if !body.is_empty() {
+        request.push_str("Content-Type: application/json\r\n");
+    }
+    request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    let response = tokio::task::spawn_blocking(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    })
+    .await
+    .unwrap();
+    let status = response[9..12].parse().unwrap();
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_owned())
+        .unwrap_or_default();
+    (status, body)
+}
+
 async fn scrape(addr: SocketAddr) -> String {
     fetch(addr, "metrics", "/metrics").await
 }
@@ -178,4 +215,136 @@ async fn changing_quota_updates_sdk_reads_and_upload_enforcement() {
         .upload_file(&root.uid, "new.txt", "text/plain", b"more")
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn dashboard_account_actions_need_the_operator_token() {
+    let mut config = Config::default();
+    config.metrics.dashboard = true;
+    let instance = Instance::start_with(config).await;
+    instance.create_user("alice", PASSWORD).await;
+    let metrics = server::spawn_metrics(&instance.services, "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = metrics.addr;
+
+    // Off until a token is issued.
+    let (status, _) = send(addr, "GET", "/admin/accounts", Some("guess"), None).await;
+    assert_eq!(status, 403);
+    let token = instance.services.issue_admin_token().unwrap();
+    assert_eq!(
+        send(addr, "GET", "/admin/accounts", None, None).await.0,
+        401
+    );
+    assert_eq!(
+        send(addr, "GET", "/admin/accounts", Some("guess"), None)
+            .await
+            .0,
+        401
+    );
+    // Another site's page cannot drive it, token or not.
+    let foreign = format!(
+        "POST /admin/accounts/alice/sign-out HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Site: cross-site\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let response = tokio::task::spawn_blocking(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(foreign.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    })
+    .await
+    .unwrap();
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+
+    let (status, body) = send(addr, "GET", "/admin/accounts", Some(&token), None).await;
+    assert_eq!(status, 200);
+    let rows: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rows[0]["username"], "alice");
+    assert_eq!(rows[0]["maxBytes"], 5i64 << 30);
+    assert_eq!(rows[0]["disabled"], false);
+
+    // Quota: the SDK reads the new limit.
+    let unlocked = instance.sign_in("alice", PASSWORD).await;
+    let account = AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases);
+    let (status, _) = send(
+        addr,
+        "PUT",
+        "/admin/accounts/alice/quota",
+        Some(&token),
+        Some(r#"{"maxBytes":1048576}"#),
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert_eq!(account.quota().await.unwrap().max_space, 1 << 20);
+    let (status, _) = send(
+        addr,
+        "PUT",
+        "/admin/accounts/alice/quota",
+        Some(&token),
+        Some(r#"{"maxBytes":-1}"#),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let (status, _) = send(
+        addr,
+        "PUT",
+        "/admin/accounts/nobody/quota",
+        Some(&token),
+        Some(r#"{"maxBytes":1}"#),
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    // Sign-out ends the SDK session.
+    let (status, body) = send(
+        addr,
+        "POST",
+        "/admin/accounts/alice/sign-out",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["sessions"].as_u64() >= Some(1));
+    assert!(account.quota().await.is_err());
+
+    // Disabled accounts cannot sign in until enabled again.
+    let disable = |disabled: bool| {
+        send(
+            addr,
+            "PUT",
+            "/admin/accounts/alice/disabled",
+            Some(&token),
+            Some(if disabled {
+                r#"{"disabled":true}"#
+            } else {
+                r#"{"disabled":false}"#
+            }),
+        )
+    };
+    assert_eq!(disable(true).await.0, 204);
+    assert!(
+        proton_sdk::login::begin(instance.client_config(), "alice", PASSWORD, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(disable(false).await.0, 204);
+    instance.sign_in("alice", PASSWORD).await;
+
+    // A new token replaces the old one.
+    let replaced = instance.services.issue_admin_token().unwrap();
+    assert_eq!(
+        send(addr, "GET", "/admin/accounts", Some(&token), None)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        send(addr, "GET", "/admin/accounts", Some(&replaced), None)
+            .await
+            .0,
+        200
+    );
+    metrics.stop().await.unwrap();
 }

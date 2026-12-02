@@ -11,8 +11,9 @@ dashboard = true
 ```
 
 Open `http://127.0.0.1:9464/admin/` directly in your browser. The dashboard
-listens on loopback and accepts loopback Host values. It includes a read-only
-view of instance-wide traffic and storage. For a remote native deployment,
+listens on loopback and accepts loopback Host values. It shows
+instance-wide traffic and storage, and, once unlocked with the operator
+token, lists accounts and changes them. For a remote native deployment,
 forward the port over SSH with `ssh -N -L 9464:127.0.0.1:9464 host`.
 Container deployments need access to the listener in the container's network
 namespace. The default Compose configuration exposes the public Drive port
@@ -29,6 +30,21 @@ through Caddy. It provides shell access for the operator commands below.
   blob cleanup, and aggregate account quotas. Refresh runs a new database
   snapshot. Download saves the redacted snapshot as JSON. These reads use
   the database counters and skip object-store enumeration.
+
+- **Accounts** needs the operator token. Run `psh admin token` on the server
+  and paste the token into the page; the tab keeps it until it closes or you
+  press Lock. The table lists each account's usage, quota and status.
+  **Set quota** takes sizes such as `100GiB` or `0`. **Disable** blocks
+  sign-in and ends every session; **Enable** lifts that. **Sign out** ends
+  every session but leaves the account usable.
+
+The operator token is stored only as a SHA-256 hash in `admin-token` in the
+data directory. Running `psh admin token` again replaces it, and the running
+server accepts only the new token from then on. `psh admin revoke` deletes
+it and turns the account actions off. Without a token the actions answer
+`403`, so a dashboard that is only watched never needs one. Every action
+still requires a loopback Host and a same-origin request, so another site
+open in the same browser cannot reach them.
 
 The dashboard is opt-in. Prometheus continues to scrape `/metrics` for
 long-term history, and configured OpenTelemetry exporters can capture traces.
@@ -51,7 +67,8 @@ saturate at the maximum signed 64-bit byte count.
 `psh diagnose` includes the database counters, redacted configuration, and a
 physical inventory of the blob backend. Run it explicitly when you need that
 inventory. Account creation, login controls, session revocation, and TOTP
-enrollment are available through `psh user --help`. For Compose, run these
+enrollment are available through `psh user --help`; quota, disabling and
+signing out are also on the dashboard. For Compose, run these
 commands with `docker compose -f deploy/compose.yaml exec psh psh` in place
 of `psh`.
 

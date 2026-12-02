@@ -59,6 +59,8 @@ pub struct Services {
     /// Whether the metrics listener also serves `/faults`.
     fault_control: bool,
     dashboard: bool,
+    /// The operator token's hash file, for dashboard account actions.
+    admin_token: Arc<std::path::PathBuf>,
     started: std::time::Instant,
     web: crate::web::Assets,
     public_url: Option<Arc<str>>,
@@ -178,6 +180,7 @@ impl Services {
             faults,
             fault_control: config.metrics.fault_control,
             dashboard: config.metrics.dashboard,
+            admin_token: Arc::new(crate::admin_token::path(&config.storage.data_dir)),
             started: std::time::Instant::now(),
             web: crate::web::Assets::load(config.server.web_assets.as_deref())?,
             public_url: config.server.public_url.as_deref().map(Arc::from),
@@ -192,6 +195,12 @@ impl Services {
             admin: AdminService::new(shared, arc, Arc::new(SystemClock)),
             store,
         })
+    }
+
+    /// Issue a new operator token for dashboard account actions, as
+    /// `psh admin token` does, replacing any earlier one.
+    pub fn issue_admin_token(&self) -> anyhow::Result<String> {
+        crate::admin_token::issue(&self.admin_token)
     }
 
     pub fn router(&self) -> axum::Router {
@@ -234,12 +243,14 @@ impl Services {
             router
         };
         if self.dashboard {
-            router.merge(crate::dashboard::routes(
-                self.metrics.clone(),
-                self.diagnostics.clone(),
-                self.faults.clone(),
-                self.started,
-            ))
+            router.merge(crate::dashboard::routes(crate::dashboard::Dashboard {
+                metrics: self.metrics.clone(),
+                diagnostics: self.diagnostics.clone(),
+                admin: self.admin.clone(),
+                faults: self.faults.clone(),
+                started: self.started,
+                token: self.admin_token.clone(),
+            }))
         } else {
             router
         }

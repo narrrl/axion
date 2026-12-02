@@ -75,7 +75,8 @@ filter = "info,sqlx=warn,pgp=error"
 # (loopback or an internal network): the counters describe the whole
 # instance. Unset, no metrics listener runs.
 # listen = "127.0.0.1:9464"
-# Serve the read-only dashboard at /admin/ on a loopback listener.
+# Serve the operator dashboard at /admin/ on a loopback listener. Its
+# account actions also need a token from `psh admin token`.
 # dashboard = false
 # Also serve GET/PUT/DELETE /faults there, to change the [faults] profile
 # while the server runs, e.g.

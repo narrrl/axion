@@ -76,7 +76,7 @@ runs it behind Caddy.
 | `psh serve` | Run the server |
 | `psh config` | Print the effective configuration |
 | `psh serve` with `metrics.listen` set | Also serve Prometheus metrics at `/metrics` on that address |
-| `metrics.dashboard = true` | Open the read-only operator dashboard at `/admin/` on the loopback metrics listener ([setup](docs/ADMIN.md)) |
+| `metrics.dashboard = true` | Open the operator dashboard at `/admin/` on the loopback metrics listener ([setup](docs/ADMIN.md)) |
 | `psh diagnose [--output report.json]` | Print a report to attach to a bug report (counts and versions, no names or IDs) |
 | `psh user create <name> [--email] [--quota "100 GiB"] [--password-stdin]` | Provision an account and its photos volume |
 | `psh user photos <name> [--password-stdin]` | Give an older account a photos volume (needs its password) |

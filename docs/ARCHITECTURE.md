@@ -372,11 +372,14 @@ share passphrase and the shared node's passphrase and name
   profile while the server runs, which the conformance tests use to sign in
   cleanly first.
 - With `metrics.dashboard = true`, the loopback metrics listener serves a
-  read-only operator dashboard at `/admin/`. Traffic samples read the
-  in-memory request registry. System snapshots reuse the diagnostics store
-  and read aggregate quota from the same database snapshot. Quota writes use
-  the operator CLI and the storage write lock shared with block reservations.
-  See [operator setup](ADMIN.md).
+  operator dashboard at `/admin/`. Traffic samples read the in-memory
+  request registry. System snapshots reuse the diagnostics store and read
+  aggregate quota from the same database snapshot. Account actions
+  (`/admin/accounts…`: list, quota, disable, sign out) call `AdminService`,
+  as the CLI does, and need the operator token from `psh admin token`
+  (`psh-server/src/admin_token.rs`; only its SHA-256 is stored, in the data
+  directory, and re-read per request). Quota writes take the storage write
+  lock shared with block reservations. See [operator setup](ADMIN.md).
 
 - With `metrics.fault_control = true`, the metrics listener also serves
   `/faults` (`psh-server/src/ops.rs`): `GET` shows the profile in force as
