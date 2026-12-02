@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 FROM rust:1.96-bookworm AS build
-RUN rustup target add wasm32-unknown-unknown
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
 WORKDIR /src
+COPY rust-toolchain.toml .
+RUN rustup target add wasm32-unknown-unknown
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
