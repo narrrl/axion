@@ -25,8 +25,8 @@ thread_local! {
     static CLIENT: RefCell<Option<Client>> = RefCell::new(Some(Client::default()));
 }
 
-/// The worker serializes commands. Only view data and finished download blobs
-/// go back to the page. Tokens and unlocked keys stay in the worker.
+/// The worker serializes commands. Only view data and decrypted download
+/// blocks go back to the page side. Tokens and unlocked keys stay in the worker.
 #[wasm_bindgen]
 pub async fn execute(command: String, payload: JsValue) -> std::result::Result<JsValue, JsValue> {
     let mut client = CLIENT
@@ -44,6 +44,19 @@ impl Client {
             let (drive, account) = self.drive_and_account().await?;
             drive.upload(account, &file).await?;
             return Ok(JsValue::NULL);
+        }
+        if command == "download" {
+            // The payload carries the sink function, which JSON would drop.
+            let id = Reflect::get(&payload, &"id".into())
+                .ok()
+                .and_then(|id| id.as_string())
+                .ok_or(DATA)?;
+            let write: js_sys::Function = Reflect::get(&payload, &"write".into())
+                .map_err(|_| DATA)?
+                .dyn_into()
+                .map_err(|_| DATA)?;
+            let (drive, account) = self.drive_and_account().await?;
+            return Ok(drive.download(account, &id, &write).await?.into());
         }
         let payload = JSON::stringify(&payload)
             .map_err(|_| DATA)?
@@ -128,13 +141,6 @@ impl Client {
                             .change_trash(account, command, field(&data, "id")?)
                             .await?;
                         Ok(JsValue::NULL)
-                    }
-                    "download" => {
-                        let (name, blob) = drive.download(account, field(&data, "id")?).await?;
-                        let result = js_sys::Object::new();
-                        Reflect::set(&result, &"name".into(), &name.into()).map_err(|_| DATA)?;
-                        Reflect::set(&result, &"blob".into(), &blob).map_err(|_| DATA)?;
-                        Ok(result.into())
                     }
                     _ => Err(DATA),
                 }

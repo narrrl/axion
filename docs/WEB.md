@@ -33,13 +33,14 @@ as native clients. Reloading the page starts a fresh browser session.
 2. **Personal Drive.** Bootstrap My Files, paginate folder contents, and decrypt
    names locally. Support folder creation, rename, encrypted upload and
    download, and Trash with restore and permanent deletion. Upload reads files
-   in 4 MiB blocks. Downloads use browser Blob storage with a 512 MiB limit
-   and check block hashes and the revision's signed manifest before saving.
+   in 4 MiB blocks. Downloads stream block by block and check each block's
+   hash, then the revision's signed manifest, before the file is kept (see
+   [Downloads](#downloads)).
 3. **Account.** Add a profile and storage view with authenticator status,
    display-name editing, and sign-out. The operator CLI provisions accounts
    and manages authenticator enrollment.
 4. **Next milestones.** Move browser transport support and shared crypto
-   into the SDK, then add large streaming downloads, shared items and links,
+   into the SDK, then add shared items and links,
    Photos and devices. Account security work needs SDK and API design for
    password changes that preserve keys, authenticator enrollment, and session
    management.
@@ -47,6 +48,23 @@ as native clients. Reloading the page starts a fresh browser session.
 The browser client currently uses the normal block upload path for every
 file, including empty files. The browser searches the current listing by
 name. Public links, sharing, and Photos have separate SDK/API flows.
+
+## Downloads
+
+The worker decrypts one 4 MiB block at a time and hands it to a sink, so a
+download needs about one block of memory whatever the file size:
+
+1. **Save dialog** (Chromium over HTTPS or localhost). The page asks where
+   to save while the click still counts, and hands the file's stream to the
+   worker. Blocks go straight to disk. The browser keeps them in a
+   temporary file until the worker closes the stream, and the worker aborts
+   instead when a hash or the manifest signature does not check out, so a
+   tampered file never appears under the chosen name.
+2. **Private storage** (other browsers). Blocks go to a temporary file in
+   the origin's private file system; once verified, the browser saves it as
+   a normal download. Failed downloads are deleted at once, finished ones
+   after an hour. The browser's storage quota for the origin limits the size.
+3. **Memory**, only where neither exists, with a 512 MiB limit.
 
 ## Crypto provenance
 

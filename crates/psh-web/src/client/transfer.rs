@@ -1,14 +1,14 @@
 //! File and block DTO fields follow psh-wire::files and proton-drive-rs src/dtos.rs.
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use js_sys::{Array, Object, Uint8Array};
+use js_sys::{Function, Object, Promise, Uint8Array};
 use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, File};
+use web_sys::File;
 use zeroize::Zeroizing;
 
 use crate::api::{self, DATA, Error, NETWORK, Result, array, component, field};
@@ -18,7 +18,6 @@ use super::account::{Account, decode};
 use super::drive::{Drive, encrypted_name, name_error};
 
 const BLOCK_SIZE: u64 = 4 * 1024 * 1024;
-const MAX_BROWSER_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const FILE_INTEGRITY: Error = Error::Message("This file failed its integrity check.");
 
 struct Draft<'a> {
@@ -153,7 +152,17 @@ impl Drive {
         }))
     }
 
-    pub async fn download(&self, account: &mut Account, id: &str) -> Result<(String, Blob)> {
+    /// Download the active revision of `id`, handing each verified,
+    /// decrypted block to `write` (a JS function taking a `Uint8Array`,
+    /// optionally returning a promise). Returns the file name. The manifest
+    /// signature is checked only after the last block, so on any error the
+    /// caller must discard what `write` received.
+    pub async fn download(
+        &self,
+        account: &mut Account,
+        id: &str,
+        write: &Function,
+    ) -> Result<String> {
         let (entry, link) = self.entry(id)?;
         let file = &entry["File"];
         let revision = field(&file["ActiveRevision"], "RevisionID")?;
@@ -164,7 +173,6 @@ impl Drive {
         let content_key = key.decrypt_content_key(&packet)?;
         let path = self.revision_path(id, revision);
         let mut index = 1u64;
-        let parts = Array::new();
         let mut manifest = Vec::new();
         let mut total = 0u64;
         let mut revision_metadata = Value::Null;
@@ -187,7 +195,7 @@ impl Drive {
                     "ManifestSignature": revision["ManifestSignature"], "SignatureEmail": revision["SignatureEmail"],
                     "Size": revision["Size"],
                 });
-                check_download_size(revision["Size"].as_u64().ok_or(DATA)?)?;
+                revision["Size"].as_u64().ok_or(DATA)?;
             }
 
             let blocks = array(revision, "Blocks")?;
@@ -211,8 +219,7 @@ impl Drive {
                 }
                 let plaintext = content_key.decrypt_block(&bytes)?;
                 total += plaintext.len() as u64;
-                check_download_size(total)?;
-                parts.push(&api::blob(&plaintext)?.into());
+                deliver(write, &plaintext).await?;
                 manifest.extend_from_slice(&digest);
                 progress(total, revision_metadata["Size"].as_u64().unwrap_or(total))?;
                 index += 1;
@@ -222,8 +229,7 @@ impl Drive {
             }
         }
         verify_manifest(account, &key, &revision_metadata, &manifest).await?;
-        let blob = Blob::new_with_blob_sequence(&parts).map_err(|_| DATA)?;
-        Ok((name, blob))
+        Ok(name)
     }
 
     fn revision_path(&self, id: &str, rev: &str) -> String {
@@ -271,11 +277,18 @@ async fn verify_manifest(
     Err(FILE_INTEGRITY)
 }
 
-fn check_download_size(bytes: u64) -> Result<()> {
-    if bytes > MAX_BROWSER_DOWNLOAD {
-        return Err(Error::Message(
-            "Use a desktop client to download files larger than 512 MiB.",
-        ));
+const SAVE_FAILED: Error =
+    Error::Message("The download could not be saved. Check free disk space and try again.");
+
+/// Hand one block to the page's sink and wait until it took it, so at most
+/// one block is buffered at a time.
+async fn deliver(write: &Function, plaintext: &[u8]) -> Result<()> {
+    let chunk = Uint8Array::from(plaintext);
+    let returned = write
+        .call1(&JsValue::NULL, &chunk)
+        .map_err(|_| SAVE_FAILED)?;
+    if let Ok(promise) = returned.dyn_into::<Promise>() {
+        JsFuture::from(promise).await.map_err(|_| SAVE_FAILED)?;
     }
     Ok(())
 }

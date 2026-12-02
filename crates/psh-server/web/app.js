@@ -53,12 +53,17 @@ async function launchWorker() {
   return ready;
 }
 
-async function call(command, payload = {}) {
+async function call(command, payload = {}, transferred = []) {
   await ready;
   return new Promise((resolve, reject) => {
     const id = ++sequence;
     pending = { id, resolve, reject };
-    worker.postMessage({ id, command, payload });
+    try {
+      worker.postMessage({ id, command, payload }, transferred);
+    } catch (error) {
+      pending = undefined;
+      reject(error);
+    }
   });
 }
 
@@ -290,11 +295,39 @@ function transfer(label) {
   show("transfer", true);
 }
 
+// Where the user wants the file, asked while the click still counts as a
+// user gesture. Browsers without a save dialog get null and save through
+// the worker's temporary file instead.
+function chooseDestination(name) {
+  if (!window.showSaveFilePicker || !window.isSecureContext) return Promise.resolve(null);
+  return showSaveFilePicker({ suggestedName: name })
+    .then(handle => handle.createWritable())
+    .catch(error => error?.name === "AbortError" ? "cancelled" : null);
+}
+
 function download(item) {
+  const destination = chooseDestination(item.name);
   run(async () => {
+    const stream = await destination;
+    if (stream === "cancelled") return;
     transfer(`Downloading ${item.name}`);
     try {
-      const { name, blob } = await call("download", { id: item.id });
+      let result;
+      try {
+        result = stream
+          ? await call("download", { id: item.id, stream }, [stream])
+          : await call("download", { id: item.id });
+      } catch (error) {
+        // This browser cannot hand the picked file to the worker.
+        if (error?.name !== "DataCloneError") throw error;
+        await stream.abort().catch(() => {});
+        result = await call("download", { id: item.id });
+      }
+      if (result.saved) {
+        text("feedback", `Saved ${result.name}.`);
+        return;
+      }
+      const { name, blob } = result;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
