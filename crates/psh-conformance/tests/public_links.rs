@@ -157,6 +157,29 @@ async fn custom_passwords_and_updates_keep_the_url() {
 }
 
 #[tokio::test]
+async fn guessing_a_link_password_is_throttled() {
+    let (instance, alice) = alice().await;
+    let root = alice.get_my_files_folder().await.unwrap();
+    let file = alice
+        .upload_file(&root.uid, "plan.txt", "text/plain", b"the plan")
+        .await
+        .unwrap();
+    let link = alice
+        .create_public_link(&file, MemberRole::Viewer, Some("hunter2"), None)
+        .await
+        .unwrap();
+    let url = link.url.clone().unwrap();
+    for _ in 0..10 {
+        let guess =
+            ProtonDrivePublicLinkClient::open(instance.client_config(), &url, Some("guess")).await;
+        assert!(guess.is_err());
+    }
+    let throttled =
+        ProtonDrivePublicLinkClient::open(instance.client_config(), &url, Some("hunter2")).await;
+    assert_eq!(api_code(&throttled), Some(ResponseCode::TooManyRequests));
+}
+
+#[tokio::test]
 async fn bookmarks_keep_links_found_elsewhere() {
     let (instance, alice) = alice().await;
     instance.create_user("bob", PASSWORD).await;

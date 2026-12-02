@@ -108,6 +108,7 @@ async fn app() -> axum::Router {
         health: None,
         metrics: crate::metrics::Metrics::default(),
         faults: crate::faults::Faults::default(),
+        proxies: Default::default(),
     })
 }
 

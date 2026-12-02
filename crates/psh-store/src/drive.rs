@@ -783,6 +783,25 @@ impl DriveStore for SqlStore {
         events.truncate(limit);
         Ok(Some((events, more)))
     }
+
+    async fn prune_events(&self, before: UnixTime, limit: usize) -> Result<u64> {
+        let mut tx = self.write().await?;
+        let deleted = query(
+            "DELETE FROM volume_events WHERE seq IN ( \
+                 SELECT e.seq FROM volume_events e \
+                 WHERE e.created_at < ? AND e.seq < ( \
+                     SELECT MAX(l.seq) FROM volume_events l WHERE l.volume_id = e.volume_id) \
+                 ORDER BY e.seq LIMIT ?)",
+        )
+        .bind(before.0)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .rows_affected();
+        tx.commit().await.map_err(db_error)?;
+        Ok(deleted)
+    }
 }
 
 #[cfg(test)]

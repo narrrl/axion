@@ -23,6 +23,7 @@ pub mod services;
 pub mod storage_token;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod throttle;
 pub mod time;
 pub mod totp;
 

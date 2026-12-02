@@ -22,6 +22,7 @@ use psh_domain::services::search_indexes::SearchIndexService;
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
+use psh_domain::throttle::{Throttle, ThrottleConfig};
 use psh_domain::time::SystemClock;
 use psh_store::SqlStore;
 use tokio::net::TcpListener;
@@ -61,6 +62,8 @@ pub struct Services {
     started: std::time::Instant,
     web: crate::web::Assets,
     public_url: Option<Arc<str>>,
+    proxies: psh_api::TrustedProxies,
+    event_retention: Duration,
 }
 
 impl Services {
@@ -110,6 +113,16 @@ impl Services {
             tracing::warn!(profile = ?faults.profile(), "fault injection is on");
         }
 
+        let throttle = Throttle::new(
+            if config.auth.throttle {
+                ThrottleConfig::default()
+            } else {
+                tracing::warn!("sign-in throttling is off");
+                ThrottleConfig::disabled()
+            },
+            Arc::new(SystemClock),
+        );
+
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
         let drive = DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock));
@@ -132,7 +145,8 @@ impl Services {
                 Arc::new(SystemClock),
                 PublicLinkConfig::default(),
             )
-            .with_moduli(moduli.clone()),
+            .with_moduli(moduli.clone())
+            .with_throttle(throttle.clone()),
             drive,
             files,
             sharing: SharingService::new(
@@ -166,8 +180,11 @@ impl Services {
             started: std::time::Instant::now(),
             web: crate::web::Assets::load(config.server.web_assets.as_deref())?,
             public_url: config.server.public_url.as_deref().map(Arc::from),
+            proxies: config.server.proxies()?,
+            event_retention: config.storage.event_retention,
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
-                .with_moduli(moduli.clone()),
+                .with_moduli(moduli.clone())
+                .with_throttle(throttle),
             moduli,
             accounts: AccountService::new(shared.clone()),
             admin: AdminService::new(shared, arc, Arc::new(SystemClock)),
@@ -192,6 +209,7 @@ impl Services {
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
             metrics: self.metrics.clone(),
             faults: self.faults.clone(),
+            proxies: self.proxies.clone(),
         })
         .merge(crate::web::routes(
             self.web.clone(),
@@ -260,6 +278,8 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
 
     let purger = services.auth.clone();
     let visitors = services.public_links.clone();
+    let events = services.drive.clone();
+    let retention = services.event_retention;
     let mut purge_stopped = stopped.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(PURGE_INTERVAL);
@@ -274,6 +294,16 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
                         Ok(0) => {}
                         Ok(n) => tracing::debug!(rows = n, "purged expired sessions"),
                         Err(error) => tracing::warn!(%error, "purging expired sessions failed"),
+                    }
+                    loop {
+                        match events.prune_events(retention).await {
+                            Ok(0) => break,
+                            Ok(n) => tracing::debug!(events = n, "deleted old events"),
+                            Err(error) => {
+                                tracing::warn!(%error, "deleting old events failed");
+                                break;
+                            }
+                        }
                     }
                 },
                 _ = purge_stopped.changed() => break,
@@ -331,11 +361,14 @@ fn serve(
 ) -> std::io::Result<Running> {
     let addr = listener.local_addr()?;
     let task = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                let _ = stopped.changed().await;
-            })
-            .await
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = stopped.changed().await;
+        })
+        .await
     });
     Ok(Running {
         addr,

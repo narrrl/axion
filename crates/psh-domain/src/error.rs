@@ -59,6 +59,9 @@ pub enum Error {
     ShareNotEmpty(String),
     #[error("{0}")]
     InvalidValue(String),
+    /// Too many failed proofs or handshakes; try again after `retry_after`.
+    #[error("too many attempts")]
+    TooManyAttempts { retry_after: std::time::Duration },
     /// An adapter failed. The message is for logs, never for clients.
     #[error("internal error: {0}")]
     Internal(#[source] Box<dyn std::error::Error + Send + Sync>),

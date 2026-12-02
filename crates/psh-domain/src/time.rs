@@ -17,6 +17,13 @@ impl UnixTime {
                 .saturating_add(i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)),
         )
     }
+
+    pub fn minus(self, duration: Duration) -> Self {
+        Self(
+            self.0
+                .saturating_sub(i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)),
+        )
+    }
 }
 
 pub trait Clock: Send + Sync + std::fmt::Debug {

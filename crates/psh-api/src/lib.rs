@@ -9,6 +9,7 @@
 //! `warn` log line naming the endpoint, so a client exercising a missing
 //! part of the API shows up in the logs instead of failing silently.
 
+pub mod client_address;
 pub mod error;
 pub mod extract;
 pub mod faults;
@@ -17,6 +18,7 @@ mod observe;
 mod routes;
 pub mod state;
 
+pub use client_address::TrustedProxies;
 pub use faults::{FaultProfile, Faults};
 pub use metrics::{Metrics, metrics_router};
 pub use observe::export_traces;

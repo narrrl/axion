@@ -14,7 +14,7 @@ use psh_wire::envelope::Empty;
 use psh_wire::{Ok, flag};
 
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{Authed, Client, SessionUidHeader, WireJson, base64_field};
+use crate::extract::{Authed, Client, ClientAddress, SessionUidHeader, WireJson, base64_field};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::State;
@@ -37,10 +37,10 @@ fn reply<T>(body: T) -> Reply<T> {
 
 async fn info(
     State(state): State<AppState>,
-    _client: Client,
+    Client(client): Client,
     WireJson(request): WireJson<InfoRequest>,
 ) -> Reply<InfoResponse> {
-    let outcome = state.auth.info(&request.username).await?;
+    let outcome = state.auth.info(&request.username, client.address).await?;
     reply(InfoResponse {
         version: outcome.version,
         modulus: outcome.modulus,
@@ -83,11 +83,12 @@ async fn authenticate(
 async fn second_factor(
     State(state): State<AppState>,
     Authed(ctx): Authed,
+    ClientAddress(address): ClientAddress,
     WireJson(request): WireJson<SecondFactorRequest>,
 ) -> Reply<ScopesResponse> {
     let scopes = state
         .auth
-        .second_factor(&ctx, &request.two_factor_code)
+        .second_factor(&ctx, &request.two_factor_code, address)
         .await?;
     reply(ScopesResponse { scopes })
 }

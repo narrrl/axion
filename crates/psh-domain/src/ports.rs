@@ -176,6 +176,12 @@ pub trait DriveStore: Send + Sync {
         cursor: &EventId,
         limit: usize,
     ) -> Result<Option<(Vec<Event>, bool)>>;
+
+    /// Delete up to `limit` events created before `before`, oldest first,
+    /// except each volume's newest, so its latest cursor stays valid.
+    /// Clients holding a deleted cursor are told to refresh. The number
+    /// deleted.
+    async fn prune_events(&self, before: UnixTime, limit: usize) -> Result<u64>;
 }
 
 /// Files, revisions and block metadata.

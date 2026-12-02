@@ -13,15 +13,22 @@ listen = "127.0.0.1:8080"
 # and X-Forwarded-Proto headers, which is right behind a single reverse proxy.
 # public_url = "https://drive.example.org/"
 shutdown_grace = "10s"
+# Peers whose X-Forwarded-For header is believed when finding the client
+# address for sign-in throttling. Add the reverse proxy's network, e.g.
+# "172.16.0.0/12" for Caddy on a Docker network.
+# trusted_proxies = ["127.0.0.0/8", "::1"]
 # Directory containing the output of scripts/build-web.sh. Docker sets this.
 # web_assets = "target/web"
 
 [storage]
 # Holds psh.sqlite (metadata) and blocks/ (encrypted file contents). Back up
-# both: the database with `sqlite3 psh.sqlite ".backup psh.bak"` first, then
-# blocks/. A block missing from blocks/ makes its file unreadable; an extra
-# one is harmless.
+# both with `psh backup <dir>`, which snapshots the database first, then
+# copies new blocks. A block missing from blocks/ makes its file unreadable;
+# an extra one is harmless.
 data_dir = "./data"
+# Volume events older than this are deleted, except each volume's newest.
+# Clients offline longer resync from scratch.
+# event_retention = "30days"
 
 # Keep metadata in PostgreSQL instead of data_dir/psh.sqlite. Prefer
 # PSH_STORAGE__DATABASE_URL to putting the password here. Back up with
@@ -49,6 +56,9 @@ default_quota = "50 GiB"
 [auth]
 access_token_ttl = "1h"
 refresh_token_ttl = "180days"
+# Refuse sign-in and link-password attempts with 429 after repeated
+# failures. Turn off only for load tests.
+# throttle = true
 # Serve the instance's own SRP modulus instead of Proton's. Make the pair
 # with `psh modulus generate /etc/psh`. Apps then need the key to sign in
 # (`psh modulus key` prints it); accounts made before keep Proton's modulus.

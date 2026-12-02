@@ -35,18 +35,39 @@ where
     }
 }
 
-/// `x-pm-appversion` and `User-Agent`.
+/// `x-pm-appversion`, `User-Agent` and the client's address.
 #[derive(Debug, Clone)]
 pub struct Client(pub ClientInfo);
 
-impl<S: Send + Sync> FromRequestParts<S> for Client {
+impl FromRequestParts<AppState> for Client {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         Ok(Self(ClientInfo {
             app_version: app_version(&parts.headers).ok_or(ApiError::InvalidApp)?,
             user_agent: header(&parts.headers, "user-agent").map(str::to_owned),
+            address: state.proxies.of(parts),
         }))
+    }
+}
+
+/// The client's address, as [`TrustedProxies`](crate::TrustedProxies)
+/// determines it. `None` only when the server runs without connection info
+/// (in-process tests).
+#[derive(Debug, Clone, Copy)]
+pub struct ClientAddress(pub Option<std::net::IpAddr>);
+
+impl FromRequestParts<AppState> for ClientAddress {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(state.proxies.of(parts)))
     }
 }
 

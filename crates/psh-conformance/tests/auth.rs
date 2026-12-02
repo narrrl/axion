@@ -73,6 +73,35 @@ async fn wrong_password_and_unknown_user_are_rejected_alike() {
 }
 
 #[tokio::test]
+async fn repeated_wrong_passwords_are_throttled_with_429() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let status = |result: Result<Step, LoginError>| match result {
+        Err(LoginError::Rejected(api)) => api.http_status,
+        Err(LoginError::Proton(ProtonError::Api(api))) => api.http_status,
+        Err(other) => panic!("expected an API refusal, got {other}"),
+        Ok(_) => panic!("sign-in should fail"),
+    };
+    let mut statuses = Vec::new();
+    for _ in 0..11 {
+        statuses.push(status(
+            login::begin(instance.client_config(), "alice", "wrong", None).await,
+        ));
+    }
+    assert_eq!(statuses[..10], [422; 10]);
+    assert_eq!(statuses[10], 429, "the eleventh guess is not checked");
+
+    // The right password waits too, so guessing stays as slow as the
+    // throttle allows. Another account from the same address does not.
+    assert_eq!(
+        status(login::begin(instance.client_config(), "alice", PASSWORD, None).await),
+        429
+    );
+    instance.create_user("bob", PASSWORD).await;
+    sign_in(&instance, "bob").await;
+}
+
+#[tokio::test]
 async fn expired_access_token_is_refreshed_transparently() {
     let mut config = Config::default();
     // Long enough that sign-in finishes before it expires even on a loaded

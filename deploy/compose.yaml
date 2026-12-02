@@ -11,6 +11,9 @@ services:
     restart: unless-stopped
     environment:
       PSH_INSTANCE__DOMAIN: ${PSH_DOMAIN:?set PSH_DOMAIN}
+      # Caddy reaches psh over the compose network; trust its forwarded
+      # client address for sign-in throttling.
+      PSH_SERVER__TRUSTED_PROXIES: '["172.16.0.0/12"]'
     volumes:
       - psh-data:/data
 

@@ -4,6 +4,7 @@
 //!
 //! Owners manage links through [`super::sharing::SharingService`].
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use crate::services::drive::{ChildrenPage, DriveService, LinkListing};
 use crate::services::files::{
     BlockPage, FileService, RevisionView, StorageGrant, UploadRequest, UploadTargets, Verification,
 };
+use crate::throttle::{Throttle, ThrottleConfig};
 use crate::time::{Clock, UnixTime};
 use crate::{Error, Result};
 
@@ -68,6 +70,7 @@ pub struct PublicLinkService {
     clock: Arc<dyn Clock>,
     moduli: Moduli,
     config: PublicLinkConfig,
+    throttle: Throttle,
 }
 
 /// `GET urls/{token}/info`: the first half of the handshake.
@@ -129,10 +132,18 @@ impl PublicLinkService {
             trash,
             drive,
             files,
+            throttle: Throttle::new(ThrottleConfig::default(), clock.clone()),
             clock,
             moduli: Moduli::default(),
             config,
         }
+    }
+
+    /// Count wrong link passwords with this throttle, which sign-ins may
+    /// share, instead of a default one of its own.
+    pub fn with_throttle(mut self, throttle: Throttle) -> Self {
+        self.throttle = throttle;
+        self
     }
 
     /// Accept link passwords over these moduli instead of Proton's only.
@@ -154,7 +165,8 @@ impl PublicLinkService {
 
     /// `GET urls/{token}/info`. `NotFound` for a token that names no live
     /// link.
-    pub async fn info(&self, token: &str) -> Result<LinkInfo> {
+    pub async fn info(&self, token: &str, address: Option<IpAddr>) -> Result<LinkInfo> {
+        self.throttle.handshake(address)?;
         let url = self.live_url(token).await?;
         let challenge = self
             .modulus(&url)?
@@ -180,8 +192,26 @@ impl PublicLinkService {
     }
 
     /// `POST urls/{token}/auth`: check the proof and open a visitor
-    /// session. A wrong password is `InvalidCredentials`.
-    pub async fn auth(&self, token: &str, attempt: VisitorAttempt) -> Result<VisitorAuth> {
+    /// session. A wrong password is `InvalidCredentials`; after too many,
+    /// `TooManyAttempts` for a while.
+    pub async fn auth(
+        &self,
+        token: &str,
+        attempt: VisitorAttempt,
+        address: Option<IpAddr>,
+    ) -> Result<VisitorAuth> {
+        let target = format!("link:{token}");
+        self.throttle.check(&target, address)?;
+        let outcome = self.verify_and_open(token, attempt).await;
+        match &outcome {
+            Ok(_) => self.throttle.succeeded(&target, address),
+            Err(Error::InvalidCredentials) => self.throttle.failed(&target, address),
+            Err(_) => {}
+        }
+        outcome
+    }
+
+    async fn verify_and_open(&self, token: &str, attempt: VisitorAttempt) -> Result<VisitorAuth> {
         let now = self.clock.now();
         let handshake = self
             .links

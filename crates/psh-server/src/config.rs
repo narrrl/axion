@@ -39,6 +39,11 @@ pub struct ServerConfig {
     /// How long in-flight requests get to finish on shutdown.
     #[serde(with = "humantime_serde")]
     pub shutdown_grace: Duration,
+    /// Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For`
+    /// names the client. Sign-in throttling counts per client address, so
+    /// behind a proxy that is not listed every client shares the proxy's
+    /// address. Loopback only by default.
+    pub trusted_proxies: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,6 +63,10 @@ pub struct StorageConfig {
     /// `data_dir/blocks`. The database stays in `data_dir`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s3: Option<S3Config>,
+    /// How long volume events are kept. A client whose cursor is older
+    /// refreshes its whole view instead of replaying changes.
+    #[serde(with = "humantime_serde")]
+    pub event_retention: Duration,
 }
 
 /// `[storage.s3]`. Unset credentials and region fall back to the `AWS_*`
@@ -122,6 +131,7 @@ impl std::fmt::Debug for StorageConfig {
                 &self.database_url.as_ref().map(|_| "<redacted>"),
             )
             .field("s3", &self.s3)
+            .field("event_retention", &self.event_retention)
             .finish()
     }
 }
@@ -158,6 +168,10 @@ pub struct AuthTtls {
     /// The armored public key that signed `srp_modulus`. Required with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub srp_modulus_key: Option<PathBuf>,
+    /// Refuse sign-ins and link passwords for a while after too many
+    /// failures from one address or on one account. Off only for load
+    /// tests.
+    pub throttle: bool,
 }
 
 impl AuthTtls {
@@ -390,6 +404,18 @@ impl TriggerConfig {
     }
 }
 
+impl ServerConfig {
+    pub fn proxies(&self) -> anyhow::Result<psh_api::TrustedProxies> {
+        let ranges = self
+            .trusted_proxies
+            .iter()
+            .map(|range| range.parse().map_err(anyhow::Error::msg))
+            .collect::<anyhow::Result<Vec<_>>>()
+            .context("server.trusted_proxies")?;
+        Ok(psh_api::TrustedProxies::new(ranges))
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -397,6 +423,7 @@ impl Default for ServerConfig {
             public_url: None,
             web_assets: None,
             shutdown_grace: Duration::from_secs(10),
+            trusted_proxies: vec!["127.0.0.0/8".into(), "::1".into()],
         }
     }
 }
@@ -407,6 +434,7 @@ impl Default for StorageConfig {
             data_dir: PathBuf::from("./data"),
             database_url: None,
             s3: None,
+            event_retention: Duration::from_secs(30 * 24 * 60 * 60),
         }
     }
 }
@@ -427,6 +455,7 @@ impl Default for AuthTtls {
             refresh_token_ttl: Duration::from_secs(180 * 24 * 60 * 60),
             srp_modulus: None,
             srp_modulus_key: None,
+            throttle: true,
         }
     }
 }

@@ -113,6 +113,11 @@ impl ApiError {
                 Error::InvalidValue(message) => {
                     (S::BAD_REQUEST, Code::INVALID_VALUE, message.clone())
                 }
+                Error::TooManyAttempts { .. } => (
+                    S::TOO_MANY_REQUESTS,
+                    Code::TOO_MANY_REQUESTS,
+                    "Too many attempts. Please try again later.".into(),
+                ),
                 Error::Internal(_) => (
                     S::INTERNAL_SERVER_ERROR,
                     Code::INTERNAL,
@@ -177,9 +182,20 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let retry_after = match &self {
+            ApiError::Domain(Error::TooManyAttempts { retry_after }) => Some(*retry_after),
+            _ => None,
+        };
         let (status, body) = self.into_parts();
         let code = body.code;
         let mut response = (status, Json(body)).into_response();
+        if let Some(delay) = retry_after
+            && let Ok(value) = axum::http::HeaderValue::from_str(&delay.as_secs().to_string())
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
         // Lets the request log record the Proton code next to the status.
         response.extensions_mut().insert(code);
         response

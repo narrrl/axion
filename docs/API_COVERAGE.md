@@ -8,9 +8,9 @@ conformance tests, ⬜ not yet.
 
 | Endpoint | State |
 |---|---|
-| `POST auth/v4/info` | ✅ |
-| `POST auth/v4` | ✅ |
-| `POST auth/v4/2fa` (TOTP) | ✅ |
+| `POST auth/v4/info` | ✅ 429 after 120 handshakes a minute from one address |
+| `POST auth/v4` | ✅ 429 with `Retry-After` after repeated wrong passwords |
+| `POST auth/v4/2fa` (TOTP) | ✅ wrong codes count toward the same throttle |
 | `GET auth/v4/scopes` | ✅ |
 | `POST auth/v4/refresh` | ✅ |
 | `DELETE auth/v4` | ✅ |
@@ -227,7 +227,7 @@ Notes:
 | Volume events for members (`events/latest`, `v2/…/events/{cursor}`) | ✅ |
 | `DELETE drive/shares/{sid}` (`Force`), `PUT drive/shares/{sid}/editors-can-share` | ✅ |
 | `GET`/`POST drive/shares/{sid}/urls`, `PUT`/`DELETE …/{urlid}` | ✅ |
-| Visitor `GET drive/urls/{token}/info`, `POST drive/urls/{token}/auth` | ✅ |
+| Visitor `GET drive/urls/{token}/info`, `POST drive/urls/{token}/auth` | ✅ 429 with `Retry-After` after repeated wrong passwords |
 | Visitor reads: `drive/unauth/v2/volumes/{vid}/links`, `…/folders/{lid}/children`, `…/files/{lid}/revisions/{rid}`, `drive/unauth/volumes/{vid}/thumbnails` | ✅ |
 | Visitor writes: `drive/unauth/v2/volumes/{vid}/folders`, `…/links/{lid}/rename`, `…/files`, `…/files/{lid}/revisions` (`POST`, and `PUT`/`DELETE …/{rid}`), `…/links/{lid}/revisions/{rid}/verification`, `…/delete_multiple`, `…/remove-mine`, `drive/unauth/blocks` | ✅ |
 | `GET drive/v2/shared-bookmarks`, `POST`/`DELETE drive/v2/urls/{token}/bookmark` | ✅ |

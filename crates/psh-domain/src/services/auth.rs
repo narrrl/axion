@@ -1,6 +1,7 @@
 //! Signing in, second factor, refresh, logout, and checking a request's
 //! credentials.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use crate::ids::{HandshakeId, SessionUid, UserId};
 use crate::model::{Handshake, Scope, Session, User};
 use crate::ports::Store;
 use crate::secret::{TokenHash, new_token};
+use crate::throttle::{Throttle, ThrottleConfig};
 use crate::time::{Clock, UnixTime};
 use crate::{Error, Result, totp};
 
@@ -46,6 +48,8 @@ impl AuthConfig {
 pub struct ClientInfo {
     pub app_version: String,
     pub user_agent: Option<String>,
+    /// For throttling; never stored.
+    pub address: Option<IpAddr>,
 }
 
 /// The first half of a sign-in.
@@ -132,16 +136,25 @@ pub struct AuthService {
     clock: Arc<dyn Clock>,
     moduli: Moduli,
     config: AuthConfig,
+    throttle: Throttle,
 }
 
 impl AuthService {
     pub fn new(store: Arc<dyn Store>, clock: Arc<dyn Clock>, config: AuthConfig) -> Self {
         Self {
+            throttle: Throttle::new(ThrottleConfig::default(), clock.clone()),
             store,
             clock,
             moduli: Moduli::default(),
             config,
         }
+    }
+
+    /// Count failed sign-ins with this throttle, which public links may
+    /// share, instead of a default one of its own.
+    pub fn with_throttle(mut self, throttle: Throttle) -> Self {
+        self.throttle = throttle;
+        self
     }
 
     /// Serve these moduli instead of Proton's only.
@@ -171,7 +184,8 @@ impl AuthService {
     /// An unknown or disabled user gets a decoy handshake with a stable fake
     /// salt; it fails at [`authenticate`](Self::authenticate) exactly like a
     /// wrong password.
-    pub async fn info(&self, username: &str) -> Result<InfoOutcome> {
+    pub async fn info(&self, username: &str, address: Option<IpAddr>) -> Result<InfoOutcome> {
+        self.throttle.handshake(address)?;
         let login = normalize_login(username)?;
         let user = self
             .store
@@ -222,8 +236,27 @@ impl AuthService {
         })
     }
 
-    /// `auth/v4`: finish the handshake and create a session.
+    /// `auth/v4`: finish the handshake and create a session. Refused with
+    /// `TooManyAttempts` while the account or the client's address has
+    /// failed too often.
     pub async fn authenticate(
+        &self,
+        attempt: AuthAttempt,
+        client: ClientInfo,
+    ) -> Result<LoginOutcome> {
+        let target = throttle_target(&normalize_login(&attempt.username)?);
+        let address = client.address;
+        self.throttle.check(&target, address)?;
+        let outcome = self.verify_and_open(attempt, client).await;
+        match &outcome {
+            Ok(_) => self.throttle.succeeded(&target, address),
+            Err(Error::InvalidCredentials) => self.throttle.failed(&target, address),
+            Err(_) => {}
+        }
+        outcome
+    }
+
+    async fn verify_and_open(
         &self,
         attempt: AuthAttempt,
         client: ClientInfo,
@@ -294,13 +327,20 @@ impl AuthService {
 
     /// `auth/v4/2fa`. A wrong code ends the half-made session: the client
     /// starts over, which also caps guessing at one code per password proof.
-    pub async fn second_factor(&self, ctx: &AuthContext, code: &str) -> Result<Vec<String>> {
+    pub async fn second_factor(
+        &self,
+        ctx: &AuthContext,
+        code: &str,
+        address: Option<IpAddr>,
+    ) -> Result<Vec<String>> {
         let now = self.clock.now();
         let mut session = ctx.session.clone();
         if !session.awaiting_second_factor {
             return Ok(session.scope_names(now));
         }
         let user = self.active_user(&session.user_id).await?;
+        let target = throttle_target(&user.username);
+        self.throttle.check(&target, address)?;
         let secret = user
             .totp_secret
             .as_deref()
@@ -312,6 +352,7 @@ impl AuthService {
             None => false,
         };
         if !accepted {
+            self.throttle.failed(&target, address);
             self.store.delete_session(&session.uid).await?;
             tracing::info!(user = %user.id, "second factor rejected");
             return Err(Error::InvalidCredentials);
@@ -408,6 +449,11 @@ impl AuthService {
     }
 }
 
+/// The throttle counter of an account, by its normalized login.
+fn throttle_target(login: &str) -> String {
+    format!("account:{login}")
+}
+
 /// Usernames compare case-insensitively and without surrounding space.
 pub fn normalize_login(login: &str) -> Result<String> {
     let login = login.trim().to_lowercase();
@@ -444,12 +490,13 @@ mod tests {
         ClientInfo {
             app_version: "external-drive-test@1.0.0".into(),
             user_agent: None,
+            address: Some(std::net::IpAddr::from([192, 0, 2, 1])),
         }
     }
 
     /// Complete the SRP exchange the way a client would.
     async fn sign_in(f: &Fixture, username: &str, password: &[u8]) -> Result<LoginOutcome> {
-        let info = f.auth.info(username).await?;
+        let info = f.auth.info(username, None).await?;
         let proofs = client_proofs(password, &info.salt, &info.server_ephemeral);
         f.auth
             .authenticate(
@@ -522,8 +569,8 @@ mod tests {
             Err(Error::InvalidCredentials)
         ));
         // Decoy salts are stable, so repeated probes look like a real user.
-        let a = f.auth.info("mallory").await.unwrap();
-        let b = f.auth.info("mallory").await.unwrap();
+        let a = f.auth.info("mallory", None).await.unwrap();
+        let b = f.auth.info("mallory", None).await.unwrap();
         assert_eq!(a.salt, b.salt);
     }
 
@@ -531,7 +578,7 @@ mod tests {
     async fn handshakes_are_single_use_and_expire() {
         let f = fixture();
         f.store.add(test_account("alice", b"pw"));
-        let info = f.auth.info("alice").await.unwrap();
+        let info = f.auth.info("alice", None).await.unwrap();
         let (a, m1) = client_proofs(b"pw", &info.salt, &info.server_ephemeral);
         let attempt = |handshake: HandshakeId| AuthAttempt {
             username: "alice".into(),
@@ -548,7 +595,7 @@ mod tests {
             Err(Error::InvalidCredentials)
         ));
 
-        let info = f.auth.info("alice").await.unwrap();
+        let info = f.auth.info("alice", None).await.unwrap();
         f.clock.advance(Duration::from_secs(301));
         let (a, m1) = client_proofs(b"pw", &info.salt, &info.server_ephemeral);
         let late = AuthAttempt {
@@ -582,7 +629,7 @@ mod tests {
         assert!(ctx.require(Scope::Full).is_err());
 
         let code = totp::code_at_step(&secret, totp::step_of(f.clock.now()));
-        let scopes = f.auth.second_factor(&ctx, &code).await.unwrap();
+        let scopes = f.auth.second_factor(&ctx, &code, None).await.unwrap();
         assert!(scopes.contains(&"full".to_string()));
 
         // Same code again on a new sign-in is a replay.
@@ -593,7 +640,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(
-            f.auth.second_factor(&ctx, &code).await,
+            f.auth.second_factor(&ctx, &code, None).await,
             Err(Error::InvalidCredentials)
         ));
         // And the half-made session is gone.
@@ -633,5 +680,33 @@ mod tests {
             sign_in(&f, "alice", b"pw").await,
             Err(Error::InvalidCredentials)
         ));
+    }
+
+    #[tokio::test]
+    async fn repeated_wrong_passwords_are_throttled_until_the_window_ends() {
+        let f = fixture();
+        f.store.add(test_account("alice", b"pw"));
+        let limit = ThrottleConfig::default().per_target_address;
+        for _ in 0..limit.attempts {
+            assert!(matches!(
+                sign_in(&f, "alice", b"nope").await,
+                Err(Error::InvalidCredentials)
+            ));
+        }
+        // Even the right password waits: the attempt is not checked.
+        assert!(matches!(
+            sign_in(&f, "alice", b"pw").await,
+            Err(Error::TooManyAttempts { retry_after }) if retry_after == limit.window
+        ));
+        // Unknown accounts count the same, so throttling reveals nothing.
+        for _ in 0..limit.attempts {
+            let _ = sign_in(&f, "mallory", b"pw").await;
+        }
+        assert!(matches!(
+            sign_in(&f, "mallory", b"pw").await,
+            Err(Error::TooManyAttempts { .. })
+        ));
+        f.clock.advance(limit.window);
+        sign_in(&f, "alice", b"pw").await.unwrap();
     }
 }

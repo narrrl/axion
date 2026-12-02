@@ -120,6 +120,27 @@ signature against the configured key.
 - TOTP: RFC 6238, ±1 step, replays rejected by recording the last used step.
   A wrong code ends the half-made session.
 
+### Throttling
+
+`psh_domain::throttle` counts failed password and TOTP checks in fixed
+windows, in memory, for one process:
+
+- per target (`account:{login}` or `link:{token}`): 30 per 15 minutes;
+- per client address: 30 per 15 minutes;
+- per target and address: 10 per 15 minutes, cleared by a success;
+- handshakes (`auth/v4/info`, `urls/{t}/info`) per address: 120 a minute.
+
+A refused attempt answers HTTP 429, code 429, with `Retry-After`, before the
+proof is checked, so the right password waits too. Unknown accounts count
+like real ones, so throttling reveals nothing. The table holds at most
+100,000 keys; it drops expired ones first. `auth.throttle = false` turns it
+off (load tests only).
+
+The client address is the TCP peer, unless the peer is in
+`server.trusted_proxies` (loopback by default): then `X-Forwarded-For` is
+read from the right, skipping trusted proxies, and the first other address
+is the client. Addresses are never stored.
+
 ## Accounts
 
 There is no sign-up endpoint in the client SDKs, and the server should never
@@ -176,8 +197,11 @@ Every change appends a row to `volume_events` in the same transaction, so
 the stream cannot miss or invent a change. Event IDs are random; `seq` gives
 the order. `GET v2/volumes/{vid}/events/{cursor}` returns up to 150 events
 after the cursor with `More`; an unknown cursor returns `Refresh: true` and
-the latest ID, which clients answer with a full resync. Retention and
-pruning come later; until then every event is kept.
+the latest ID, which clients answer with a full resync.
+
+The purge loop deletes events older than `storage.event_retention` (30 days)
+in batches of 5,000, but always keeps each volume's newest, so `events/latest`
+stays answerable. A client whose cursor was pruned gets `Refresh: true`.
 
 Members of a share read the owner's stream through the same endpoints,
 filtered to what they reach (`VolumeAccess::visible_events`). Their cursor

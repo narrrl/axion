@@ -56,4 +56,6 @@ pub struct AppState {
     pub metrics: crate::metrics::Metrics,
     /// Faults to inject; inactive by default.
     pub faults: crate::faults::Faults,
+    /// Proxies whose `X-Forwarded-For` names the client.
+    pub proxies: crate::client_address::TrustedProxies,
 }

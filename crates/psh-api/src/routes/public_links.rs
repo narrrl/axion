@@ -29,7 +29,7 @@ use super::drive::{ChildrenQuery, Reply, link_ids, links_response, reply};
 use super::files::{revision_response, thumbnails_response};
 use super::storage::public_base;
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{Authed, Visitor, WireJson, base64_field};
+use crate::extract::{Authed, ClientAddress, Visitor, WireJson, base64_field};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -244,8 +244,12 @@ async fn delete_bookmark(
 
 // ---- Visitor --------------------------------------------------------------
 
-async fn info(State(state): State<AppState>, Path(token): Path<String>) -> Reply<LinkInfoResponse> {
-    let info = state.public_links.info(&token).await?;
+async fn info(
+    State(state): State<AppState>,
+    ClientAddress(address): ClientAddress,
+    Path(token): Path<String>,
+) -> Reply<LinkInfoResponse> {
+    let info = state.public_links.info(&token, address).await?;
     reply(LinkInfoResponse {
         version: info.version,
         modulus: info.modulus,
@@ -259,6 +263,7 @@ async fn info(State(state): State<AppState>, Path(token): Path<String>) -> Reply
 
 async fn auth(
     State(state): State<AppState>,
+    ClientAddress(address): ClientAddress,
     Path(token): Path<String>,
     WireJson(body): WireJson<LinkAuthRequest>,
 ) -> Reply<LinkAuthResponse> {
@@ -271,6 +276,7 @@ async fn auth(
                 client_proof: base64_field("ClientProof", &body.client_proof)?,
                 handshake: HandshakeId::new(body.srp_session),
             },
+            address,
         )
         .await?;
     reply(LinkAuthResponse {

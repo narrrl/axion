@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, UserId, VolumeId};
 use crate::model::drive::{
@@ -26,6 +27,8 @@ pub const MAX_LINKS_PER_REQUEST: usize = 150;
 pub const CHILDREN_PAGE_SIZE: usize = 150;
 /// Events per page of the event stream.
 pub const EVENTS_PAGE_SIZE: usize = 150;
+/// Events deleted per [`DriveService::prune_events`] call.
+const PRUNE_BATCH: usize = 5_000;
 
 /// Upper bound for one armored field (keys, names, signatures). Generous:
 /// real values are a few KiB at most.
@@ -498,6 +501,13 @@ impl DriveService {
                 refresh: true,
             }),
         }
+    }
+
+    /// Delete one batch of events older than `retention` (each volume keeps
+    /// its newest). The number deleted; call again until it is zero.
+    pub async fn prune_events(&self, retention: Duration) -> Result<u64> {
+        let before = self.clock.now().minus(retention);
+        self.drive.prune_events(before, PRUNE_BATCH).await
     }
 
     async fn own_volume(&self, ctx: &AuthContext, id: &VolumeId) -> Result<Volume> {

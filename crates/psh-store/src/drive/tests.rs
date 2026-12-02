@@ -380,3 +380,56 @@ async fn deleting_a_user_deletes_its_volumes() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn pruning_deletes_old_events_but_each_volumes_newest() {
+    let f = fixture().await;
+    let start = f.store.latest_event(&f.volume).await.unwrap().unwrap();
+    f.mkdir(&f.root, 1).await;
+    f.mkdir(&f.root, 2).await;
+    let later = UnixTime(T0.0 + 100);
+    f.store
+        .create_folder(
+            &f.volume,
+            &LinkId::generate(),
+            &folder(&f.root, hash(3)),
+            later,
+        )
+        .await
+        .unwrap();
+    let newest = f.store.latest_event(&f.volume).await.unwrap().unwrap();
+
+    // The volume's first event and the two folders at T0, in batches.
+    let before = UnixTime(T0.0 + 50);
+    assert_eq!(f.store.prune_events(before, 2).await.unwrap(), 2);
+    assert_eq!(f.store.prune_events(before, 2).await.unwrap(), 1);
+    assert_eq!(f.store.prune_events(before, 2).await.unwrap(), 0);
+    assert!(
+        f.store
+            .events_after(&f.volume, &start, 10)
+            .await
+            .unwrap()
+            .is_none(),
+        "a pruned cursor asks for a refresh"
+    );
+
+    // The newest event survives any cutoff.
+    assert_eq!(
+        f.store
+            .prune_events(UnixTime(T0.0 + 1_000), 10)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        f.store.latest_event(&f.volume).await.unwrap(),
+        Some(newest.clone())
+    );
+    let (events, _) = f
+        .store
+        .events_after(&f.volume, &newest, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(events.is_empty());
+}

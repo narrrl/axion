@@ -90,6 +90,17 @@ one too. Test: `the_first_photo_creates_the_photos_volume`.
   so IDs cannot be probed.
 - `move-multiple` answers `Code: 1001` with one `Response` per link.
 
+### Sign-in throttling and HTTP 429
+
+The SDK retries a 429 on its own and waits the `Retry-After` seconds, so a
+throttled client slows down instead of failing at once. With retries off
+(`RetryPolicy::disabled()`), `login::begin` reports a 429 as
+`LoginError::Proton(ProtonError::Api)`, not `LoginError::Rejected`; apps that
+show "wrong password" only for `Rejected` show a generic error for it, which
+is right. Behind a reverse proxy the server must trust the proxy's
+`X-Forwarded-For` (`server.trusted_proxies`), or every client shares the
+proxy's address and one guesser locks out everyone on the per-address limit.
+
 ### Upload and download protocol details (M3)
 
 - The SDK derives the verification code two ways: the block path asks
