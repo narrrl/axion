@@ -29,7 +29,7 @@ pub struct CapabilitiesResponse {
 // ---- Search indexes ---------------------------------------------------------
 
 /// One synced search index, without its content.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SearchIndexInfo {
     #[serde(rename = "Name")]
     pub name: String,
@@ -43,7 +43,7 @@ pub struct SearchIndexInfo {
 }
 
 /// `GET x/v1/search-indexes`
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SearchIndexesResponse {
     #[serde(rename = "Indexes")]
     pub indexes: Vec<SearchIndexInfo>,
@@ -56,7 +56,7 @@ pub struct SearchIndexesResponse {
 }
 
 /// `GET x/v1/search-indexes/{name}`
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SearchIndexResponse {
     #[serde(rename = "Index")]
     pub index: SearchIndexInfo,
@@ -66,7 +66,7 @@ pub struct SearchIndexResponse {
 }
 
 /// `PUT x/v1/search-indexes/{name}`
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct PutSearchIndexRequest {
     /// The revision the client last read, 0 to create the index. Any other
     /// value than the stored one is refused with `2000`.
@@ -78,7 +78,7 @@ pub struct PutSearchIndexRequest {
 }
 
 /// `PUT x/v1/search-indexes/{name}` answer.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct PutSearchIndexResponse {
     #[serde(rename = "Index")]
     pub index: SearchIndexInfo,
@@ -91,4 +91,26 @@ pub struct DeleteSearchIndexQuery {
     /// still at this revision.
     #[serde(rename = "Revision", default)]
     pub revision: Option<i64>,
+}
+
+// ---- Event push -------------------------------------------------------------
+
+/// `GET x/v1/events/stream` query: the volumes to watch, comma-separated
+/// IDs, as returned by `GET drive/volumes` or a share's `VolumeID`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EventStreamQuery {
+    #[serde(rename = "Volumes")]
+    pub volumes: String,
+}
+
+/// Data of an `event: volume` frame on `x/v1/events/stream`: the volume's
+/// latest event ID changed. Clients then read
+/// `v2/volumes/{VolumeID}/events/{cursor}` as they would after polling
+/// `volumes/{VolumeID}/events/latest`.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VolumeEventNotice {
+    #[serde(rename = "VolumeID")]
+    pub volume_id: String,
+    #[serde(rename = "EventID")]
+    pub event_id: String,
 }

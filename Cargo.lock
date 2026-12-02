@@ -2918,17 +2918,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "psh-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "proton-sdk",
+ "psh-wire",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "psh-conformance"
 version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "futures-util",
  "opentelemetry-proto",
  "prost",
  "proton-drive-rs",
  "proton-sdk",
  "psh-api",
+ "psh-client",
  "psh-domain",
  "psh-provision",
  "psh-server",

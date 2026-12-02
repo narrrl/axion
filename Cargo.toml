@@ -9,6 +9,7 @@ members = [
     "crates/psh-provision",
     "crates/psh-api",
     "crates/psh-server",
+    "crates/psh-client",
     "crates/psh-conformance",
     "crates/psh-web",
 ]
@@ -33,6 +34,7 @@ psh-blobs = { path = "crates/psh-blobs" }
 psh-provision = { path = "crates/psh-provision" }
 psh-api = { path = "crates/psh-api" }
 psh-server = { path = "crates/psh-server" }
+psh-client = { path = "crates/psh-client" }
 
 # The client SDK the server must stay compatible with. Used by the
 # provisioning crate (key material is generated with the exact primitives the
@@ -56,6 +58,8 @@ humantime-serde = "1"
 num-bigint = "0.4"
 num-traits = "0.2"
 rand = "0.8"
+# The SDK's HTTP client, for the streaming calls it does not expose.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots", "stream"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

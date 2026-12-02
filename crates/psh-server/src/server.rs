@@ -63,6 +63,7 @@ pub struct Services {
     web: crate::web::Assets,
     public_url: Option<Arc<str>>,
     proxies: psh_api::TrustedProxies,
+    push: psh_api::push::EventPush,
     event_retention: Duration,
 }
 
@@ -181,6 +182,7 @@ impl Services {
             web: crate::web::Assets::load(config.server.web_assets.as_deref())?,
             public_url: config.server.public_url.as_deref().map(Arc::from),
             proxies: config.server.proxies()?,
+            push: psh_api::push::EventPush::default(),
             event_retention: config.storage.event_retention,
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
                 .with_moduli(moduli.clone())
@@ -210,6 +212,7 @@ impl Services {
             metrics: self.metrics.clone(),
             faults: self.faults.clone(),
             proxies: self.proxies.clone(),
+            push: self.push.clone(),
         })
         .merge(crate::web::routes(
             self.web.clone(),

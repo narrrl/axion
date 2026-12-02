@@ -27,6 +27,7 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
              │  │  └── psh-store ◄─────────┤
              │  └───── psh-blobs ◄─────────┤
              └──────── psh-provision ◄─────┘
+psh-wire ──► psh-client (for apps, over proton-sdk)
                                  psh-conformance (tests only)
 ```
 
@@ -40,6 +41,7 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
 | `psh-provision` | Generates a new account's key material locally with rPGP and the SDK's own derivation functions. | proton-sdk |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
+| `psh-client` | For apps: probes `x/v1/capabilities`, follows `x/v1/events/stream` (reconnects, refreshes tokens), syncs search indexes, over a `proton-sdk` session. | proton-sdk, psh-wire |
 | `psh-conformance` | Starts real servers and drives them with the SDK. | proton-sdk, psh-server |
 
 ## Metadata storage
@@ -58,12 +60,18 @@ PostgreSQL schema adds an identity column named `rowid` to the tables that
 SQLite lists in insertion order, and its triggers are PL/pgSQL functions.
 A schema change adds one file to each.
 
-A write is one transaction that holds the database's single write lock
-from its start: `BEGIN IMMEDIATE` on SQLite, and on PostgreSQL a
-transaction-scoped advisory lock that every writer takes. A check and the
-write that depends on it (is the name free? is the parent a folder?)
-therefore never interleave with another writer, on either backend; reads
-stay concurrent. The store's tests run on SQLite, and on PostgreSQL too
+A write is one transaction that takes its locks at the start, so a check
+and the write that depends on it (is the name free? is the parent a
+folder? does it fit the quota?) never interleave with a conflicting
+writer; reads stay concurrent. On SQLite every write holds the database's
+single write lock (`BEGIN IMMEDIATE`). On PostgreSQL writes inside volumes
+(folders, uploads, renames, moves, trash, tags, albums) hold a
+transaction-scoped advisory lock per owning account, plus the instance lock
+in shared mode, so different accounts write in parallel. Writes that span
+accounts or the instance (accounts, sharing, invitations, public links,
+adding to albums, photo transfers, event pruning) take the instance lock
+exclusively. Per-account locks are taken in key order, so writers cannot
+deadlock. The store's tests run on SQLite, and on PostgreSQL too
 when `PSH_TEST_POSTGRES_URL` names a server; the conformance suite does
 the same.
 
@@ -397,6 +405,24 @@ share passphrase and the shared node's passphrase and name
 Endpoints Proton does not have live under `/x/v1/`. Real Proton answers them
 with an error, so apps can probe `x/v1/capabilities` and switch features on
 only against a self-hosted instance.
+
+### Event push
+
+`GET x/v1/events/stream?Volumes=a,b` is a server-sent event stream that
+tells clients when to pull, so they need not poll `events/latest`. It sends
+one `event: volume` frame per volume on connect, then one whenever a
+volume's latest event ID changes, with data `{"VolumeID", "EventID"}`. The
+frames carry no event content: clients read events through the Proton
+endpoints, with the usual access checks.
+
+A stream checks its volumes when a write request on this process succeeds
+(a generation counter in a `watch` channel, so no wake-up is lost while a
+check runs; writes within 200 ms share one check), and at least every 15 s,
+for writes made by another process on the same database. Each check
+re-authenticates the session and re-checks access, so the stream ends at
+sign-out, token expiry or a removed share; it also ends after an hour.
+Clients reconnect with their current token. A stream watches at most 32
+volumes.
 
 ### Search
 

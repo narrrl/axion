@@ -40,6 +40,10 @@ pub fn router(state: AppState) -> Router {
         .merge(ext::routes())
         .fallback(not_implemented)
         .method_not_allowed_fallback(not_implemented)
+        .layer(middleware::from_fn_with_state(
+            state.push.clone(),
+            crate::push::wake_after_writes,
+        ))
         .layer(middleware::from_fn(require_app_version))
         .layer(middleware::from_fn_with_state(
             FaultLayer {

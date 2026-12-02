@@ -58,4 +58,6 @@ pub struct AppState {
     pub faults: crate::faults::Faults,
     /// Proxies whose `X-Forwarded-For` names the client.
     pub proxies: crate::client_address::TrustedProxies,
+    /// Wakes `x/v1/events/stream` after writes.
+    pub push: crate::push::EventPush,
 }

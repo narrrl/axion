@@ -15,6 +15,7 @@ pub mod extract;
 pub mod faults;
 pub mod metrics;
 mod observe;
+pub mod push;
 mod routes;
 pub mod state;
 

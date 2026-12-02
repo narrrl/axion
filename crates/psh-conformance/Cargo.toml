@@ -26,6 +26,8 @@ tokio.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+psh-client.workspace = true
+futures-util.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true

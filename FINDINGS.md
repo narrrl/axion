@@ -296,6 +296,18 @@ and the seal: at least 5 round trips even for a tiny file. The
 small-upload path is one request. For apps syncing many small files,
 enabling small uploads is the single largest latency win.
 
+### Load test: the client, not the server, sets the pace
+
+`cargo run --release -p psh-conformance --example load` drives many
+accounts at once through the SDK. 16 accounts on PostgreSQL, each making 4
+folders of 20 files of 64 KiB, everything in one process on one machine:
+17 operations a second; upload p50 0.9 s, p95 1.8 s; folder creation p50
+0.55 s; listing p50 28 ms. The server's own time per request stays in
+milliseconds; the SDK's per-file crypto and its five round trips per
+upload dominate. Writers on different accounts no longer queue behind one
+PostgreSQL lock (per-account advisory locks), so server-side contention is
+not the limit at this scale; measure the client before the server.
+
 ## Robustness
 
 ### SDK futures overflow a 2 MiB stack in debug builds

@@ -1,27 +1,35 @@
 //! `x/v1/*` extensions and the health probe.
 
 use axum::extract::rejection::QueryRejection;
+use std::convert::Infallible;
+
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use psh_domain::ids::{EventId, VolumeId};
 use psh_domain::model::extensions::SearchIndex;
 use psh_domain::services::search_indexes::{MAX_SEARCH_INDEX_SIZE, MAX_SEARCH_INDEXES};
 use psh_wire::Ok;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
-    AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, PutSearchIndexRequest,
-    PutSearchIndexResponse, SearchIndexInfo, SearchIndexResponse, SearchIndexesResponse,
+    AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
+    PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo, SearchIndexResponse,
+    SearchIndexesResponse, VolumeEventNotice,
 };
 use serde::Serialize;
 
 use super::drive::{Reply, reply};
 use crate::error::ApiError;
-use crate::extract::{Authed, WireJson};
+use crate::extract::{Authed, UID_HEADER, WireJson, header};
+use crate::push;
 use crate::state::AppState;
 
 /// Feature names a client can rely on, one per milestone of the API
@@ -41,6 +49,7 @@ const FEATURES: &[&str] = &[
     "drive.public-links",
     "x.search-indexes",
     "x.account-profile",
+    "x.events-stream",
 ];
 
 /// Room for the largest index in base64 plus the JSON around it.
@@ -53,6 +62,7 @@ pub fn routes() -> Router<AppState> {
             "/x/v1/account/profile",
             put(update_profile).layer(DefaultBodyLimit::max(4096)),
         )
+        .route("/x/v1/events/stream", get(event_stream))
         .route("/x/v1/search-indexes", get(search_indexes))
         .route(
             "/x/v1/search-indexes/{name}",
@@ -170,4 +180,133 @@ async fn health(State(state): State<AppState>) -> Response {
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
     };
     (status, Json(Ok::new(HealthBody { status: body }))).into_response()
+}
+
+// ---- Event push -------------------------------------------------------------
+
+/// `GET x/v1/events/stream?Volumes=a,b`: server-sent events, one
+/// `event: volume` frame per volume on connect and whenever its latest event
+/// ID changes. See [`crate::push`].
+async fn event_stream(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    headers: HeaderMap,
+    query: Result<Query<EventStreamQuery>, QueryRejection>,
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    let Query(query) = query.map_err(|_| psh_domain::Error::InvalidValue("Volumes".into()))?;
+    let mut volumes: Vec<VolumeId> = query
+        .volumes
+        .split(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(VolumeId::new)
+        .collect();
+    volumes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    volumes.dedup();
+    if volumes.is_empty() || volumes.len() > push::MAX_VOLUMES {
+        return Err(psh_domain::Error::InvalidValue(format!(
+            "Volumes: 1 to {} volume IDs",
+            push::MAX_VOLUMES
+        ))
+        .into());
+    }
+    // The extractor succeeded, so both headers are present.
+    let uid = header(&headers, UID_HEADER).unwrap_or_default().to_owned();
+    let token = header(&headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+
+    // Subscribe before reading, so no write falls between the two.
+    let waker = state.push.subscribe();
+    // Check access up front, so a bad request fails with a status code.
+    let mut latest = Vec::with_capacity(volumes.len());
+    for volume in &volumes {
+        latest.push(state.drive.latest_event(&ctx, volume).await?);
+    }
+
+    let watch = Watch {
+        state,
+        waker,
+        uid,
+        token,
+        volumes,
+        sent: vec![None; latest.len()],
+        first: Some(latest),
+        deadline: tokio::time::Instant::now() + push::MAX_STREAM,
+    };
+    let stream = futures_util::stream::unfold(watch, Watch::next)
+        .flat_map(futures_util::stream::iter)
+        .map(Ok);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(push::POLL_INTERVAL)))
+}
+
+/// One event stream's state between checks.
+struct Watch {
+    state: AppState,
+    waker: push::Waker,
+    uid: String,
+    token: String,
+    volumes: Vec<VolumeId>,
+    /// The latest event ID last sent per volume.
+    sent: Vec<Option<EventId>>,
+    /// The IDs read when the stream opened, sent first.
+    first: Option<Vec<EventId>>,
+    deadline: tokio::time::Instant,
+}
+
+impl Watch {
+    /// The frames of the next check that finds a change, or `None` when the
+    /// stream ends.
+    async fn next(mut self) -> Option<(Vec<SseEvent>, Self)> {
+        if let Some(latest) = self.first.take() {
+            let frames = self.frames(latest);
+            return Some((frames, self));
+        }
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= self.deadline {
+                return None;
+            }
+            self.waker
+                .wait(push::POLL_INTERVAL.min(self.deadline - now))
+                .await;
+            tokio::time::sleep(push::COALESCE).await;
+            // Signed out, expired or revoked: end the stream.
+            let ctx = self
+                .state
+                .auth
+                .authenticate_request(&self.uid, &self.token)
+                .await
+                .ok()?;
+            let mut latest = Vec::with_capacity(self.volumes.len());
+            for volume in &self.volumes {
+                // Access lost (share removed, volume deleted): end too.
+                latest.push(self.state.drive.latest_event(&ctx, volume).await.ok()?);
+            }
+            let frames = self.frames(latest);
+            if !frames.is_empty() {
+                return Some((frames, self));
+            }
+        }
+    }
+
+    fn frames(&mut self, latest: Vec<EventId>) -> Vec<SseEvent> {
+        let mut frames = Vec::new();
+        for ((volume, sent), id) in self.volumes.iter().zip(&mut self.sent).zip(latest) {
+            if sent.as_ref() == Some(&id) {
+                continue;
+            }
+            let notice = VolumeEventNotice {
+                volume_id: volume.as_str().to_owned(),
+                event_id: id.as_str().to_owned(),
+            };
+            if let Ok(frame) = SseEvent::default().event("volume").json_data(&notice) {
+                frames.push(frame);
+            }
+            *sent = Some(id);
+        }
+        frames
+    }
 }

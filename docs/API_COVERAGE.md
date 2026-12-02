@@ -333,6 +333,7 @@ Notes:
 | `GET x/v1/capabilities` | ✅ |
 | `PUT x/v1/account/profile` | ✅ |
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
+| `GET x/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
 | `GET admin/`, `GET admin/traffic`, `GET admin/diagnostics` (opt-in loopback metrics listener) | ✅ |
