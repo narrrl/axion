@@ -17,6 +17,7 @@ path = "src/main.rs"
 psh-api.workspace = true
 psh-blobs.workspace = true
 psh-domain.workspace = true
+psh-mail.workspace = true
 psh-provision.workspace = true
 psh-srp.workspace = true
 psh-store.workspace = true

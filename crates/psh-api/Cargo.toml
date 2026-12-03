@@ -29,6 +29,7 @@ tracing-opentelemetry.workspace = true
 [dev-dependencies]
 psh-store.workspace = true
 psh-blobs.workspace = true
+psh-mail.workspace = true
 psh-domain = { workspace = true, features = ["testing"] }
 
 [lints]

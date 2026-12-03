@@ -22,6 +22,46 @@ pub struct Config {
     pub metrics: MetricsConfig,
     pub telemetry: TelemetryConfig,
     pub faults: FaultsConfig,
+    pub mail: MailConfig,
+}
+
+/// `[mail]`: receiving mail for the instance's addresses.
+///
+/// A mail transfer agent (Postfix, Stalwart, ...) receives mail from the
+/// internet and delivers it here over LMTP. Each message is encrypted to its
+/// recipient before it is stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MailConfig {
+    /// Where to accept LMTP, e.g. `127.0.0.1:2424`. Unset, no listener
+    /// runs. LMTP has no authentication: only the transfer agent may reach
+    /// this address.
+    pub lmtp_listen: Option<SocketAddr>,
+    /// Name in the LMTP greeting; defaults to `instance.domain`.
+    pub hostname: Option<String>,
+    /// Largest message accepted, e.g. `"32 MiB"`.
+    pub max_message_size: String,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            lmtp_listen: None,
+            hostname: None,
+            max_message_size: "32 MiB".into(),
+        }
+    }
+}
+
+impl MailConfig {
+    pub fn max_message_size(&self) -> anyhow::Result<usize> {
+        let bytes = crate::size::parse(&self.max_message_size)
+            .map_err(|error| anyhow::anyhow!("mail.max_message_size: {error}"))?;
+        usize::try_from(bytes)
+            .ok()
+            .filter(|bytes| *bytes > 0)
+            .context("mail.max_message_size must be positive")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

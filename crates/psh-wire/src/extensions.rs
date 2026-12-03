@@ -209,3 +209,100 @@ pub struct SignupResponse {
     #[serde(rename = "Email")]
     pub email: String,
 }
+
+// ---- Mail -------------------------------------------------------------------
+
+/// A received message as `x/v1/mail` lists it. `Header` is an armored
+/// OpenPGP message encrypted to the recipient address's key; it holds a
+/// JSON summary: `From`, `To`, `Cc` and `ReplyTo` as lists of
+/// `{Name, Address}`, `Subject`, `Date` (Unix time), `MessageID`,
+/// `Snippet` and `Attachments` (a count).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MailMessageInfo {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "AddressID")]
+    pub address_id: String,
+    /// 0 inbox, 1 archive, 2 spam, 3 trash.
+    #[serde(rename = "Mailbox")]
+    pub mailbox: u8,
+    #[serde(rename = "Seen")]
+    pub seen: bool,
+    #[serde(rename = "Flagged")]
+    pub flagged: bool,
+    /// When this server accepted the message.
+    #[serde(rename = "ReceiveTime")]
+    pub receive_time: i64,
+    /// Bytes of the encrypted body.
+    #[serde(rename = "Size")]
+    pub size: i64,
+    #[serde(rename = "Header")]
+    pub header: String,
+}
+
+/// Message counts of one mailbox.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MailboxInfo {
+    #[serde(rename = "Mailbox")]
+    pub mailbox: u8,
+    #[serde(rename = "Total")]
+    pub total: i64,
+    #[serde(rename = "Unread")]
+    pub unread: i64,
+}
+
+/// `GET x/v1/mail/mailboxes`
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MailboxesResponse {
+    #[serde(rename = "Mailboxes")]
+    pub mailboxes: Vec<MailboxInfo>,
+}
+
+/// `GET x/v1/mail/messages?Mailbox=&Page=&PageSize=`
+#[derive(Debug, Deserialize)]
+pub struct MailMessagesQuery {
+    #[serde(rename = "Mailbox", default)]
+    pub mailbox: i64,
+    #[serde(rename = "Page", default)]
+    pub page: u32,
+    #[serde(rename = "PageSize", default = "default_mail_page_size")]
+    pub page_size: u32,
+}
+
+fn default_mail_page_size() -> u32 {
+    50
+}
+
+/// `GET x/v1/mail/messages`, newest first.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MailMessagesResponse {
+    #[serde(rename = "Messages")]
+    pub messages: Vec<MailMessageInfo>,
+}
+
+/// `GET` and `PUT x/v1/mail/messages/{id}`
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MailMessageResponse {
+    #[serde(rename = "Message")]
+    pub message: MailMessageInfo,
+}
+
+/// `GET x/v1/mail/messages/{id}/body`
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MailBodyResponse {
+    /// Base64 of a binary OpenPGP message encrypted to the recipient
+    /// address's key. It holds the RFC 5322 message exactly as received.
+    #[serde(rename = "Data")]
+    pub data: String,
+}
+
+/// `PUT x/v1/mail/messages/{id}`: fields left out stay as they are.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct UpdateMailRequest {
+    #[serde(rename = "Mailbox", default, skip_serializing_if = "Option::is_none")]
+    pub mailbox: Option<i64>,
+    #[serde(rename = "Seen", default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
+    #[serde(rename = "Flagged", default, skip_serializing_if = "Option::is_none")]
+    pub flagged: Option<bool>,
+}

@@ -69,6 +69,30 @@ closes an open one. Wrong tokens count toward the same throttle as wrong
 passwords. Links use `server.public_url`, or `https://<instance.domain>/`
 when it is unset.
 
+## Receiving mail
+
+The server stores mail for its addresses (`<username>@<instance.domain>`),
+encrypted to each recipient on arrival. It does not talk to the internet
+itself: run a mail transfer agent such as Postfix or Stalwart for the
+domain (MX record, TLS, spam filtering) and have it deliver over LMTP.
+
+```toml
+[mail]
+lmtp_listen = "127.0.0.1:2424"   # only the transfer agent may reach this
+max_message_size = "32 MiB"
+```
+
+Postfix, for example:
+
+```
+virtual_mailbox_domains = drive.example.org
+virtual_transport = lmtp:inet:127.0.0.1:2424
+```
+
+Unknown recipients are refused before the message is sent, a full account
+answers `552 5.2.2`, and the agent bounces or retries as usual. Mail
+counts against the account's quota. Apps read it through `x/v1/mail`.
+
 ## Accounts and quotas
 
 ```sh

@@ -54,6 +54,7 @@ const FEATURES: &[&str] = &[
     "x.account-profile",
     "x.events-stream",
     "x.signup",
+    "x.mail",
 ];
 
 /// Room for three armored keys, a token, a signature and the verifier.

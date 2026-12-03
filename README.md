@@ -18,6 +18,8 @@ Why:
 - **Performance work.** A controllable server on the LAN instead of a remote
   one, with fault-injection profiles, Prometheus metrics and OpenTelemetry
   traces.
+- **Mail.** A mail transfer agent delivers over LMTP; each message is
+  encrypted to its recipient on arrival and read through `x/v1/mail`.
 - **Search and other extras** under an `x/v1/` extension namespace that apps
   detect at runtime.
 - **Self-hosting.** Your data stays end-to-end encrypted: the server stores

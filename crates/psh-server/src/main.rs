@@ -320,8 +320,22 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         Some(listen) => Some(server::spawn_metrics(&services, listen).await?),
         None => None,
     };
+    let lmtp = match config.mail.lmtp_listen {
+        Some(listen) => {
+            let hostname = config
+                .mail
+                .hostname
+                .as_deref()
+                .unwrap_or(&config.instance.domain);
+            Some(server::spawn_lmtp(&services, listen, hostname).await?)
+        }
+        None => None,
+    };
     server::shutdown_signal().await;
     tracing::info!("shutting down");
+    if let Some(lmtp) = lmtp {
+        lmtp.stop().await?;
+    }
     if let Some(metrics) = metrics {
         metrics.stop().await?;
     }

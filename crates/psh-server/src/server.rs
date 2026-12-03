@@ -16,6 +16,7 @@ use psh_domain::services::devices::DeviceService;
 use psh_domain::services::diagnostics::DiagnosticsService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
+use psh_domain::services::mail::MailService;
 use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
 use psh_domain::services::search_indexes::SearchIndexService;
@@ -50,6 +51,7 @@ pub struct Services {
     pub devices: DeviceService,
     pub search_indexes: SearchIndexService,
     pub signup: SignupService,
+    pub mail: MailService,
     pub diagnostics: DiagnosticsService,
     pub admin: AdminService,
     /// Request metrics the API records and `/metrics` serves.
@@ -176,7 +178,19 @@ impl Services {
                 arc.clone(),
                 Arc::new(SystemClock),
             ),
-            search_indexes: SearchIndexService::new(arc.clone(), blobs, Arc::new(SystemClock)),
+            search_indexes: SearchIndexService::new(
+                arc.clone(),
+                blobs.clone(),
+                Arc::new(SystemClock),
+            ),
+            mail: MailService::new(
+                shared.clone(),
+                arc.clone(),
+                blobs,
+                Arc::new(psh_mail::PgpSealer),
+                Arc::new(SystemClock),
+            )
+            .with_max_size(config.mail.max_message_size()?),
             signup: SignupService::new(
                 shared.clone(),
                 Arc::new(SystemClock),
@@ -225,6 +239,7 @@ impl Services {
             devices: self.devices.clone(),
             search_indexes: self.search_indexes.clone(),
             signup: self.signup.clone(),
+            mail: self.mail.clone(),
             public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
@@ -359,6 +374,26 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
     let running = serve(services.router(), listener, shutdown, stopped)?;
     tracing::info!(addr = %running.addr, "listening");
     Ok(running)
+}
+
+/// Accept LMTP deliveries on `listen` until [`Running::stop`]. Keep it off
+/// any public address: LMTP has no authentication.
+pub async fn spawn_lmtp(
+    services: &Services,
+    listen: SocketAddr,
+    hostname: &str,
+) -> std::io::Result<Running> {
+    let listener = TcpListener::bind(listen).await?;
+    let addr = listener.local_addr()?;
+    let (shutdown, stopped) = tokio::sync::watch::channel(false);
+    let lmtp = psh_mail::Lmtp::new(services.mail.clone(), hostname.to_owned());
+    let task = tokio::spawn(lmtp.serve(listener, stopped));
+    tracing::info!(%addr, "accepting LMTP");
+    Ok(Running {
+        addr,
+        shutdown,
+        task,
+    })
 }
 
 /// Serve `/metrics` on its own listener until [`Running::stop`]. Keep it off

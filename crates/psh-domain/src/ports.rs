@@ -11,7 +11,7 @@ use bytes::Bytes;
 
 use crate::ids::{
     BlockId, DeviceId, EventId, ExternalInvitationId, HandshakeId, InvitationId, InviteId, LinkId,
-    MemberId, RevisionId, SessionUid, ShareId, ShareUrlId, UserId, VolumeId,
+    MailId, MemberId, RevisionId, SessionUid, ShareId, ShareUrlId, UserId, VolumeId,
 };
 use crate::model::diagnostics::InstanceStats;
 use crate::model::drive::{
@@ -22,6 +22,7 @@ use crate::model::drive::{
     TimelineQuery, TrashedLink, Volume,
 };
 use crate::model::extensions::{SearchIndex, SearchIndexWrite};
+use crate::model::mail::{MailMessage, MailUpdate, Mailbox, MailboxCount, SealedMail};
 use crate::model::public_links::{
     Bookmark, PublicHandshake, PublicSession, ShareUrl, ShareUrlSettings,
 };
@@ -98,6 +99,10 @@ pub trait AccountStore: Send + Sync {
 
     /// Keys of the address `email` on this instance, if it exists.
     async fn address_keys_by_email(&self, email: &str) -> Result<Option<Vec<AddressKey>>>;
+
+    /// The address `email` (compared lowercase) with its keys, if it
+    /// exists.
+    async fn address_by_email(&self, email: &str) -> Result<Option<Address>>;
 }
 
 #[async_trait]
@@ -537,6 +542,64 @@ pub trait SearchIndexStore: Send + Sync {
         name: &str,
         expected_revision: Option<i64>,
     ) -> Result<()>;
+}
+
+/// Received mail, `x/v1/mail`.
+#[async_trait]
+pub trait MailStore: Send + Sync {
+    /// Store a message of `user`, its body already in the blob store, and
+    /// charge its size to the user's quota. Fails with
+    /// [`Error::QuotaExceeded`](crate::Error::QuotaExceeded), with nothing
+    /// written, when it does not fit.
+    async fn insert_mail(&self, user: &UserId, message: &MailMessage) -> Result<()>;
+
+    /// One page of a mailbox, newest first.
+    async fn mail_messages(
+        &self,
+        user: &UserId,
+        mailbox: Mailbox,
+        page: u32,
+        page_size: u32,
+    ) -> Result<Vec<MailMessage>>;
+
+    async fn mail_message(&self, user: &UserId, id: &MailId) -> Result<Option<MailMessage>>;
+
+    /// Apply `update`; the message as it is afterwards, `None` if there is
+    /// no such message.
+    async fn update_mail(
+        &self,
+        user: &UserId,
+        id: &MailId,
+        update: &MailUpdate,
+    ) -> Result<Option<MailMessage>>;
+
+    /// Delete a message for good, give its size back to the quota and queue
+    /// its body for the orphan sweep. `false` if there was none.
+    async fn delete_mail(&self, user: &UserId, id: &MailId) -> Result<bool>;
+
+    /// Totals and unread counts of every mailbox, empty ones included.
+    async fn mail_counts(&self, user: &UserId) -> Result<Vec<MailboxCount>>;
+}
+
+impl std::fmt::Debug for dyn MailStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn MailStore")
+    }
+}
+
+/// Encrypts received mail to its recipient. Adapters run the work off the
+/// async threads: it covers a whole message.
+#[async_trait]
+pub trait MailSealer: Send + Sync {
+    /// Encrypt `raw`, an RFC 5322 message, to `public_key` (armored) and
+    /// summarize its headers.
+    async fn seal(&self, public_key: &str, raw: Bytes) -> Result<SealedMail>;
+}
+
+impl std::fmt::Debug for dyn MailSealer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dyn MailSealer")
+    }
 }
 
 impl std::fmt::Debug for dyn SearchIndexStore {

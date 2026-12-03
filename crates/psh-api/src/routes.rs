@@ -6,6 +6,7 @@ mod devices;
 mod drive;
 mod ext;
 mod files;
+mod mail;
 mod photos;
 mod public_links;
 mod public_writes;
@@ -38,6 +39,7 @@ pub fn router(state: AppState) -> Router {
         .merge(trash::routes())
         .merge(devices::routes())
         .merge(ext::routes())
+        .merge(mail::routes())
         .fallback(not_implemented)
         .method_not_allowed_fallback(not_implemented)
         .layer(middleware::from_fn_with_state(

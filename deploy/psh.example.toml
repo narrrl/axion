@@ -85,6 +85,15 @@ filter = "info,sqlx=warn,pgp=error"
 # It has no authentication: only on a test instance with a private address.
 # fault_control = false
 
+[mail]
+# Accept mail for <user>@<instance.domain> over LMTP from a mail transfer
+# agent (Postfix, Stalwart, ...) on this address. Each message is encrypted
+# to its recipient before it is stored. LMTP has no authentication: only the
+# transfer agent may reach it. Unset, no listener runs. See docs/ADMIN.md.
+# lmtp_listen = "127.0.0.1:2424"
+# hostname = "mx.example.org"
+# max_message_size = "32 MiB"
+
 [telemetry]
 # Export a trace span per request over OTLP/HTTP to this collector (Jaeger,
 # Tempo, the OpenTelemetry Collector, …); spans go to <endpoint>/v1/traces.

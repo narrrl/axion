@@ -353,6 +353,30 @@ impl AccountStore for SqlStore {
             None => Ok(None),
         }
     }
+
+    async fn address_by_email(&self, email: &str) -> Result<Option<Address>> {
+        let row = query(
+            "SELECT id, user_id, email, display_name, sort_order, enabled \
+             FROM addresses WHERE email = ?",
+        )
+        .bind(email.to_lowercase())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id = AddressId::new(row.get::<String, _>("id"));
+        Ok(Some(Address {
+            keys: self.keys_of_address(&id).await?,
+            id,
+            user_id: UserId::new(row.get::<String, _>("user_id")),
+            email: row.get("email"),
+            display_name: row.get("display_name"),
+            order: row.get::<i64, _>("sort_order") as u32,
+            enabled: flag_of(&row, "enabled"),
+        }))
+    }
 }
 
 const INVITE_COLUMNS: &str = "id, token_hash, max_space, created_at, expires_at, used_at, used_by";

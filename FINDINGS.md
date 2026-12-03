@@ -398,3 +398,12 @@ text on both backends, with these limits:
 - Clients see an operator quota change through their ordinary account quota
   read. Updates share the write lock with block reservations, so a client
   cannot reserve new blocks against the old quota after the change commits.
+
+## Mail
+
+- An address key from `core/v4/addresses` is enough to read mail sealed on
+  the server: the SDK's `PrivateKey::decrypt_armored_message` and
+  `decrypt_binary_message` open rPGP SEIPDv1 messages encrypted to the
+  X25519 subkey, so apps need no new crypto to show received mail.
+- `mail-parser` 1.0 requires Rust 1.98; the workspace pins 0.11 while the
+  toolchain is 1.96.

@@ -346,6 +346,9 @@ Notes:
 | `POST x/v1/signup/check`, `POST x/v1/signup` (unauthenticated) | ✅ one-time invites from `psh invite create`; failures count toward the sign-in throttle |
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
 | `GET x/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
+| `GET x/v1/mail/mailboxes`, `GET x/v1/mail/messages?Mailbox=&Page=&PageSize=` | ✅ |
+| `GET`/`PUT`/`DELETE x/v1/mail/messages/{id}`, `GET x/v1/mail/messages/{id}/body` | ✅ |
+| LMTP on `mail.lmtp_listen` (not HTTP; for the mail transfer agent) | ✅ |
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
 | `GET admin/`, `GET admin/traffic`, `GET admin/diagnostics` (opt-in loopback metrics listener) | ✅ |
@@ -378,6 +381,16 @@ Notes:
   `{Username}@{instance.domain}` with the invite's quota, and marks the
   invite used, in one transaction. `crates/psh-conformance/tests/signup.rs`
   signs in to the new account with the SDK.
+- Mail (`x.mail`): a transfer agent delivers over LMTP; the server
+  encrypts each message to the recipient address's primary key and stores
+  it in the inbox. A listing carries `ID`, `AddressID`, `Mailbox` (0 inbox,
+  1 archive, 2 spam, 3 trash), `Seen`, `Flagged`, `ReceiveTime`, `Size` and
+  `Header`, an armored OpenPGP message of a JSON header summary. The body
+  endpoint returns `Data`, base64 of a binary OpenPGP message holding the
+  message exactly as received. `PUT` sets any of `Mailbox`, `Seen` and
+  `Flagged`; `DELETE` removes for good. Bodies count against the quota.
+  `crates/psh-conformance/tests/mail.rs` delivers over LMTP and opens both
+  parts with the address key the SDK unlocks.
 - Search indexes are opaque, client-encrypted blobs, at most 32 MiB each
   and 16 per user (`MaxSize` and `MaxCount` in the listing). The content
   travels base64 in `Data`. A `PUT` carries the `Revision` the client last

@@ -5,6 +5,7 @@ use psh_domain::services::auth::AuthService;
 use psh_domain::services::devices::DeviceService;
 use psh_domain::services::drive::DriveService;
 use psh_domain::services::files::FileService;
+use psh_domain::services::mail::MailService;
 use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::PublicLinkService;
 use psh_domain::services::search_indexes::SearchIndexService;
@@ -48,6 +49,8 @@ pub struct AppState {
     pub search_indexes: SearchIndexService,
     /// Invite sign-up; `x/v1/signup*`.
     pub signup: SignupService,
+    /// Received mail; `x/v1/mail`.
+    pub mail: MailService,
     /// The base URL clients reach this server at, e.g.
     /// `https://drive.example.org/`. Storage URLs are built from it. When
     /// unset, it is derived from each request's `Host` and

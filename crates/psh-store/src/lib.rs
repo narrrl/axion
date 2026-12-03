@@ -22,6 +22,7 @@ mod devices;
 mod diagnostics;
 mod drive;
 mod files;
+mod mail;
 mod photos;
 mod public_links;
 mod search_indexes;
@@ -192,6 +193,27 @@ impl SqlStore {
                 .await
                 .map_err(db_error)?;
         }
+        Ok(tx)
+    }
+
+    /// Begin a write confined to one account's own rows (its `users` row
+    /// and rows keyed by it, such as mail). On PostgreSQL it takes the same
+    /// locks as [`write_volumes`](Self::write_volumes) for that account.
+    pub(crate) async fn write_account(&self, user: &str) -> psh_domain::Result<Tx> {
+        if self.backend == Backend::Sqlite {
+            return self.write().await;
+        }
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        query("SELECT pg_advisory_xact_lock_shared(?)")
+            .bind(WRITE_LOCK)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        query("SELECT pg_advisory_xact_lock(?)")
+            .bind(account_lock(user))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
         Ok(tx)
     }
 

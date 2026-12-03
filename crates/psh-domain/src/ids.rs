@@ -103,6 +103,11 @@ entity_id!(
     InviteId
 );
 
+entity_id!(
+    /// A received mail message (`x/v1/mail`).
+    MailId
+);
+
 /// Characters of a public link's token.
 const URL_TOKEN_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 /// Proton's tokens are ten characters; this one is longer so that tokens

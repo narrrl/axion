@@ -311,6 +311,17 @@ impl AccountStore for MemoryStore {
             .find(|ad| ad.email == email)
             .map(|ad| ad.keys.clone()))
     }
+
+    async fn address_by_email(&self, email: &str) -> Result<Option<Address>> {
+        let email = email.to_lowercase();
+        let state = self.0.lock().unwrap();
+        Ok(state
+            .accounts
+            .iter()
+            .flat_map(|a| &a.addresses)
+            .find(|ad| ad.email == email)
+            .cloned())
+    }
 }
 
 #[async_trait]

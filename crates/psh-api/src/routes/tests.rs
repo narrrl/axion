@@ -112,6 +112,13 @@ async fn app() -> axum::Router {
                 Arc::new(SystemClock),
             ),
         ),
+        mail: psh_domain::services::mail::MailService::new(
+            store.clone(),
+            store.clone(),
+            Arc::new(psh_blobs::MemoryBlobs::new()),
+            Arc::new(psh_mail::PgpSealer),
+            Arc::new(SystemClock),
+        ),
         accounts: AccountService::new(store),
         public_url: None,
         info: ServerInfo::default(),

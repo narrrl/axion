@@ -26,7 +26,8 @@ psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
              ▲  ▲  ▲                       │
              │  │  └── psh-store ◄─────────┤
              │  └───── psh-blobs ◄─────────┤
-             └──────── psh-provision ◄─────┘
+             ├──────── psh-provision ◄─────┤
+             └──────── psh-mail ◄──────────┘
 psh-wire ──► psh-client (for apps, over proton-sdk)
                                  psh-conformance (tests only)
 ```
@@ -39,6 +40,7 @@ psh-wire ──► psh-client (for apps, over proton-sdk)
 | `psh-store` | SQL adapter for the ports over SQLite or PostgreSQL (sqlx `Any`; migrations in `migrations/` and `migrations-postgres/`). | psh-domain |
 | `psh-blobs` | Block payload storage: files on disk (one per block, atomic rename), objects in an S3-compatible bucket (`object_store`), or memory for tests. | psh-domain |
 | `psh-provision` | Generates a new account's key material locally with rPGP and the SDK's own derivation functions. | proton-sdk |
+| `psh-mail` | Mail adapters: the OpenPGP sealer that encrypts received mail to its recipient, and the LMTP listener. | psh-domain, rPGP, mail-parser |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
 | `psh-client` | For apps: probes `x/v1/capabilities`, follows `x/v1/events/stream` (reconnects, refreshes tokens), syncs search indexes, over a `proton-sdk` session. | proton-sdk, psh-wire |
@@ -281,7 +283,9 @@ minute. Blob IDs are never reused, so a queued blob cannot come back.
 `users.used_space` and `volumes.used_space` move with sealed content, in
 the same transaction as the seal, revision delete or copy. `POST blocks`
 and small uploads fail with `200001` when sealed content plus all of the
-user's draft blocks would exceed `max_space`.
+user's draft blocks would exceed `max_space`. Received mail counts too: a
+message's encrypted body is added to `users.used_space` when it is stored
+and removed when it is deleted.
 
 ## Trash
 
@@ -445,3 +449,34 @@ in `orphan_blobs`, so the same sweep that removes deleted blocks removes
 it, including when the user is deleted. Which key encrypts an index, and
 how it is split or merged, is up to the apps. The web client keeps one name index per
 volume this way (see [WEB.md](WEB.md#search)).
+
+### Mail
+
+Mail reaches the server in plain text, so the rule is to encrypt it on
+arrival and never keep the plain text, as Proton does. The server needs no
+private key for that: it encrypts to the recipient address's public key.
+
+A mail transfer agent (Postfix, Stalwart, ...) receives mail from the
+internet and delivers it over LMTP to `mail.lmtp_listen` (`psh-mail`). The
+listener refuses unknown or disabled recipients at `RCPT TO`, before the
+data, and answers once per recipient after it, so the agent keeps
+responsibility for retries and bounces. LMTP has no authentication: bind it
+to loopback or a network only the agent reaches.
+
+`MailService::deliver` seals the message with `PgpSealer` on the blocking
+pool: the complete RFC 5322 message becomes a binary OpenPGP message in the
+blob store, and a JSON header summary (senders, recipients, subject, date,
+message ID, a 160-character snippet, attachment count) becomes an armored
+OpenPGP message in the `mail_messages` row. Both go to the address's
+primary key. The row also holds what the server needs to file and count
+messages: mailbox, seen and flagged flags, arrival time and size. As with
+search indexes, the body is stored first under a fresh ID and deleted again
+if the row is refused, and a trigger queues a deleted message's body for
+the orphan sweep.
+
+Reading is `x/v1/mail`. Clients decrypt with the address keys they already
+unlock for Drive. Not built yet: import from IMAP or POP3 accounts (a
+`MailSource` adapter that fetches, seals and stores the same way), sending
+(client-encrypted, through a configured relay), and a local IMAP bridge for
+ordinary mail apps, which has to run on the user's device because only
+there are the keys unlocked.

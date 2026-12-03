@@ -63,6 +63,15 @@ async fn accounts_round_trip() {
         .unwrap();
     assert_eq!(public[0].armored_public_key, "address public key");
     assert!(store.address_keys_by_email("x@y").await.unwrap().is_none());
+    let address = store
+        .address_by_email("Alice@Example.Test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(address.id, addresses[0].id);
+    assert_eq!(address.user_id, account.user.id);
+    assert_eq!(address.keys.len(), 1);
+    assert!(store.address_by_email("x@y").await.unwrap().is_none());
 
     assert_eq!(store.users().await.unwrap().len(), 1);
 }

@@ -7,6 +7,7 @@ members = [
     "crates/psh-store",
     "crates/psh-blobs",
     "crates/psh-provision",
+    "crates/psh-mail",
     "crates/psh-api",
     "crates/psh-server",
     "crates/psh-client",
@@ -32,6 +33,7 @@ psh-domain = { path = "crates/psh-domain" }
 psh-store = { path = "crates/psh-store" }
 psh-blobs = { path = "crates/psh-blobs" }
 psh-provision = { path = "crates/psh-provision" }
+psh-mail = { path = "crates/psh-mail" }
 psh-api = { path = "crates/psh-api" }
 psh-server = { path = "crates/psh-server" }
 psh-client = { path = "crates/psh-client" }
