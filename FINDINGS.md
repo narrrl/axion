@@ -407,3 +407,14 @@ text on both backends, with these limits:
   X25519 subkey, so apps need no new crypto to show received mail.
 - `mail-parser` 1.0 requires Rust 1.98; the workspace pins 0.11 while the
   toolchain is 1.96.
+
+
+### Browser media playback and revision manifests
+
+The revision pages provide ordered ciphertext hashes before block download.
+A browser can verify the signed thumbnail and block hash list first, then
+authenticate each ciphertext against that list before releasing plaintext to
+a media decoder. Anonymous sessions lack the address-key lookup available
+to signed-in clients. Node-signed public revisions support the same early
+verification. Owner-address-signed public media uses the complete public
+download path with the SDK’s existing block checks.

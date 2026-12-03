@@ -15,7 +15,7 @@ use crate::crypto::{self, PrivateKey};
 
 use super::account::decode;
 use super::drive::{Drive, Folder, Link, listed};
-use super::transfer::fetch;
+use super::transfer::prepare;
 
 const NOT_FOUND: Error =
     Error::Message("This link does not exist, has expired, or its password is wrong.");
@@ -140,9 +140,14 @@ impl Visitor {
         }
     }
 
-    pub async fn download(&mut self, id: &str, write: &Function) -> Result<String> {
+    pub async fn download(
+        &mut self,
+        id: &str,
+        write: &Function,
+        progressive: bool,
+    ) -> Result<String> {
         let fetched = match &self.root {
-            Root::Folder(drive) => drive.download(&mut self.session, id, write).await?,
+            Root::Folder(drive) => drive.prepare_download(&mut self.session, id).await?,
             Root::File(file) => {
                 let SharedFile { volume, key, entry } = &**file;
                 let link: Link = value(&entry["Link"])?;
@@ -150,10 +155,11 @@ impl Visitor {
                     return Err(DATA);
                 }
                 let path = format!("/drive/unauth/v2/volumes/{}", component(volume));
-                fetch(&mut self.session, &path, entry, &link, key, write).await?
+                prepare(&mut self.session, &path, entry, &link, key).await?
             }
         };
-        fetched.verify_anonymous()
+        fetched.verify_anonymous(progressive)?;
+        fetched.deliver(&mut self.session, write).await
     }
 }
 

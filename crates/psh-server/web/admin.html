@@ -18,7 +18,7 @@
   <main>
     <p id="faults" class="notice" role="status" hidden>Fault injection is active.</p>
     <section aria-labelledby="traffic-title">
-      <div class="section-title"><h2 id="traffic-title">Live traffic</h2><p id="traffic-status" role="status">Connecting…</p></div>
+      <div class="section-title"><h2 id="traffic-title">Live traffic</h2><p id="traffic-status" role="status">Connecting…</p><button id="pause-traffic" type="button">Pause</button></div>
       <dl class="stats">
         <div><dt>Requests / second</dt><dd id="rate">—</dd></div>
         <div><dt>Mean latency</dt><dd id="latency">—</dd></div>
@@ -34,6 +34,11 @@
     <div class="columns">
       <section class="panel" aria-labelledby="routes-title">
         <div class="section-title"><h2 id="routes-title">API routes</h2><p>Since startup</p></div>
+        <div class="route-controls">
+          <label>Route filter <input id="route-filter" type="search"></label>
+          <label><input id="errors-only" type="checkbox"> 5xx only</label>
+          <label>Sort by <select id="route-sort"><option value="requests">Requests</option><option value="p95Seconds">P95 latency</option><option value="serverErrors">5xx count</option></select></label>
+        </div>
         <p id="routes-empty">Waiting for API traffic…</p>
         <div class="table-wrap">
           <table id="routes" hidden>

@@ -9,8 +9,8 @@ ready.then(() => postMessage({ ready: true }), () => {
 // Downloads stream decrypted blocks into one of three sinks, best first:
 // the file the user picked (a WritableStream the page transferred), a
 // temporary file in the origin's private storage, or memory. The worker
-// checks the manifest signature after the last block; on any error the
-// sink is discarded, so an unverified file never reaches the user.
+// pins the revision manifest before fetching payloads and checks each
+// ciphertext block against its pinned hash before releasing plaintext.
 const MEMORY_LIMIT = 512 * 1024 * 1024;
 const TEMPORARY = "download-";
 const TEMPORARY_AGE = 60 * 60 * 1000;
@@ -45,11 +45,25 @@ async function sweepPrivateStorage() {
   }
 }
 
-async function download(execute, { id, stream }) {
+async function download(execute, { id, stream, lifetime }, command) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let temporary;
+  async function cleanup() {
+    if (temporary) await temporary.root.removeEntry(temporary.name).catch(() => {});
+    lifetime?.close();
+  }
+  if (lifetime) lifetime.onmessage = () => {
+    controller.abort();
+    cleanup();
+  };
+  function check() {
+    signal.throwIfAborted();
+  }
   if (stream) {
     const writer = stream.getWriter();
     try {
-      const name = await execute("download", { id, write: chunk => writer.write(chunk) });
+      const name = await execute(command, { id, signal, write: chunk => { check(); return writer.write(chunk); } });
       await writer.close();
       return { name, saved: true };
     } catch (error) {
@@ -62,16 +76,26 @@ async function download(execute, { id, stream }) {
   const file = await privateStorage();
   if (file) {
     let at = 0;
+    let closed = false;
     try {
       const name = await execute("download", {
-        id,
-        write: chunk => { at += file.access.write(chunk, { at }); },
+        id, signal,
+        write: chunk => {
+          check();
+          const written = file.access.write(chunk, { at });
+          if (written !== chunk.byteLength) throw new Error("Short write");
+          at += written;
+        },
       });
       file.access.flush();
       file.access.close();
-      return { name, blob: await file.handle.getFile() };
+      closed = true;
+      const blob = await file.handle.getFile();
+      check();
+      if (lifetime) temporary = file;
+      return { name, blob };
     } catch (error) {
-      file.access.close();
+      if (!closed) file.access.close();
       await file.root.removeEntry(file.name).catch(() => {});
       throw error;
     }
@@ -80,8 +104,9 @@ async function download(execute, { id, stream }) {
   const parts = [];
   let size = 0;
   const name = await execute("download", {
-    id,
+    id, signal,
     write: chunk => {
+      check();
       size += chunk.byteLength;
       if (size > MEMORY_LIMIT) throw new Error("too large");
       parts.push(chunk);
@@ -95,8 +120,8 @@ async function download(execute, { id, stream }) {
 self.onmessage = async ({ data: { id, command, payload } }) => {
   try {
     const execute = await ready;
-    const value = command === "download"
-      ? await download(execute, payload)
+    const value = ["download", "stream"].includes(command)
+      ? await download(execute, payload, command)
       : await execute(command, payload);
     postMessage({ id, value });
   } catch (error) {

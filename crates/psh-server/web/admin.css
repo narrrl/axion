@@ -74,7 +74,7 @@ summary { color: var(--accent); font-weight: 630; cursor: pointer; }
 .accounts { margin-top: 14px; }
 .inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .inline-form p { flex-basis: 100%; }
-input {
+input, select {
   font: inherit; font-size: .9rem; color: var(--ink); background: var(--canvas);
   border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 0;
 }
@@ -89,3 +89,5 @@ code { font-family: ui-monospace, monospace; font-size: .85em; }
   .stats div:nth-child(even) { border-right: 0; }
   .stats div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
 }
+
+.route-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-block: 1rem; }

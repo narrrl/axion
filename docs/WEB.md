@@ -33,8 +33,8 @@ as native clients. Reloading the page starts a fresh browser session.
 2. **Personal Drive.** Bootstrap My Files, paginate folder contents, and decrypt
    names locally. Support folder creation, rename, encrypted upload and
    download, and Trash with restore and permanent deletion. Upload reads files
-   in 4 MiB blocks. Downloads stream block by block and check each block's
-   hash, then the revision's signed manifest, before the file is kept (see
+   in 4 MiB blocks. Downloads pin the revision manifest before fetching payloads, then check
+   each block against its pinned hash before decryption (see
    [Downloads](#downloads)).
 3. **Account.** Add a profile and storage view with authenticator status,
    display-name editing, password change and sign-out. The operator CLI
@@ -52,10 +52,27 @@ The browser client currently uses the normal block upload path for every
 file, including empty files. The filter field narrows the current listing;
 the search field in the top bar searches the whole drive. Sharing with other users and Photos have separate SDK/API flows.
 
+## Previews
+
+Select a supported file name in Drive or on a public link to open its preview.
+Raster images, PDFs and text open after download. Text previews show up to
+1 MiB. Audio and video use native browser controls. Supported WebM and
+fragmented MP4 files can play while downloading. Other playable formats open
+after the full transfer. Owner-signed public media also waits for the full
+transfer. PDF display depends on the browser’s sandboxed viewer. The item’s
+Download action is always available.
+
+To run the Chromium streaming regression test, build the debug server and
+web assets, make the Playwright Node package and ffmpeg available locally,
+and run `node --test scripts/test-web-stream.cjs`. Set `CHROMIUM` to use an
+installed Chromium executable. The test provisions a disposable instance
+on loopback and exercises manifest rejection, block corruption, grant
+renewal and playback with the final block held back.
+
 ## Downloads
 
 The worker decrypts one 4 MiB block at a time and hands it to a sink, so a
-download needs about one block of memory whatever the file size:
+disk-backed download holds revision metadata and about one payload block in memory:
 
 1. **Save dialog** (Chromium over HTTPS or localhost). The page asks where
    to save while the click still counts, and hands the file's stream to the

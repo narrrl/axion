@@ -32,8 +32,8 @@ function uptime(seconds) {
   return hours < 24 ? `${hours}h ${minutes % 60}m` : `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-async function get(path) {
-  const result = await fetch(path, { signal: AbortSignal.timeout(10_000) });
+async function get(path, signal = AbortSignal.timeout(10_000)) {
+  const result = await fetch(path, { signal });
   if (!result.ok) throw new Error(`HTTP ${result.status}`);
   return result.json();
 }
@@ -89,7 +89,20 @@ function draw() {
   ctx.stroke();
 }
 
-function renderRoutes(routes) {
+let latestRoutes = [];
+let sampledAt;
+let timer;
+let generation = 0;
+let pollController;
+let paused = false;
+
+function renderRoutes() {
+  const filter = $("route-filter").value.trim().toLowerCase();
+  const key = $("route-sort").value;
+  const routes = latestRoutes.filter(route => route.route.toLowerCase().includes(filter)
+    && (!$("errors-only").checked || route.serverErrors > 0));
+  routes.sort((a, b) => (b[key] ?? Infinity) - (a[key] ?? Infinity) || a.route.localeCompare(b.route));
+  text("routes-empty", latestRoutes.length ? "No matching routes." : "Waiting for API traffic…");
   const rows = document.createDocumentFragment();
   for (const route of routes) {
     const row = rows.appendChild(document.createElement("tr"));
@@ -103,9 +116,30 @@ function renderRoutes(routes) {
   show("routes-empty", routes.length === 0);
 }
 
+for (const id of ["route-filter", "errors-only", "route-sort"]) $(id).oninput = renderRoutes;
+
+function trafficStatus(state) {
+  text("traffic-status", sampledAt ? `${state} · Last sample ${sampledAt}` : state);
+}
+
+$("pause-traffic").onclick = () => {
+  paused = !paused;
+  generation++;
+  clearTimeout(timer);
+  pollController?.abort();
+  previous = undefined;
+  text("pause-traffic", paused ? "Resume" : "Pause");
+  trafficStatus(paused ? "Paused" : "Connecting…");
+  if (!paused) traffic();
+};
+
 async function traffic() {
+  const version = generation;
   try {
-    const next = await get("/admin/traffic");
+    pollController = new AbortController();
+    const signal = AbortSignal.any([pollController.signal, AbortSignal.timeout(10_000)]);
+    const next = await get("/admin/traffic", signal);
+    if (version !== generation) return;
     const elapsed = next.uptimeSeconds - (previous?.uptimeSeconds ?? next.uptimeSeconds);
     if (elapsed > 0 && next.requests >= previous.requests) {
       const requests = next.requests - previous.requests;
@@ -124,15 +158,18 @@ async function traffic() {
     }
     previous = next;
     text("build", `Version ${next.version} · Up ${uptime(next.uptimeSeconds)}`);
-    text("traffic-status", `Sampled at ${time.format(new Date())}`);
+    sampledAt = time.format(new Date());
+    trafficStatus("Live");
     show("faults", next.faultsActive);
-    renderRoutes(next.routes);
+    latestRoutes = next.routes;
+    renderRoutes();
     draw();
   } catch {
-    text("traffic-status", "Traffic unavailable. Retrying…");
+    if (version !== generation) return;
+    trafficStatus("Retrying…");
     previous = undefined;
   } finally {
-    setTimeout(traffic, cadence);
+    if (version === generation) timer = setTimeout(traffic, cadence);
   }
 }
 

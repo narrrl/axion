@@ -85,3 +85,233 @@ export async function download(call, item, destination) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   return name;
 }
+
+const previewTypes = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+  webp: "image/webp", avif: "image/avif", txt: "text/plain", md: "text/plain",
+  json: "text/plain", csv: "text/plain", log: "text/plain", pdf: "application/pdf",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4",
+  mp4: "video/mp4", webm: "video/webm", weba: "audio/webm", mov: "video/quicktime",
+};
+
+export function previewType(name) {
+  const extension = name.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  return Object.hasOwn(previewTypes, extension) ? previewTypes[extension] : null;
+}
+
+export function previewProgress(value) {
+  const progress = document.querySelector(".file-preview progress");
+  if (progress) progress.value = value;
+}
+
+function waitFor(target, event, signal, start) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const listeners = new AbortController();
+    function finish(error) {
+      listeners.abort();
+      if (error) reject(error);
+      else resolve();
+    }
+    const options = { signal: listeners.signal };
+    target.addEventListener(event, () => finish(), options);
+    target.addEventListener("error", () => finish(new Error("Unsupported media format")), options);
+    signal.addEventListener("abort", () => finish(signal.reason), options);
+    try { start?.(); } catch (error) { finish(error); }
+  });
+}
+
+// Track declarations are in the initialization segment. Include only codecs
+// present in this file: some decoders wait for every declared track.
+function mediaCodec(type, chunk) {
+  const header = new TextDecoder("latin1").decode(chunk.subarray(0, 256 * 1024));
+  const codecs = [];
+  if (type.endsWith("webm")) {
+    for (const [marker, codec] of [["V_VP9", "vp9"], ["V_VP8", "vp8"], ["A_OPUS", "opus"], ["A_VORBIS", "vorbis"]]) {
+      if (header.includes(marker)) codecs.push(codec);
+    }
+  } else {
+    const avc = header.indexOf("avcC");
+    if (avc >= 0 && avc + 8 <= chunk.length) {
+      const profile = Array.from(chunk.subarray(avc + 5, avc + 8), byte => byte.toString(16).padStart(2, "0")).join("");
+      codecs.push(`avc1.${profile}`);
+    }
+    if (header.includes("mp4a")) codecs.push("mp4a.40.2");
+    if (!header.includes("mvex")) return null;
+  }
+  const value = `${type}; codecs="${codecs.join(",")}"`;
+  return codecs.length && MediaSource.isTypeSupported(value) ? value : null;
+}
+
+// Keep one append in flight. Backpressure reaches the worker through the
+// transferred writable, including while the viewer pauses playback.
+async function playStream(call, item, media, type, signal, channel) {
+  const source = new MediaSource();
+  const url = URL.createObjectURL(source);
+  let incompatible = false;
+  function keepSeekBuffered() {
+    const ranges = media.buffered;
+    if (!ranges.length) return;
+    for (let i = 0; i < ranges.length; i++) {
+      if (media.currentTime < ranges.start(i)) {
+        media.currentTime = ranges.start(i);
+        return;
+      }
+      if (media.currentTime <= ranges.end(i)) return;
+    }
+    const last = ranges.length - 1;
+    media.currentTime = Math.max(ranges.start(last), ranges.end(last) - 0.05);
+  }
+  media.addEventListener("seeking", keepSeekBuffered, { signal });
+  let playingStream = false;
+  try {
+    await waitFor(source, "sourceopen", signal, () => { media.src = url; });
+    let buffer;
+    // A transferred stream can acknowledge close before its underlying
+    // sink finishes the last asynchronous append.
+    let finish;
+    const drained = new Promise(resolve => { finish = resolve; });
+    const stream = new WritableStream({
+      close() { finish(true); },
+      abort() { finish(false); },
+      async write(chunk) {
+        try {
+          if (!buffer) {
+            const codec = mediaCodec(type, chunk);
+            if (!codec) throw new Error("Unsupported media format");
+            buffer = source.addSourceBuffer(codec);
+          }
+          while (buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) > media.currentTime + 45) {
+            await waitFor(media, "timeupdate", signal);
+          }
+          if (buffer.buffered.length && buffer.buffered.start(0) < media.currentTime - 30) {
+            await waitFor(buffer, "updateend", signal, () => buffer.remove(0, media.currentTime - 15));
+          }
+          await waitFor(buffer, "updateend", signal, () => buffer.appendBuffer(chunk));
+        } catch (error) {
+          incompatible = !signal.aborted;
+          finish(false);
+          throw error;
+        }
+      },
+    });
+    try {
+      await call("stream", { id: item.id, stream, lifetime: channel.port2 }, [stream, channel.port2]);
+    } catch (error) {
+      if (!incompatible && error?.name !== "DataCloneError" &&
+          !String(error).includes("Full download required")) throw error;
+      return false;
+    }
+    if (!await drained || !buffer?.buffered.length || media.error) return false;
+    source.endOfStream();
+    playingStream = true;
+    return true;
+  } finally {
+    if (!playingStream) media.removeEventListener("seeking", keepSeekBuffered);
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function previewFile(call, item, type, opener) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "file-preview";
+  dialog.setAttribute("aria-label", item.name);
+  const title = document.createElement("h2");
+  title.textContent = item.name;
+  const close = document.createElement("button");
+  close.textContent = "Close";
+  const progress = document.createElement("progress");
+  progress.max = 1;
+  progress.setAttribute("aria-label", "Opening preview");
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  const content = document.createElement("div");
+  const controller = new AbortController();
+  const { signal } = controller;
+  let channel = new MessageChannel();
+  let url;
+  let media;
+  function clearContent() {
+    if (media) {
+      media.onerror = null;
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
+    }
+    content.replaceChildren();
+  }
+  dialog.append(title, close, progress, status, content);
+  document.body.append(dialog);
+  dialog.showModal();
+  close.focus();
+  close.onclick = () => dialog.close();
+  const closed = new Promise(resolve => dialog.addEventListener("close", () => {
+    controller.abort();
+    channel.port1.postMessage("cancel");
+    channel.port1.close();
+    clearContent();
+    if (url) URL.revokeObjectURL(url);
+    dialog.remove();
+    resolve();
+  }, { once: true }));
+  try {
+    const kind = type.split("/")[0];
+    media = ["audio", "video"].includes(kind) && document.createElement(kind);
+    if (media) {
+      media.controls = true;
+      media.preload = "auto";
+      media.onerror = () => { status.textContent = "Playback unavailable. Use Download to open this file."; };
+      content.append(media);
+    }
+    const progressive = media && window.MediaSource && /\/(mp4|webm)$/.test(type);
+    let streamed = false;
+    if (progressive) {
+      streamed = await playStream(call, item, media, type, signal, channel);
+      signal.throwIfAborted();
+      if (!streamed) {
+        channel.port1.close();
+        channel = new MessageChannel();
+        media.removeAttribute("src");
+        media.load();
+        status.textContent = "";
+      }
+    }
+    if (!streamed) {
+      const { blob } = await call("download", { id: item.id, lifetime: channel.port2 }, [channel.port2]);
+      signal.throwIfAborted();
+      const save = document.createElement("a");
+      url = URL.createObjectURL(blob.slice(0, blob.size, type));
+      save.href = url;
+      save.download = item.name;
+      save.textContent = "Download";
+      close.after(save);
+      if (kind === "text") {
+        const pre = document.createElement("pre");
+        const limit = 1024 * 1024;
+        pre.textContent = await blob.slice(0, limit).text();
+        if (blob.size > limit) status.textContent = "Showing the first 1 MiB.";
+        content.append(pre);
+      } else {
+        const node = media || document.createElement(kind === "image" ? "img" : "iframe");
+        if (node.tagName === "IFRAME") {
+          node.setAttribute("sandbox", "");
+          node.title = item.name;
+          status.textContent = "If the PDF viewer is unavailable, use Download.";
+        }
+        if (kind === "image") node.alt = item.name;
+        node.src = url;
+        content.append(node);
+      }
+    }
+  } catch (error) {
+    if (!signal.aborted) {
+      clearContent();
+      status.textContent = String(error);
+    }
+  } finally {
+    progress.hidden = true;
+  }
+  await closed;
+  // The caller releases its busy state after this promise settles.
+  requestAnimationFrame(() => opener?.focus());
+}

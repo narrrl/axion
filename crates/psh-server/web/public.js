@@ -1,7 +1,7 @@
 // A public link: /urls/{token}#{password}. The password in the fragment
 // never reaches the server; the worker uses it for the SRP handshake and
 // to unlock the shared item's keys.
-import { chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
+import { previewFile, previewType, previewProgress, chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
 
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
@@ -79,8 +79,8 @@ function render() {
     icon.setAttribute("aria-hidden", "true");
     let opener;
     if (item.name) {
-      opener = button("", () => item.folder ? browse(item.id) : download(item), "row-name");
-      if (!item.folder) opener.setAttribute("aria-label", `Download ${name}`);
+      opener = button("", () => item.folder ? browse(item.id) : openFile(item), "row-name");
+      if (!item.folder) opener.setAttribute("aria-label", `${previewType(name) ? "Preview" : "Download"} ${name}`);
     } else {
       opener = document.createElement("span");
       opener.className = "row-plain";
@@ -100,6 +100,13 @@ function browse(id) {
     render();
     $("page-title").focus();
   });
+}
+
+function openFile(item) {
+  const type = previewType(item.name);
+  if (!type) return download(item);
+  const opener = document.activeElement;
+  run(() => previewFile(client.call, item, type, opener));
 }
 
 function download(item) {
@@ -124,7 +131,7 @@ if (!window.isSecureContext) {
   text("page-title", "Link incomplete");
   notice("This link is missing its password, the part after #. Ask for the full link again.");
 } else {
-  client = startWorker({ onProgress: value => { $("transfer-progress").value = value; } });
+  client = startWorker({ onProgress: value => { previewProgress(value); $("transfer-progress").value = value; } });
   run(async () => {
     try {
       listing = await client.call("publicOpen", { token, password, modulusKey: await modulusKey });

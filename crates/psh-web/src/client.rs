@@ -55,7 +55,8 @@ impl Client {
             drive.upload(account, &file).await?;
             return Ok(JsValue::NULL);
         }
-        if command == "download" {
+        if matches!(command, "download" | "stream") {
+            let _signal = crate::api::TransferSignal::from_payload(&payload);
             // The payload carries the sink function, which JSON would drop.
             let id = Reflect::get(&payload, &"id".into())
                 .ok()
@@ -66,11 +67,15 @@ impl Client {
                 .dyn_into()
                 .map_err(|_| DATA)?;
             if let Some(visitor) = self.visitor.as_mut() {
-                return Ok(visitor.download(&id, &write).await?.into());
+                return Ok(visitor
+                    .download(&id, &write, command == "stream")
+                    .await?
+                    .into());
             }
             let (drive, account) = self.drive_and_account().await?;
-            let fetched = drive.download(&mut account.session, &id, &write).await?;
-            return Ok(fetched.verify(account).await?.into());
+            let fetched = drive.prepare_download(&mut account.session, &id).await?;
+            fetched.verify(account).await?;
+            return Ok(fetched.deliver(&mut account.session, &write).await?.into());
         }
         let payload = JSON::stringify(&payload)
             .map_err(|_| DATA)?

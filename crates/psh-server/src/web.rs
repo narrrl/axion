@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 const CSP: &str = concat!(
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; ",
-    "img-src 'self'; connect-src 'self'; worker-src 'self'; ",
+    "img-src 'self' blob:; media-src blob:; frame-src blob:; connect-src 'self'; worker-src 'self'; ",
     "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 );
 

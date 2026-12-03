@@ -152,24 +152,9 @@ impl Drive {
         }))
     }
 
-    /// Download the active revision of `id` from the current listing; see
-    /// [`fetch`]. The caller checks the manifest signature.
-    pub async fn download(
-        &self,
-        session: &mut Session,
-        id: &str,
-        write: &Function,
-    ) -> Result<Fetched> {
+    pub async fn prepare_download(&self, session: &mut Session, id: &str) -> Result<Download> {
         let (entry, link) = self.entry(id)?;
-        fetch(
-            session,
-            &self.path(),
-            entry,
-            &link,
-            &self.folder().key,
-            write,
-        )
-        .await
+        prepare(session, &self.path(), entry, &link, &self.folder().key).await
     }
 
     fn revision_path(&self, id: &str, rev: &str) -> String {
@@ -185,28 +170,29 @@ fn revision_path(volume_path: &str, id: &str, rev: &str) -> String {
     )
 }
 
-/// A downloaded file whose blocks all matched their hashes, before its
-/// manifest signature is checked.
-pub(super) struct Fetched {
-    pub name: String,
+/// Revision metadata pinned before any plaintext reaches a sink.
+pub(super) struct Download {
+    name: String,
     key: PrivateKey,
     revision: Value,
     manifest: Vec<u8>,
+    blocks: Vec<Value>,
+    path: String,
+    content_key: ContentKey,
 }
 
-impl Fetched {
+impl Download {
     /// Check the manifest signature with the signer's address keys: the
     /// account's own, or another user's from `core/v4/keys/all`.
-    pub async fn verify(self, account: &mut Account) -> Result<String> {
-        verify_manifest(account, &self.key, &self.revision, &self.manifest).await?;
-        Ok(self.name)
+    pub async fn verify(&self, account: &mut Account) -> Result<()> {
+        verify_manifest(account, &self.key, &self.revision, &self.manifest).await
     }
 
     /// Check what a visitor can. A public link visitor cannot look up the
     /// owner's address keys, so only a manifest signed by the node key
     /// (an anonymous upload) is checked; the SDK's public link client skips
-    /// this check the same way. Block hashes were checked either way.
-    pub fn verify_anonymous(self) -> Result<String> {
+    /// this check the same way. Payload hashes are checked during delivery.
+    pub fn verify_anonymous(&self, progressive: bool) -> Result<()> {
         if self.revision["SignatureEmail"]
             .as_str()
             .unwrap_or_default()
@@ -218,23 +204,22 @@ impl Fetched {
                     &self.manifest,
                 )
                 .map_err(|_| FILE_INTEGRITY)?;
+        } else if progressive {
+            return Err(Error::Message(
+                "Full download required for this public signer.",
+            ));
         }
-        Ok(self.name)
+        Ok(())
     }
 }
 
-/// Download the active revision of a file, handing each verified,
-/// decrypted block to `write` (a JS function taking a `Uint8Array`,
-/// optionally returning a promise). The manifest signature is checked only
-/// afterwards, so on any error the caller must discard what `write` got.
-pub(super) async fn fetch(
+pub(super) async fn prepare(
     session: &mut Session,
     volume_path: &str,
     entry: &Value,
     link: &Link,
     parent: &PrivateKey,
-    write: &Function,
-) -> Result<Fetched> {
+) -> Result<Download> {
     let id = &link.id;
     let file = &entry["File"];
     let revision = field(&file["ActiveRevision"], "RevisionID")?;
@@ -245,7 +230,7 @@ pub(super) async fn fetch(
     let path = revision_path(volume_path, id, revision);
     let mut index = 1u64;
     let mut manifest = Vec::new();
-    let mut total = 0u64;
+    let mut grants = Vec::new();
     let mut revision_metadata = Value::Null;
     const PAGE: usize = 50;
     loop {
@@ -274,11 +259,42 @@ pub(super) async fn fetch(
             if block["Index"].as_u64() != Some(index) {
                 return Err(FILE_INTEGRITY);
             }
+            let hash = decode(field(block, "Hash")?)?;
+            if hash.len() != 32 {
+                return Err(FILE_INTEGRITY);
+            }
+            manifest.extend_from_slice(&hash);
+            grants.push(block.clone());
+            index += 1;
+        }
+        if blocks.len() < PAGE {
+            break;
+        }
+    }
+    Ok(Download {
+        name,
+        key,
+        revision: revision_metadata,
+        manifest,
+        blocks: grants,
+        path,
+        content_key,
+    })
+}
+
+impl Download {
+    pub async fn deliver(self, session: &mut Session, write: &Function) -> Result<String> {
+        let mut total = 0;
+        for block in &self.blocks {
+            let index = block["Index"].as_u64().ok_or(DATA)?;
             let response = match api::storage("GET", block, None).await {
                 Err(error) if error.status(404) => {
-                    let url = format!("{path}?FromBlockIndex={index}&PageSize=1");
+                    let url = format!("{}?FromBlockIndex={index}&PageSize=1", self.path);
                     let fresh = session.call("GET", &url, None).await?;
                     let grant = array(&fresh["Revision"], "Blocks")?.first().ok_or(DATA)?;
+                    if grant["Hash"] != block["Hash"] || grant["Index"] != block["Index"] {
+                        return Err(FILE_INTEGRITY);
+                    }
                     api::storage("GET", grant, None).await?
                 }
                 result => result?,
@@ -288,23 +304,13 @@ pub(super) async fn fetch(
             if digest.as_slice() != decode(field(block, "Hash")?)? {
                 return Err(FILE_INTEGRITY);
             }
-            let plaintext = content_key.decrypt_block(&bytes)?;
+            let plaintext = self.content_key.decrypt_block(&bytes)?;
             total += plaintext.len() as u64;
             deliver(write, &plaintext).await?;
-            manifest.extend_from_slice(&digest);
-            progress(total, revision_metadata["Size"].as_u64().unwrap_or(total))?;
-            index += 1;
+            progress(total, self.revision["Size"].as_u64().unwrap_or(total))?;
         }
-        if blocks.len() < PAGE {
-            break;
-        }
+        Ok(self.name)
     }
-    Ok(Fetched {
-        name,
-        key,
-        revision: revision_metadata,
-        manifest,
-    })
 }
 
 async fn verify_manifest(

@@ -1,4 +1,4 @@
-import { chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
+import { previewFile, previewType, previewProgress, chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
 
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
@@ -25,7 +25,7 @@ async function launchWorker() {
   client?.terminate();
   workerAvailable = false;
   client = startWorker({
-    onProgress: value => { $("transfer-progress").value = value; },
+    onProgress: value => { previewProgress(value); $("transfer-progress").value = value; },
     onFatal: () => {
       workerAvailable = false;
       $("login-button").disabled = true;
@@ -249,8 +249,8 @@ function render() {
       opener = button("", () => reveal(item), "row-name");
       opener.setAttribute("aria-label", `Show ${name} in ${["My files", ...item.path].join(" / ")}`);
     } else if (view === "files" && item.name) {
-      opener = button("", () => item.folder ? browse(item.id) : download(item), "row-name");
-      if (!item.folder) opener.setAttribute("aria-label", `Download ${name}`);
+      opener = button("", () => item.folder ? browse(item.id) : openFile(item), "row-name");
+      if (!item.folder) opener.setAttribute("aria-label", `${previewType(name) ? "Preview" : "Download"} ${name}`);
     } else {
       opener = document.createElement("span");
       opener.className = "row-plain";
@@ -391,6 +391,13 @@ function transfer(label) {
   text("transfer-label", label);
   $("transfer-progress").removeAttribute("value");
   show("transfer", true);
+}
+
+function openFile(item) {
+  const type = previewType(item.name);
+  if (!type) return download(item);
+  const opener = document.activeElement;
+  run(() => previewFile(client.call, item, type, opener));
 }
 
 function download(item) {

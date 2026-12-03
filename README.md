@@ -28,8 +28,9 @@ Why:
 ## Web Drive and Account
 
 Open `/web/` on the instance to sign in with a provisioned account. The
-browser can browse, upload and download encrypted files, create or rename
-folders, manage Trash, and edit the account display name. Docker builds and
+browser can browse, upload, download and preview encrypted files, play
+supported media progressively, manage folders and Trash, and edit the
+account display name. Docker builds and
 installs the browser assets. For source builds, see [web setup](docs/WEB.md).
 
 

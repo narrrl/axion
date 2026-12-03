@@ -22,10 +22,12 @@ through Caddy. It provides shell access for the operator commands below.
 - **Live traffic** samples every five seconds while the page is open. It
   reports request rate, average time to response headers, HTTP 5xx share, and
   traffic measured from available Content-Length headers. The two-minute
-  chart starts collecting when the page opens.
+  chart starts collecting when the page opens. Pause freezes the sample. Resume
+  fetches a fresh baseline.
 - **API routes** shows cumulative requests, bucketed p95 response latency,
   and HTTP 5xx counts per route template since startup. A p95 beyond the last
-  histogram bucket appears as `> 10 s`.
+  histogram bucket appears as `> 10 s`. Filter by route or 5xx and sort by
+  request count, latency or errors. Filters apply only to the route table.
 - **System snapshot** shows the database version, schema, sessions, pending
   blob cleanup, and aggregate account quotas. Refresh runs a new database
   snapshot. Download saves the redacted snapshot as JSON. These reads use

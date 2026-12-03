@@ -212,6 +212,30 @@ pub fn blob(bytes: &[u8]) -> Result<Blob> {
     Blob::new_with_u8_array_sequence(&parts).map_err(|_| DATA)
 }
 
+thread_local! {
+    static TRANSFER_SIGNAL: std::cell::RefCell<Option<web_sys::AbortSignal>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Only one worker command owns the client at a time. Clear its signal on
+/// every return path so later commands can use the session normally.
+pub struct TransferSignal;
+
+impl TransferSignal {
+    pub fn from_payload(payload: &JsValue) -> Self {
+        let signal = js_sys::Reflect::get(payload, &"signal".into())
+            .ok()
+            .and_then(|value| value.dyn_into().ok());
+        TRANSFER_SIGNAL.set(signal);
+        Self
+    }
+}
+
+impl Drop for TransferSignal {
+    fn drop(&mut self) {
+        TRANSFER_SIGNAL.set(None);
+    }
+}
+
 async fn fetch(
     method: &str,
     path: &str,
@@ -220,6 +244,9 @@ async fn fetch(
 ) -> Result<Response> {
     let options = RequestInit::new();
     options.set_method(method);
+    if method == "GET" {
+        TRANSFER_SIGNAL.with_borrow(|signal| options.set_signal(signal.as_ref()));
+    }
     options.set_credentials(RequestCredentials::Omit);
     options.set_redirect(RequestRedirect::Error);
     if let Some(body) = body {
