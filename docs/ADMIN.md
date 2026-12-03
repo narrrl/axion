@@ -49,6 +49,26 @@ open in the same browser cannot reach them.
 The dashboard is opt-in. Prometheus continues to scrape `/metrics` for
 long-term history, and configured OpenTelemetry exporters can capture traces.
 
+## Invites
+
+```sh
+psh invite create --quota "100 GiB" --expires 7days
+psh invite list
+psh invite revoke <id>
+```
+
+`psh invite create` prints a link of the form
+`https://drive.example.org/signup#<token>`. It is shown once and works
+once. Whoever opens it picks a username and password; the browser makes
+the account's keys and SRP verifier, so the server never sees the
+password, then signs in and creates the photos volume. The address is
+`<username>@<instance.domain>`, the quota is the invite's (default
+`instance.default_quota`). Only the token's SHA-256 is stored. A used
+invite stays in the list with the account it made; `revoke` removes it, or
+closes an open one. Wrong tokens count toward the same throttle as wrong
+passwords. Links use `server.public_url`, or `https://<instance.domain>/`
+when it is unset.
+
 ## Accounts and quotas
 
 ```sh

@@ -3,6 +3,7 @@ mod drive;
 mod public;
 mod search;
 mod sharing;
+mod signup;
 mod transfer;
 
 use std::cell::RefCell;
@@ -101,6 +102,33 @@ impl Client {
                 let listing = visitor.browse(None).await?;
                 self.visitor = Some(visitor);
                 js_json(&listing)
+            }
+            "signupCheck" => js_json(&signup::check(field(&data, "token")?).await?),
+            "signup" => {
+                if self.pending.is_some() || self.account.is_some() {
+                    return Err(Error::Message("Sign out before creating another account."));
+                }
+                let password = match data["password"].take() {
+                    Value::String(password) => zeroize::Zeroizing::new(password),
+                    _ => return Err(DATA),
+                };
+                let email = signup::sign_up(
+                    field(&data, "token")?,
+                    field(&data, "username")?,
+                    data["displayName"].as_str().unwrap_or_default(),
+                    &password,
+                    data["modulusKey"].as_str(),
+                )
+                .await?;
+                js_json(&json!({"email": email}))
+            }
+            "photosVolume" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                signup::create_photos_volume(account).await?;
+                Ok(JsValue::NULL)
             }
             "login" => {
                 if self.pending.is_some() || self.account.is_some() {

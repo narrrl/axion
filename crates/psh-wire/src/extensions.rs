@@ -114,3 +114,98 @@ pub struct VolumeEventNotice {
     #[serde(rename = "EventID")]
     pub event_id: String,
 }
+
+// ---- Invite sign-up -----------------------------------------------------------
+
+/// `POST x/v1/signup/check`
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupCheckRequest {
+    #[serde(rename = "Token")]
+    pub token: String,
+}
+
+/// `POST x/v1/signup/check` answer: what the invite offers.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupCheckResponse {
+    /// The new address is `{Username}@{Domain}`.
+    #[serde(rename = "Domain")]
+    pub domain: String,
+    /// Quota of the new account in bytes.
+    #[serde(rename = "MaxSpace")]
+    pub max_space: i64,
+    #[serde(rename = "ExpireTime")]
+    pub expire_time: i64,
+}
+
+/// `POST x/v1/signup`: an account the client prepared. Every key arrives
+/// locked; the server never sees the password. The key shapes follow
+/// `core/v4/users` and `core/v4/addresses` (psh-wire::core), and `Auth`
+/// follows the password verifier of `core/v4/keys/private`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupRequest {
+    #[serde(rename = "Token")]
+    pub token: String,
+    #[serde(rename = "Username")]
+    pub username: String,
+    #[serde(rename = "DisplayName", default)]
+    pub display_name: String,
+    #[serde(rename = "UserKey")]
+    pub user_key: SignupUserKey,
+    #[serde(rename = "AddressKey")]
+    pub address_key: SignupAddressKey,
+    #[serde(rename = "Auth")]
+    pub auth: SignupVerifier,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupUserKey {
+    /// Armored, locked with `bcrypt(password, KeySalt)` as clients derive it.
+    #[serde(rename = "PrivateKey")]
+    pub private_key: String,
+    #[serde(rename = "Fingerprint")]
+    pub fingerprint: String,
+    /// Base64, 16 bytes.
+    #[serde(rename = "KeySalt")]
+    pub key_salt: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupAddressKey {
+    #[serde(rename = "PrivateKey")]
+    pub private_key: String,
+    #[serde(rename = "PublicKey")]
+    pub public_key: String,
+    #[serde(rename = "Fingerprint")]
+    pub fingerprint: String,
+    /// The address key's passphrase, encrypted to the user key.
+    #[serde(rename = "Token")]
+    pub token: String,
+    /// The user key's detached signature over that passphrase.
+    #[serde(rename = "Signature")]
+    pub signature: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupVerifier {
+    #[serde(rename = "Version")]
+    pub version: u8,
+    #[serde(rename = "ModulusID")]
+    pub modulus_id: String,
+    /// Base64, 10 bytes.
+    #[serde(rename = "Salt")]
+    pub salt: String,
+    /// Base64, 256 bytes.
+    #[serde(rename = "Verifier")]
+    pub verifier: String,
+}
+
+/// `POST x/v1/signup` answer.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignupResponse {
+    #[serde(rename = "UserID")]
+    pub user_id: String,
+    #[serde(rename = "Username")]
+    pub username: String,
+    #[serde(rename = "Email")]
+    pub email: String,
+}

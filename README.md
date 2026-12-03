@@ -81,6 +81,8 @@ runs it behind Caddy.
 | `psh user create <name> [--email] [--quota "100 GiB"] [--password-stdin]` | Provision an account and its photos volume |
 | `psh user photos <name> [--password-stdin]` | Give an older account a photos volume (needs its password) |
 | `psh user list` | List accounts and their storage usage |
+| `psh invite create [--quota "100 GiB"] [--expires 7days]` | Print a one-time sign-up link; the person chooses their username and password in the browser |
+| `psh invite list`, `psh invite revoke <id>` | Show invites and who used them; remove one |
 | `psh user quota alice "100 GiB"` | Change an existing account’s storage quota |
 | `psh user delete <name> [--yes]` | Delete an account and its data |
 | `psh user disable/enable <name>` | Block or allow sign-ins |

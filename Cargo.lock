@@ -3005,6 +3005,7 @@ dependencies = [
  "clap",
  "figment",
  "hex",
+ "humantime",
  "humantime-serde",
  "opentelemetry",
  "opentelemetry-otlp",

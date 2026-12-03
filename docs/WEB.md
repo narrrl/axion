@@ -96,6 +96,19 @@ yet, and the page cannot upload to an editable link.
 Links made here open in the SDK, and links made through the SDK open
 here.
 
+## Sign-up
+
+`/signup#<token>` opens the sign-in page in sign-up mode. The token stays in
+the fragment, so it reaches the server only in the API calls, never in a
+request line. The page checks the invite (`x/v1/signup/check`) and shows
+the address domain and quota. On submit the worker checks the modulus
+signature, derives the user key passphrase from the password and a new
+key salt, generates the user key and the address key (Ed25519 with an
+X25519 subkey, as `psh user create` does), encrypts the address key's
+passphrase to the user key and signs it, makes the SRP verifier and posts
+everything to `x/v1/signup`. It then signs in as usual and creates the
+photos volume, which the photo apps need and cannot make.
+
 ## Password change
 
 **Change password** on the Account view asks for the current password (and

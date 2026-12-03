@@ -8,27 +8,30 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use psh_domain::ids::{EventId, VolumeId};
+use psh_domain::model::SrpCredential;
 use psh_domain::model::extensions::SearchIndex;
 use psh_domain::services::search_indexes::{MAX_SEARCH_INDEX_SIZE, MAX_SEARCH_INDEXES};
+use psh_domain::services::signup::{Signup, SignupAddressKey, SignupUserKey};
 use psh_wire::Ok;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
     AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
     PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo, SearchIndexResponse,
-    SearchIndexesResponse, VolumeEventNotice,
+    SearchIndexesResponse, SignupCheckRequest, SignupCheckResponse, SignupRequest, SignupResponse,
+    VolumeEventNotice,
 };
 use serde::Serialize;
 
 use super::drive::{Reply, reply};
 use crate::error::ApiError;
-use crate::extract::{Authed, UID_HEADER, WireJson, header};
+use crate::extract::{Authed, ClientAddress, UID_HEADER, WireJson, base64_field, header};
 use crate::push;
 use crate::state::AppState;
 
@@ -50,7 +53,11 @@ const FEATURES: &[&str] = &[
     "x.search-indexes",
     "x.account-profile",
     "x.events-stream",
+    "x.signup",
 ];
+
+/// Room for three armored keys, a token, a signature and the verifier.
+const SIGNUP_BODY_LIMIT: usize = 256 * 1024;
 
 /// Room for the largest index in base64 plus the JSON around it.
 const SEARCH_INDEX_BODY_LIMIT: usize = MAX_SEARCH_INDEX_SIZE / 3 * 4 + 64 * 1024;
@@ -63,6 +70,14 @@ pub fn routes() -> Router<AppState> {
             put(update_profile).layer(DefaultBodyLimit::max(4096)),
         )
         .route("/x/v1/events/stream", get(event_stream))
+        .route(
+            "/x/v1/signup/check",
+            post(signup_check).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/x/v1/signup",
+            post(signup).layer(DefaultBodyLimit::max(SIGNUP_BODY_LIMIT)),
+        )
         .route("/x/v1/search-indexes", get(search_indexes))
         .route(
             "/x/v1/search-indexes/{name}",
@@ -309,4 +324,57 @@ impl Watch {
         }
         frames
     }
+}
+
+/// `POST x/v1/signup/check`: what an invite offers. Unauthenticated.
+async fn signup_check(
+    State(state): State<AppState>,
+    ClientAddress(address): ClientAddress,
+    WireJson(request): WireJson<SignupCheckRequest>,
+) -> Reply<SignupCheckResponse> {
+    let offer = state.signup.check(&request.token, address).await?;
+    reply(SignupCheckResponse {
+        domain: offer.domain,
+        max_space: offer.max_space,
+        expire_time: offer.expires_at.0,
+    })
+}
+
+/// `POST x/v1/signup`: create an account with an invite. Unauthenticated.
+async fn signup(
+    State(state): State<AppState>,
+    ClientAddress(address): ClientAddress,
+    WireJson(request): WireJson<SignupRequest>,
+) -> Reply<SignupResponse> {
+    let signup = Signup {
+        username: request.username,
+        display_name: request.display_name,
+        user_key: SignupUserKey {
+            armored: request.user_key.private_key,
+            fingerprint: request.user_key.fingerprint,
+            key_salt: base64_field("UserKey.KeySalt", &request.user_key.key_salt)?,
+        },
+        address_key: SignupAddressKey {
+            armored_private: request.address_key.private_key,
+            armored_public: request.address_key.public_key,
+            fingerprint: request.address_key.fingerprint,
+            token: request.address_key.token,
+            signature: request.address_key.signature,
+        },
+        srp: SrpCredential {
+            version: request.auth.version,
+            salt: base64_field("Auth.Salt", &request.auth.salt)?,
+            verifier: base64_field("Auth.Verifier", &request.auth.verifier)?,
+            modulus_id: request.auth.modulus_id,
+        },
+    };
+    let user = state
+        .signup
+        .sign_up(&request.token, signup, address)
+        .await?;
+    reply(SignupResponse {
+        user_id: user.id.into_string(),
+        username: user.username,
+        email: user.email,
+    })
 }

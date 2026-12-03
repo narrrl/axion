@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use psh_domain::Error;
 use psh_domain::ids::{HandshakeId, SessionUid};
-use psh_domain::model::{Handshake, PasswordChange, Session, SrpCredential};
+use psh_domain::model::{Handshake, Invite, PasswordChange, Session, SrpCredential};
 use psh_domain::ports::{AccountStore, SessionStore};
 use psh_domain::secret::TokenHash;
 use psh_domain::testing::test_account;
@@ -157,6 +157,70 @@ async fn password_change_replaces_keys_and_verifier_and_ends_other_sessions() {
     );
     assert!(store.session(&kept.uid).await.unwrap().is_some());
     assert!(store.session(&other.uid).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_invite_is_redeemed_once_and_only_with_the_account() {
+    let store = store().await;
+    let taken = test_account("alice", b"pw");
+    store.create_account(&taken).await.unwrap();
+    let invite = Invite {
+        id: psh_domain::ids::InviteId::generate(),
+        token_hash: TokenHash::of("invite token"),
+        max_space: 7,
+        created_at: UnixTime(10),
+        expires_at: UnixTime(100),
+        used_at: None,
+        used_by: None,
+    };
+    store.create_invite(&invite).await.unwrap();
+    let hash = &invite.token_hash;
+
+    // A taken username rolls back and leaves the invite open.
+    assert!(matches!(
+        store.redeem_invite(hash, UnixTime(20), &taken).await,
+        Err(Error::AlreadyExists(_))
+    ));
+    assert!(
+        store
+            .invite(hash)
+            .await
+            .unwrap()
+            .unwrap()
+            .open(UnixTime(20))
+    );
+
+    // An expired invite creates nothing.
+    let late = test_account("late", b"pw");
+    assert!(
+        !store
+            .redeem_invite(hash, UnixTime(100), &late)
+            .await
+            .unwrap()
+    );
+    assert!(store.user(&late.user.id).await.unwrap().is_none());
+
+    let bob = test_account("bob", b"pw");
+    assert!(store.redeem_invite(hash, UnixTime(30), &bob).await.unwrap());
+    let used = store.invite(hash).await.unwrap().unwrap();
+    assert_eq!(used.used_at, Some(UnixTime(30)));
+    assert_eq!(used.used_by.as_ref(), Some(&bob.user.id));
+    let carol = test_account("carol", b"pw");
+    assert!(
+        !store
+            .redeem_invite(hash, UnixTime(31), &carol)
+            .await
+            .unwrap()
+    );
+    assert!(store.user(&carol.user.id).await.unwrap().is_none());
+
+    // Deleting the user keeps the record of the used invite.
+    store.delete_user(&bob.user.id).await.unwrap();
+    let listed = store.invites().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].used_by.is_none());
+    assert!(store.delete_invite(&invite.id).await.unwrap());
+    assert!(store.invites().await.unwrap().is_empty());
 }
 
 #[tokio::test]

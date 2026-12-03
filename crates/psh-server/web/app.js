@@ -15,6 +15,9 @@ let listing;
 let query = "";
 let profile;
 let workerAvailable = false;
+// A sign-up link is /signup#{token}; the token never reaches the server's logs.
+const inviteToken = location.pathname === "/signup" ? decodeURIComponent(location.hash.slice(1)) : "";
+let newAccount = false;
 const sort = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -26,6 +29,7 @@ async function launchWorker() {
     onFatal: () => {
       workerAvailable = false;
       $("login-button").disabled = true;
+      $("signup-button").disabled = true;
     },
   });
   await client.ready;
@@ -38,6 +42,7 @@ function setBusy(busy) {
   working = busy;
   document.querySelectorAll("button").forEach(button => { button.disabled = busy; });
   $("login-button").disabled = busy || !workerAvailable;
+  $("signup-button").disabled = busy || !workerAvailable || !inviteToken;
   $("workspace").setAttribute("aria-busy", String(busy));
 }
 
@@ -71,6 +76,11 @@ async function signIn(event, secondFactor) {
     } else {
       resetLogin();
       updateProfile(result);
+      if (newAccount) {
+        newAccount = false;
+        // The photo apps need a photos volume and cannot make one.
+        await call("photosVolume").catch(() => {});
+      }
       show("signin", false);
       show("workspace", true);
       document.querySelector(".skip").href = "#drive-content";
@@ -84,6 +94,65 @@ async function signIn(event, secondFactor) {
     text(submit, secondFactor ? "Verify and sign in" : "Sign in");
     setBusy(false);
   }
+}
+
+async function startSignup() {
+  show("login", false);
+  show("signup", true);
+  text("signin-title", "Create your account");
+  text("signin-description", "Checking your invite…");
+  if (!inviteToken) {
+    text("signin-description", "");
+    notice("login-error", "This invite link is incomplete. Ask for the full link again.");
+    return;
+  }
+  try {
+    const offer = await call("signupCheck", { token: inviteToken });
+    text("signup-domain", `@${offer.domain}`);
+    text("signin-description",
+      `You are invited to ${bytes(offer.maxSpace)} of end-to-end encrypted storage. The link works once, until ${date.format(offer.expires * 1000)}.`);
+    $("signup-button").disabled = false;
+    $("signup-username").focus();
+  } catch (error) {
+    text("signin-description", "");
+    notice("login-error", String(error));
+  }
+}
+
+async function signUp(event) {
+  event.preventDefault();
+  if (working) return;
+  if ($("signup-password").value !== $("signup-confirm").value) {
+    notice("login-error", "The passwords do not match.");
+    $("signup-confirm").focus();
+    return;
+  }
+  setBusy(true);
+  notice("login-error");
+  text("signup-button", "Creating keys…");
+  let created;
+  try {
+    created = await call("signup", {
+      token: inviteToken,
+      username: $("signup-username").value,
+      displayName: $("signup-name").value,
+      password: $("signup-password").value,
+      modulusKey: await modulusKey,
+    });
+  } catch (error) {
+    notice("login-error", String(error));
+  } finally {
+    text("signup-button", "Create account");
+    setBusy(false);
+  }
+  if (!created) return;
+  history.replaceState(null, "", "/web/");
+  $("username").value = $("signup-username").value.trim().toLowerCase();
+  $("password").value = $("signup-password").value;
+  $("signup").reset();
+  show("signup", false);
+  newAccount = true;
+  await signIn(new Event("submit"));
 }
 
 function bytes(value) {
@@ -558,9 +627,12 @@ $("dialog-form").onsubmit = event => {
   }, "dialog-error");
 };
 
+$("signup").onsubmit = signUp;
 if (window.isSecureContext) {
-  launchWorker().then(() => { $("login-button").disabled = false; })
-    .catch(error => notice("login-error", String(error)));
+  launchWorker().then(() => {
+    $("login-button").disabled = false;
+    if (inviteToken || location.pathname === "/signup") return startSignup();
+  }).catch(error => notice("login-error", String(error)));
 } else {
   notice("login-error", "Open Drive over HTTPS or on localhost to sign in securely.");
 }

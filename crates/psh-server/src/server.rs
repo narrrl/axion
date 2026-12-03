@@ -20,6 +20,7 @@ use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
 use psh_domain::services::search_indexes::SearchIndexService;
 use psh_domain::services::sharing::SharingService;
+use psh_domain::services::signup::SignupService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::throttle::{Throttle, ThrottleConfig};
@@ -48,6 +49,7 @@ pub struct Services {
     pub trash: TrashService,
     pub devices: DeviceService,
     pub search_indexes: SearchIndexService,
+    pub signup: SignupService,
     pub diagnostics: DiagnosticsService,
     pub admin: AdminService,
     /// Request metrics the API records and `/metrics` serves.
@@ -175,6 +177,13 @@ impl Services {
                 Arc::new(SystemClock),
             ),
             search_indexes: SearchIndexService::new(arc.clone(), blobs, Arc::new(SystemClock)),
+            signup: SignupService::new(
+                shared.clone(),
+                Arc::new(SystemClock),
+                moduli.clone(),
+                config.instance.domain.clone(),
+                throttle.clone(),
+            ),
             diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
             metrics: Metrics::default(),
             faults,
@@ -215,6 +224,7 @@ impl Services {
             trash: self.trash.clone(),
             devices: self.devices.clone(),
             search_indexes: self.search_indexes.clone(),
+            signup: self.signup.clone(),
             public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),

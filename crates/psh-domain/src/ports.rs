@@ -10,8 +10,8 @@ use crate::Result;
 use bytes::Bytes;
 
 use crate::ids::{
-    BlockId, DeviceId, EventId, ExternalInvitationId, HandshakeId, InvitationId, LinkId, MemberId,
-    RevisionId, SessionUid, ShareId, ShareUrlId, UserId, VolumeId,
+    BlockId, DeviceId, EventId, ExternalInvitationId, HandshakeId, InvitationId, InviteId, LinkId,
+    MemberId, RevisionId, SessionUid, ShareId, ShareUrlId, UserId, VolumeId,
 };
 use crate::model::diagnostics::InstanceStats;
 use crate::model::drive::{
@@ -29,7 +29,7 @@ use crate::model::sharing::{
     ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
 };
 use crate::model::{
-    Address, AddressKey, Handshake, NewAccount, PasswordChange, Session, User, UserKey,
+    Address, AddressKey, Handshake, Invite, NewAccount, PasswordChange, Session, User, UserKey,
 };
 use crate::secret::TokenHash;
 use crate::time::UnixTime;
@@ -66,6 +66,27 @@ pub trait AccountStore: Send + Sync {
     async fn consume_totp_step(&self, id: &UserId, step: i64) -> Result<bool>;
 
     async fn user_keys(&self, id: &UserId) -> Result<Vec<UserKey>>;
+
+    async fn create_invite(&self, invite: &Invite) -> Result<()>;
+
+    /// All invites, newest first.
+    async fn invites(&self) -> Result<Vec<Invite>>;
+
+    async fn invite(&self, token: &TokenHash) -> Result<Option<Invite>>;
+
+    /// `false` when no invite has this ID.
+    async fn delete_invite(&self, id: &InviteId) -> Result<bool>;
+
+    /// Create `account` with the invite whose token hashes to `token`, in
+    /// one transaction that marks the invite used. `false`, with nothing
+    /// written, unless the invite is open at `now`. `AlreadyExists` when
+    /// the username or address is taken, and the invite stays open.
+    async fn redeem_invite(
+        &self,
+        token: &TokenHash,
+        now: UnixTime,
+        account: &NewAccount,
+    ) -> Result<bool>;
 
     /// Store a new password in one transaction: the SRP credential, every
     /// user key and its salt, and the end of the user's other sessions.

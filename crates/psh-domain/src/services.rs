@@ -12,6 +12,7 @@ pub mod photos;
 pub mod public_links;
 pub mod search_indexes;
 pub mod sharing;
+pub mod signup;
 pub mod trash;
 
 pub use access::PresentedLinks;

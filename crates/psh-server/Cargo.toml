@@ -26,6 +26,7 @@ base64.workspace = true
 clap.workspace = true
 figment.workspace = true
 hex.workspace = true
+humantime.workspace = true
 humantime-serde.workspace = true
 rpassword.workspace = true
 serde.workspace = true

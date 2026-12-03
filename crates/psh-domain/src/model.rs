@@ -10,7 +10,7 @@ pub mod extensions;
 pub mod public_links;
 pub mod sharing;
 
-use crate::ids::{AddressId, AddressKeyId, HandshakeId, SessionUid, UserId, UserKeyId};
+use crate::ids::{AddressId, AddressKeyId, HandshakeId, InviteId, SessionUid, UserId, UserKeyId};
 use crate::secret::TokenHash;
 use crate::time::UnixTime;
 
@@ -112,6 +112,26 @@ pub struct PasswordChange {
     pub keys: Vec<(UserKeyId, String)>,
     /// The session that made the change; the user's others end.
     pub keep_session: SessionUid,
+}
+
+/// A one-time sign-up link. Only the token's hash is kept.
+#[derive(Debug, Clone)]
+pub struct Invite {
+    pub id: InviteId,
+    pub token_hash: TokenHash,
+    /// Quota in bytes for the account it creates.
+    pub max_space: i64,
+    pub created_at: UnixTime,
+    pub expires_at: UnixTime,
+    pub used_at: Option<UnixTime>,
+    pub used_by: Option<UserId>,
+}
+
+impl Invite {
+    /// Whether it can still create an account at `now`.
+    pub fn open(&self, now: UnixTime) -> bool {
+        self.used_at.is_none() && now < self.expires_at
+    }
 }
 
 /// Everything created when an account is provisioned, written atomically.

@@ -54,6 +54,7 @@ object_store = { version = "0.14", default-features = false, features = ["aws"] 
 getrandom = "0.3"
 hex = "0.4"
 hmac = "0.12"
+humantime = "2"
 humantime-serde = "1"
 num-bigint = "0.4"
 num-traits = "0.2"

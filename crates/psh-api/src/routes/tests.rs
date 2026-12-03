@@ -102,6 +102,16 @@ async fn app() -> axum::Router {
             Arc::new(psh_blobs::MemoryBlobs::new()),
             Arc::new(SystemClock),
         ),
+        signup: psh_domain::services::signup::SignupService::new(
+            store.clone(),
+            Arc::new(SystemClock),
+            psh_srp::Moduli::default(),
+            "example.test",
+            psh_domain::throttle::Throttle::new(
+                psh_domain::throttle::ThrottleConfig::default(),
+                Arc::new(SystemClock),
+            ),
+        ),
         accounts: AccountService::new(store),
         public_url: None,
         info: ServerInfo::default(),

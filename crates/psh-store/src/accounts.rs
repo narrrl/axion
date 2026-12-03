@@ -1,14 +1,16 @@
 use async_trait::async_trait;
 use psh_domain::Result;
-use psh_domain::ids::{AddressId, AddressKeyId, UserId, UserKeyId};
+use psh_domain::ids::{AddressId, AddressKeyId, InviteId, UserId, UserKeyId};
 use psh_domain::model::{
-    Address, AddressKey, NewAccount, PasswordChange, SrpCredential, User, UserKey,
+    Address, AddressKey, Invite, NewAccount, PasswordChange, SrpCredential, User, UserKey,
 };
 use psh_domain::ports::AccountStore;
+use psh_domain::secret::TokenHash;
 use psh_domain::time::UnixTime;
 use sqlx::Row;
 use sqlx::any::AnyRow;
 
+use crate::drive::Tx;
 use crate::sql::{query, query_scalar};
 use crate::{SqlStore, db_error, flag, flag_of};
 
@@ -68,82 +70,82 @@ impl SqlStore {
 impl AccountStore for SqlStore {
     async fn create_account(&self, account: &NewAccount) -> Result<()> {
         let mut tx = self.write().await?;
-        let user = &account.user;
+        insert_account(&mut tx, account).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn create_invite(&self, invite: &Invite) -> Result<()> {
         query(
-            "INSERT INTO users (id, username, display_name, email, created_at, max_space, \
-             used_space, srp_version, srp_salt, srp_verifier, srp_modulus_id, totp_secret, \
-             disabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO invites (id, token_hash, max_space, created_at, expires_at) \
+             VALUES (?, ?, ?, ?, ?)",
         )
-        .bind(user.id.as_str())
-        .bind(&user.username)
-        .bind(&user.display_name)
-        .bind(&user.email)
-        .bind(user.created_at.0)
-        .bind(user.max_space)
-        .bind(user.used_space)
-        .bind(i64::from(user.srp.version))
-        .bind(&user.srp.salt)
-        .bind(&user.srp.verifier)
-        .bind(&user.srp.modulus_id)
-        .bind(&user.totp_secret)
-        .bind(flag(user.disabled))
+        .bind(invite.id.as_str())
+        .bind(&invite.token_hash.0[..])
+        .bind(invite.max_space)
+        .bind(invite.created_at.0)
+        .bind(invite.expires_at.0)
+        .execute(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn invites(&self) -> Result<Vec<Invite>> {
+        let rows = query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM invites ORDER BY created_at DESC, id"
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(rows.iter().map(invite_from_row).collect())
+    }
+
+    async fn invite(&self, token: &TokenHash) -> Result<Option<Invite>> {
+        let row = query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM invites WHERE token_hash = ?"
+        ))
+        .bind(&token.0[..])
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(row.as_ref().map(invite_from_row))
+    }
+
+    async fn delete_invite(&self, id: &InviteId) -> Result<bool> {
+        let result = query("DELETE FROM invites WHERE id = ?")
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn redeem_invite(
+        &self,
+        token: &TokenHash,
+        now: UnixTime,
+        account: &NewAccount,
+    ) -> Result<bool> {
+        let mut tx = self.write().await?;
+        // The user row must exist before the invite can point at it, so the
+        // account goes in first; any failure rolls both back.
+        insert_account(&mut tx, account).await?;
+        let claimed = query(
+            "UPDATE invites SET used_at = ?, used_by = ? \
+             WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+        )
+        .bind(now.0)
+        .bind(account.user.id.as_str())
+        .bind(&token.0[..])
+        .bind(now.0)
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
-
-        for key in &account.keys {
-            query(
-                "INSERT INTO user_keys (id, user_id, private_key, fingerprint, key_salt, \
-                 is_primary, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(key.id.as_str())
-            .bind(user.id.as_str())
-            .bind(&key.armored_private_key)
-            .bind(&key.fingerprint)
-            .bind(&key.key_salt)
-            .bind(flag(key.primary))
-            .bind(flag(key.active))
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
+        if claimed.rows_affected() != 1 {
+            return Ok(false);
         }
-
-        for address in &account.addresses {
-            query(
-                "INSERT INTO addresses (id, user_id, email, display_name, sort_order, enabled) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )
-            .bind(address.id.as_str())
-            .bind(user.id.as_str())
-            .bind(&address.email)
-            .bind(&address.display_name)
-            .bind(i64::from(address.order))
-            .bind(flag(address.enabled))
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
-
-            for key in &address.keys {
-                query(
-                    "INSERT INTO address_keys (id, address_id, private_key, public_key, \
-                     fingerprint, token, signature, is_primary, active) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                )
-                .bind(key.id.as_str())
-                .bind(address.id.as_str())
-                .bind(&key.armored_private_key)
-                .bind(&key.armored_public_key)
-                .bind(&key.fingerprint)
-                .bind(&key.token)
-                .bind(&key.signature)
-                .bind(flag(key.primary))
-                .bind(flag(key.active))
-                .execute(&mut *tx)
-                .await
-                .map_err(db_error)?;
-            }
-        }
-        tx.commit().await.map_err(db_error)
+        tx.commit().await.map_err(db_error)?;
+        Ok(true)
     }
 
     async fn user_by_login(&self, login: &str) -> Result<Option<User>> {
@@ -351,4 +353,99 @@ impl AccountStore for SqlStore {
             None => Ok(None),
         }
     }
+}
+
+const INVITE_COLUMNS: &str = "id, token_hash, max_space, created_at, expires_at, used_at, used_by";
+
+fn invite_from_row(row: &AnyRow) -> Invite {
+    let hash: Vec<u8> = row.get("token_hash");
+    Invite {
+        id: InviteId::new(row.get::<String, _>("id")),
+        token_hash: TokenHash(hash.try_into().unwrap_or([0; 32])),
+        max_space: row.get("max_space"),
+        created_at: UnixTime(row.get("created_at")),
+        expires_at: UnixTime(row.get("expires_at")),
+        used_at: row.get::<Option<i64>, _>("used_at").map(UnixTime),
+        used_by: row.get::<Option<String>, _>("used_by").map(UserId::new),
+    }
+}
+
+/// Inserts a new account's rows inside `tx`.
+async fn insert_account(tx: &mut Tx, account: &NewAccount) -> Result<()> {
+    let user = &account.user;
+    query(
+        "INSERT INTO users (id, username, display_name, email, created_at, max_space, \
+             used_space, srp_version, srp_salt, srp_verifier, srp_modulus_id, totp_secret, \
+             disabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(user.id.as_str())
+    .bind(&user.username)
+    .bind(&user.display_name)
+    .bind(&user.email)
+    .bind(user.created_at.0)
+    .bind(user.max_space)
+    .bind(user.used_space)
+    .bind(i64::from(user.srp.version))
+    .bind(&user.srp.salt)
+    .bind(&user.srp.verifier)
+    .bind(&user.srp.modulus_id)
+    .bind(&user.totp_secret)
+    .bind(flag(user.disabled))
+    .execute(&mut **tx)
+    .await
+    .map_err(db_error)?;
+
+    for key in &account.keys {
+        query(
+            "INSERT INTO user_keys (id, user_id, private_key, fingerprint, key_salt, \
+                 is_primary, active) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(key.id.as_str())
+        .bind(user.id.as_str())
+        .bind(&key.armored_private_key)
+        .bind(&key.fingerprint)
+        .bind(&key.key_salt)
+        .bind(flag(key.primary))
+        .bind(flag(key.active))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+
+    for address in &account.addresses {
+        query(
+            "INSERT INTO addresses (id, user_id, email, display_name, sort_order, enabled) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(address.id.as_str())
+        .bind(user.id.as_str())
+        .bind(&address.email)
+        .bind(&address.display_name)
+        .bind(i64::from(address.order))
+        .bind(flag(address.enabled))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+
+        for key in &address.keys {
+            query(
+                "INSERT INTO address_keys (id, address_id, private_key, public_key, \
+                     fingerprint, token, signature, is_primary, active) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(key.id.as_str())
+            .bind(address.id.as_str())
+            .bind(&key.armored_private_key)
+            .bind(&key.armored_public_key)
+            .bind(&key.fingerprint)
+            .bind(&key.token)
+            .bind(&key.signature)
+            .bind(flag(key.primary))
+            .bind(flag(key.active))
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+        }
+    }
+    Ok(())
 }

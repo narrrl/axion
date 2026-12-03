@@ -12,8 +12,8 @@ mod time;
 pub(crate) use content::ContentKey;
 pub(crate) use derive::derive_key_passphrase;
 pub(crate) use encrypt::{
-    build_standard_share_material, build_volume_creation_material, generate_node_hash_key,
-    generate_node_key,
+    build_standard_share_material, build_volume_creation_material, generate_account_key,
+    generate_node_hash_key, generate_node_key,
 };
 pub(crate) use errors::CryptoError;
 pub(crate) use keys::PrivateKey;

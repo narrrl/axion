@@ -81,6 +81,11 @@ small { font-size: .79rem; }
 .link-row { display: flex; gap: 8px; }
 .link-row input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: .82rem; }
 .signin label, dialog label { margin-top: 8px; font-weight: 620; }
+.suffixed { display: flex; align-items: center; gap: 8px; }
+.suffixed input { flex: 1; min-width: 0; }
+.suffixed span { color: var(--muted); overflow-wrap: anywhere; }
+.optional, .hint { color: var(--muted); font-weight: 400; }
+.hint { font-size: .86rem; margin: 4px 0 6px; }
 .signin form .primary { margin-top: 12px; min-height: 46px; }
 .notice { padding: 11px 14px; border-radius: 7px; color: var(--danger) !important; background: var(--danger-bg); }
 .workspace { display: grid; grid-template-columns: 220px minmax(0,1fr); min-height: 100vh; }

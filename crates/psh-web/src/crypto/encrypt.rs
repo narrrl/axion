@@ -83,8 +83,48 @@ pub struct GeneratedNodeKey {
 /// (`PgpPrivateKey.Generate("Drive key", "no-reply@proton.me", Default)` then
 /// `key.Lock(passphrase)`).
 pub fn generate_node_key() -> Result<GeneratedNodeKey, CryptoError> {
+    generate_key(
+        "Drive key <no-reply@proton.me>",
+        Zeroizing::new(generate_passphrase()),
+    )
+}
+
+/// An account key for sign-up: a user key locked with the passphrase
+/// derived from the password, or an address key locked with a random one.
+pub struct GeneratedAccountKey {
+    pub generated: GeneratedNodeKey,
+    pub public_armored: String,
+    /// Lowercase hex of the primary key's fingerprint.
+    pub fingerprint: String,
+}
+
+/// Generate an account key for `user_id` (`Name <email>`), locked with
+/// `passphrase`, or a fresh random one when `None`. Same profile as node
+/// keys and psh-provision: Ed25519 with an X25519 subkey.
+pub fn generate_account_key(
+    user_id: &str,
+    passphrase: Option<&[u8]>,
+) -> Result<GeneratedAccountKey, CryptoError> {
+    let passphrase = Zeroizing::new(passphrase.map_or_else(generate_passphrase, <[u8]>::to_vec));
+    let generated = generate_key(user_id, passphrase)?;
+    let secret = generated.key.key();
+    let public_armored = secret
+        .to_public_key()
+        .to_armored_string(None.into())
+        .map_err(|e| CryptoError::Encrypt(format!("armor public key: {e}")))?;
+    let fingerprint = format!("{:x}", secret.primary_key.fingerprint());
+    Ok(GeneratedAccountKey {
+        generated,
+        public_armored,
+        fingerprint,
+    })
+}
+
+fn generate_key(
+    user_id: &str,
+    passphrase: Zeroizing<Vec<u8>>,
+) -> Result<GeneratedNodeKey, CryptoError> {
     let mut rng = rand_08::thread_rng();
-    let passphrase = Zeroizing::new(generate_passphrase());
     let version = KeyVersion::V4;
     let created = super::time::key_time();
     let subkey = SubkeyParamsBuilder::default()
@@ -101,7 +141,7 @@ pub fn generate_node_key() -> Result<GeneratedNodeKey, CryptoError> {
         .key_type(KeyType::Ed25519)
         .can_certify(true)
         .can_sign(true)
-        .primary_user_id("Drive key <no-reply@proton.me>".into())
+        .primary_user_id(user_id.into())
         .subkey(subkey)
         .build()
         .map_err(|e| CryptoError::Encrypt(format!("node key params: {e}")))?;

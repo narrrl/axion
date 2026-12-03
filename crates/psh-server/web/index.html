@@ -30,6 +30,18 @@
           <input type="password" id="password" name="password" autocomplete="current-password" required>
           <button type="submit" class="primary" id="login-button" disabled>Sign in</button>
         </form>
+        <form id="signup" hidden>
+          <label for="signup-username">Username</label>
+          <div class="suffixed"><input id="signup-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{0,39}" required><span id="signup-domain"></span></div>
+          <label for="signup-name">Display name <span class="optional">(optional)</span></label>
+          <input id="signup-name" autocomplete="name" maxlength="80">
+          <label for="signup-password">Password</label>
+          <input type="password" id="signup-password" autocomplete="new-password" minlength="8" required>
+          <label for="signup-confirm">Repeat password</label>
+          <input type="password" id="signup-confirm" autocomplete="new-password" minlength="8" required>
+          <p class="hint">Your password unlocks your encryption keys. The server cannot reset it, so keep it safe.</p>
+          <button type="submit" class="primary" id="signup-button" disabled>Create account</button>
+        </form>
         <form id="totp" hidden>
           <label for="code">Verification code</label>
           <input id="code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>

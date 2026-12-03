@@ -9,6 +9,7 @@ use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::PublicLinkService;
 use psh_domain::services::search_indexes::SearchIndexService;
 use psh_domain::services::sharing::SharingService;
+use psh_domain::services::signup::SignupService;
 use psh_domain::services::trash::TrashService;
 
 /// Static facts about this server, for `x/v1/capabilities` and logs.
@@ -45,6 +46,8 @@ pub struct AppState {
     pub trash: TrashService,
     pub devices: DeviceService,
     pub search_indexes: SearchIndexService,
+    /// Invite sign-up; `x/v1/signup*`.
+    pub signup: SignupService,
     /// The base URL clients reach this server at, e.g.
     /// `https://drive.example.org/`. Storage URLs are built from it. When
     /// unset, it is derived from each request's `Host` and

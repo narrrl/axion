@@ -343,6 +343,7 @@ Notes:
 |---|---|
 | `GET x/v1/capabilities` | ✅ |
 | `PUT x/v1/account/profile` | ✅ |
+| `POST x/v1/signup/check`, `POST x/v1/signup` (unauthenticated) | ✅ one-time invites from `psh invite create`; failures count toward the sign-in throttle |
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
 | `GET x/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
 | `GET healthz` | ✅ |
@@ -370,6 +371,13 @@ Notes:
   `DisplayName` with `PUT x/v1/account/profile`. The updated name is visible
   through `GET core/v4/users`. An empty name clears the override. The
   extension conformance tests drive the write and read through the SDK.
+- Sign-up through an invite: the client generates the user key locked with
+  `bcrypt(password, KeySalt)`, the address key with its token and
+  signature, and the SRP verifier over `auth/v4/modulus`, then posts them to
+  `x/v1/signup`. The server checks their shape, creates the account as
+  `{Username}@{instance.domain}` with the invite's quota, and marks the
+  invite used, in one transaction. `crates/psh-conformance/tests/signup.rs`
+  signs in to the new account with the SDK.
 - Search indexes are opaque, client-encrypted blobs, at most 32 MiB each
   and 16 per user (`MaxSize` and `MaxCount` in the listing). The content
   travels base64 in `Data`. A `PUT` carries the `Revision` the client last

@@ -131,6 +131,16 @@ pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
                 )
             }),
         )
+        // An invite link. The token after # never reaches the server.
+        .route(
+            "/signup",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_bytes!("../web/index.html").as_slice().into(),
+                )
+            }),
+        )
         // A public link's URL. The token is read by the page; the password
         // after # never reaches the server.
         .route(

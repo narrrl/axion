@@ -9,10 +9,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::Result;
-use crate::ids::{AddressId, AddressKeyId, HandshakeId, SessionUid, UserId, UserKeyId};
+use crate::ids::{AddressId, AddressKeyId, HandshakeId, InviteId, SessionUid, UserId, UserKeyId};
 use crate::model::{
-    Address, AddressKey, Handshake, NewAccount, PasswordChange, Session, SrpCredential, User,
-    UserKey,
+    Address, AddressKey, Handshake, Invite, NewAccount, PasswordChange, Session, SrpCredential,
+    User, UserKey,
 };
 use crate::ports::{AccountStore, SessionStore};
 use crate::secret::TokenHash;
@@ -24,6 +24,7 @@ struct State {
     totp_steps: Vec<(UserId, i64)>,
     handshakes: Vec<Handshake>,
     sessions: Vec<Session>,
+    invites: Vec<Invite>,
 }
 
 #[derive(Debug, Default)]
@@ -192,6 +193,62 @@ impl AccountStore for MemoryStore {
         }
         state.totp_steps.retain(|(u, _)| u != id);
         state.totp_steps.push((id.clone(), step));
+        Ok(true)
+    }
+
+    async fn create_invite(&self, invite: &Invite) -> Result<()> {
+        self.0.lock().unwrap().invites.push(invite.clone());
+        Ok(())
+    }
+
+    async fn invites(&self) -> Result<Vec<Invite>> {
+        let mut invites = self.0.lock().unwrap().invites.clone();
+        invites.reverse();
+        Ok(invites)
+    }
+
+    async fn invite(&self, token: &TokenHash) -> Result<Option<Invite>> {
+        let state = self.0.lock().unwrap();
+        Ok(state
+            .invites
+            .iter()
+            .find(|i| &i.token_hash == token)
+            .cloned())
+    }
+
+    async fn delete_invite(&self, id: &InviteId) -> Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        let before = state.invites.len();
+        state.invites.retain(|i| &i.id != id);
+        Ok(state.invites.len() != before)
+    }
+
+    async fn redeem_invite(
+        &self,
+        token: &TokenHash,
+        now: UnixTime,
+        account: &NewAccount,
+    ) -> Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        let taken = state.accounts.iter().any(|a| {
+            a.user.username == account.user.username
+                || a.addresses
+                    .iter()
+                    .any(|ad| account.addresses.iter().any(|new| new.email == ad.email))
+        });
+        let Some(invite) = state
+            .invites
+            .iter_mut()
+            .find(|i| &i.token_hash == token && i.open(now))
+        else {
+            return Ok(false);
+        };
+        if taken {
+            return Err(crate::Error::AlreadyExists("username".into()));
+        }
+        invite.used_at = Some(now);
+        invite.used_by = Some(account.user.id.clone());
+        state.accounts.push(account.clone());
         Ok(true)
     }
 

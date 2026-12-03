@@ -62,6 +62,28 @@ enum Command {
     /// Manage the dashboard's operator token.
     #[command(subcommand)]
     Admin(AdminCommand),
+    /// Manage one-time sign-up links.
+    #[command(subcommand)]
+    Invite(InviteCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum InviteCommand {
+    /// Make a one-time sign-up link. Whoever opens it chooses a username
+    /// and password in the browser; the keys are made there.
+    Create {
+        /// Quota of the new account, e.g. "100 GiB"; defaults to
+        /// instance.default_quota.
+        #[arg(long)]
+        quota: Option<String>,
+        /// How long the link stays valid, e.g. "7days" or "12h".
+        #[arg(long, default_value = "7days")]
+        expires: String,
+    },
+    /// List invites, open and used.
+    List,
+    /// Remove an invite. A used one only disappears from the list.
+    Revoke { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -172,6 +194,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::User(command) => user(config, command).await,
+        Command::Invite(command) => invite(config, command).await,
         Command::Modulus(command) => modulus(config, command).await,
         Command::Admin(command) => {
             let path = psh_server::admin_token::path(&config.storage.data_dir);
@@ -343,6 +366,66 @@ async fn modulus(config: Config, command: ModulusCommand) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
+    let services = Services::open(&config).await?;
+    let signup = &services.signup;
+    match command {
+        InviteCommand::Create { quota, expires } => {
+            let max_space = size::parse(quota.as_deref().unwrap_or(&config.instance.default_quota))
+                .map_err(anyhow::Error::msg)?;
+            let ttl = humantime::parse_duration(&expires)
+                .with_context(|| format!("--expires {expires:?} is not a duration"))?;
+            let (invite, token) = signup.create_invite(max_space, ttl).await?;
+            let base = config
+                .server
+                .public_url
+                .clone()
+                .unwrap_or_else(|| format!("https://{}/", config.instance.domain));
+            let base = base.trim_end_matches('/');
+            eprintln!(
+                "Invite {} for {} until {}. The link is shown once:",
+                invite.id,
+                size::format(invite.max_space),
+                timestamp(invite.expires_at.0)
+            );
+            println!("{base}/signup#{}", token.as_str());
+        }
+        InviteCommand::List => {
+            let now = SystemClock.now();
+            for invite in signup.invites().await? {
+                let state = match (&invite.used_by, invite.used_at) {
+                    (_, Some(at)) => format!(
+                        "used {} by {}",
+                        timestamp(at.0),
+                        invite
+                            .used_by
+                            .as_ref()
+                            .map_or("a deleted user", |id| id.as_str())
+                    ),
+                    _ if invite.open(now) => {
+                        format!("open until {}", timestamp(invite.expires_at.0))
+                    }
+                    _ => format!("expired {}", timestamp(invite.expires_at.0)),
+                };
+                println!("{}  {}  {state}", invite.id, size::format(invite.max_space));
+            }
+        }
+        InviteCommand::Revoke { id } => {
+            signup.revoke(&psh_domain::ids::InviteId::new(id)).await?;
+            eprintln!("invite removed");
+        }
+    }
+    services.store.close().await;
+    Ok(())
+}
+
+fn timestamp(seconds: i64) -> String {
+    std::time::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(seconds.max(0) as u64))
+        .map(|time| humantime::format_rfc3339_seconds(time).to_string())
+        .unwrap_or_default()
 }
 
 async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
