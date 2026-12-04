@@ -124,9 +124,27 @@ pub struct Drive {
 
 impl Drive {
     pub async fn open(account: &mut Account) -> Result<Self> {
-        const ROOT: &str = "/drive/v2/shares/my-files";
-        let data = match account.session.call("GET", ROOT, None).await {
-            Err(error) if error.code(2501) => {
+        Self::open_root(account, "/drive/v2/shares/my-files", "My files").await
+    }
+
+    /// The Photos library, making its volume first if the account has none.
+    pub async fn open_photos(account: &mut Account) -> Result<Self> {
+        const ROOT: &str = "/drive/v2/shares/photos";
+        if let Err(error) = account.session.call("GET", ROOT, None).await {
+            if !error.code(2501) && !error.status(404) && !error.status(422) {
+                return Err(error);
+            }
+            super::signup::create_photos_volume(account).await?;
+        }
+        Self::open_root(account, ROOT, "Photos").await
+    }
+
+    /// A volume's root share (`my-files` or `photos`), unlocked with the
+    /// address key it is encrypted to.
+    async fn open_root(account: &mut Account, root: &str, title: &str) -> Result<Self> {
+        let photos = root.ends_with("/photos");
+        let data = match account.session.call("GET", root, None).await {
+            Err(error) if error.code(2501) && !photos => {
                 let address = account.primary();
                 let material = crypto::build_volume_creation_material(&address.key, "root")?;
                 let body = json!({
@@ -142,7 +160,7 @@ impl Drive {
                     .call("POST", "/drive/volumes", Some(&body))
                     .await;
                 // Another tab or native client may have created the root.
-                match account.session.call("GET", ROOT, None).await {
+                match account.session.call("GET", root, None).await {
                     Ok(root) => root,
                     Err(error) => return Err(creation.err().unwrap_or(error)),
                 }
@@ -170,10 +188,8 @@ impl Drive {
                     .ok()?;
                 PrivateKey::from_armored(share["Key"].as_str()?, &passphrase).ok()
             })
-            .ok_or(Error::Message(
-                "The personal Drive key could not be unlocked.",
-            ))?;
-        let root = Folder::open(&data["Link"], &share_key, "My files".into())?;
+            .ok_or(Error::Message("The library's key could not be unlocked."))?;
+        let root = Folder::open(&data["Link"], &share_key, title.into())?;
         Ok(Self {
             prefix: "/drive",
             volume: field(&data["Volume"], "VolumeID")?.into(),
@@ -323,6 +339,92 @@ impl Drive {
         self.leave(1);
         self.folders.extend(chain);
         self.browse(session, None).await
+    }
+
+    /// Every photo of this Photos drive, newest first, with its capture
+    /// time and whether it is a favourite (tag 0), from
+    /// `volumes/{id}/photos` (upstream `ListPhotosParameters`).
+    pub async fn timeline(&mut self, session: &mut Session) -> Result<Value> {
+        const PAGE: usize = 500;
+        let base = format!(
+            "/drive/volumes/{}/photos?PageSize={PAGE}",
+            component(&self.volume)
+        );
+        let mut photos: Vec<Value> = Vec::new();
+        let mut path = base.clone();
+        loop {
+            let mut page = session.call("GET", &path, None).await?;
+            let batch = page["Photos"]
+                .as_array_mut()
+                .map(std::mem::take)
+                .ok_or(DATA)?;
+            let last = batch
+                .last()
+                .and_then(|photo| photo["LinkID"].as_str())
+                .map(str::to_owned);
+            let full = batch.len() == PAGE;
+            photos.extend(batch);
+            match last {
+                Some(last) if full => {
+                    path = format!("{base}&PreviousPageLastLinkID={}", component(&last));
+                }
+                _ => break,
+            }
+        }
+        let ids: Vec<String> = photos
+            .iter()
+            .filter_map(|photo| photo["LinkID"].as_str().map(str::to_owned))
+            .collect();
+        let entries = self.details(session, &ids).await?;
+        let root = self.root().clone();
+        let mut items = Vec::with_capacity(photos.len());
+        for photo in &photos {
+            let Some(entry) = photo["LinkID"].as_str().and_then(|id| entries.get(id)) else {
+                continue;
+            };
+            let Some(mut item) = listed(entry, &root.key) else {
+                continue;
+            };
+            annotate(&mut item, entry);
+            item["captured"] = photo["CaptureTime"].clone();
+            item["favorite"] = photo["Tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|tag| tag.as_u64() == Some(0)))
+                .into();
+            items.push(item);
+        }
+        self.remember(entries);
+        Ok(json!({"id": root.id, "title": root.name, "items": items,
+            "crumbs": [{"id": root.id, "name": root.name}]}))
+    }
+
+    /// Marks a photo as a favourite, or removes the mark.
+    pub async fn set_favorite(
+        &self,
+        session: &mut Session,
+        id: &str,
+        favorite: bool,
+    ) -> Result<()> {
+        self.entry(id)?;
+        let base = format!(
+            "/drive/photos/volumes/{}/links/{}",
+            component(&self.volume),
+            component(id)
+        );
+        if favorite {
+            session
+                .call("POST", &format!("{base}/favorite"), Some(&json!({})))
+                .await?;
+        } else {
+            session
+                .call(
+                    "DELETE",
+                    &format!("{base}/tags"),
+                    Some(&json!({"Tags": [0]})),
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// Keeps listed entries for later commands, such as an upload queued

@@ -245,6 +245,25 @@ the app, browser and system read from the user agent, and when each signed
 in and was last used. **Sign out** ends one (`DELETE auth/v4/sessions/{uid}`);
 **Sign out others** ends all but this browser (`DELETE auth/v4/sessions`).
 
+## Photos
+
+`#/photos` shows the Photos library: what the Proton Photos apps and other
+SDK clients back up. The worker opens the photos share
+(`drive/v2/shares/photos`, creating the photos volume on first use) as a
+separate space and pages through `drive/volumes/{id}/photos`, newest first.
+Photos are grouped by the month they were taken and shown as thumbnails.
+"Favorites" filters to photos with the favourite tag; the star on a tile,
+or the button in the lightbox, adds or removes it through
+`drive/photos/volumes/{id}/links/{id}/favorite` and `…/tags`. Opening a
+photo uses the preview, with arrows through the timeline.
+
+## Computers
+
+`#/computers` lists the account's devices (`drive/devices`): the folders
+the desktop apps sync. A device's name is its root folder's name, read
+with the device share's key. Opening one browses that share in the file
+explorer at `#/computers/{share}/{folder}`, read-write like My files.
+
 ## Search
 
 The server never sees names, so the worker builds the search index itself.

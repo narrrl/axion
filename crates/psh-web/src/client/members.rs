@@ -102,6 +102,32 @@ pub async fn open_share(account: &mut Account, share: &str) -> Result<Drive> {
     ))
 }
 
+/// The account's computers (`drive/devices`): each one's synced root, by
+/// share, named by decrypting the root link with the share key. A device
+/// whose share cannot be opened is listed without a name.
+pub async fn devices(account: &mut Account) -> Result<Value> {
+    let listed_devices = account.session.call("GET", "/drive/devices", None).await?;
+    let mut rows = Vec::new();
+    for item in array(&listed_devices, "Devices")? {
+        let device = &item["Device"];
+        let share = field(&item["Share"], "ShareID")?.to_owned();
+        let name = match unlock_share(account, &share).await {
+            Ok((details, key)) => root_entry(&mut account.session, &details)
+                .await
+                .ok()
+                .and_then(|entry| value::<Link>(&entry["Link"]).ok())
+                .and_then(|link| link.name(&key).ok()),
+            Err(_) => None,
+        };
+        rows.push(json!({
+            "id": device["DeviceID"], "share": share, "name": name,
+            "type": device["Type"], "created": device["CreateTime"],
+            "synced": device["LastSyncTime"],
+        }));
+    }
+    Ok(json!({"items": rows}))
+}
+
 /// One row of a shared listing: the item, its share, and what the caller
 /// may do with it.
 async fn shared_row(account: &mut Account, share: &str) -> Result<Value> {

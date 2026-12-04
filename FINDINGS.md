@@ -460,3 +460,11 @@ recovers the session key from the first PKESK only, as a quick path for
 node passphrases does, fails for both the owner and members; it has to try
 every key packet in the message.
 
+### SDK thumbnails are signed inline
+
+Thumbnail blocks uploaded through proton-drive-rs are encrypted and signed
+in one message: the decrypted payload is a one-pass signature packet, the
+literal data, then the signature. File content blocks carry only literal
+data, with the signature kept apart. A client that expects a bare literal
+packet in every block fails to show SDK-made thumbnails; skip the one-pass
+header (the manifest hash already covers the block) or verify the signature.

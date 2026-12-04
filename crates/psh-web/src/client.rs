@@ -31,6 +31,8 @@ struct Client {
     /// A share opened from Shared with me or Shared by me; commands with
     /// `space: "shared"` act on it.
     shared: Option<Drive>,
+    /// The Photos library; commands with `space: "photos"` act on it.
+    photos: Option<Drive>,
     /// Set instead of an account on a public link page.
     visitor: Option<Visitor>,
     /// Built or loaded on the first search.
@@ -155,6 +157,7 @@ impl Client {
                 self.jobs = Jobs::default();
                 self.drive = None;
                 self.shared = None;
+                self.photos = None;
                 self.search = None;
                 if let Some(mut account) = self.account.take() {
                     account.session.call("DELETE", "/auth/v4", None).await?;
@@ -299,13 +302,14 @@ impl Client {
                 js_json(&drive.reveal(&mut account.session, &chain).await?)
             }
             "sharedWithMe" | "invitations" | "invitationAccept" | "invitationReject"
-            | "leaveShare" | "openShare" | "sharedByMe" => {
+            | "leaveShare" | "openShare" | "sharedByMe" | "devices" => {
                 let account = self
                     .account
                     .as_mut()
                     .ok_or(Error::Message("Sign in to continue."))?;
                 match command {
                     "sharedWithMe" => js_json(&members::shared_with_me(account).await?),
+                    "devices" => js_json(&members::devices(account).await?),
                     "sharedByMe" => {
                         let drive = open_drive(&mut self.drive, account).await?;
                         js_json(&members::shared_by_me(account, drive).await?)
@@ -338,8 +342,8 @@ impl Client {
                 }
             }
             command => {
-                let shared = data["space"].as_str() == Some("shared");
-                let (drive, account) = self.drive_and_account(shared).await?;
+                let space = data["space"].as_str().map(str::to_owned);
+                let (drive, account) = self.drive_and_account(space.as_deref()).await?;
                 match command {
                     "browse" => js_json(
                         &drive
@@ -378,6 +382,17 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "trash" => js_json(&drive.trash(account).await?),
+                    "timeline" => js_json(&drive.timeline(&mut account.session).await?),
+                    "favorite" => {
+                        drive
+                            .set_favorite(
+                                &mut account.session,
+                                field(&data, "id")?,
+                                data["favorite"].as_bool().unwrap_or(true),
+                            )
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
                     "move" | "copy" => {
                         drive.relocate(account, command, &data).await?;
                         Ok(JsValue::NULL)
@@ -458,7 +473,7 @@ impl Client {
                         .map(|bytes| bytes.to_vec()),
                 };
                 let (drive, account) = self
-                    .drive_and_account(text(payload, "space").as_deref() == Some("shared"))
+                    .drive_and_account(text(payload, "space").as_deref())
                     .await?;
                 let upload = drive.upload_start(account, spec).await?;
                 let id = self.jobs.add(Job::Upload(Box::new(upload)));
@@ -514,7 +529,7 @@ impl Client {
                     })
                     .map_err(|_| DATA)?;
                 let (drive, account) = self
-                    .drive_and_account(text(payload, "space").as_deref() == Some("shared"))
+                    .drive_and_account(text(payload, "space").as_deref())
                     .await?;
                 let volume_path = drive.volume_path();
                 let entries = drive.walk(&mut account.session, &ids).await?;
@@ -567,7 +582,7 @@ impl Client {
                     let id = text(payload, "id").ok_or(DATA)?;
                     let revision = text(payload, "revision");
                     let (drive, account) = self
-                        .drive_and_account(text(payload, "space").as_deref() == Some("shared"))
+                        .drive_and_account(text(payload, "space").as_deref())
                         .await?;
                     let fetched = drive
                         .prepare_download(&mut account.session, &id, revision.as_deref())
@@ -606,12 +621,21 @@ impl Client {
         Ok(Some(value))
     }
 
-    async fn drive_and_account(&mut self, shared: bool) -> Result<(&mut Drive, &mut Account)> {
+    async fn drive_and_account(
+        &mut self,
+        space: Option<&str>,
+    ) -> Result<(&mut Drive, &mut Account)> {
         let account = self
             .account
             .as_mut()
             .ok_or(Error::Message("Sign in to continue."))?;
-        if shared {
+        if space == Some("photos") {
+            if self.photos.is_none() {
+                self.photos = Some(Drive::open_photos(account).await?);
+            }
+            return Ok((self.photos.as_mut().ok_or(DATA)?, account));
+        }
+        if space == Some("shared") {
             let drive = self
                 .shared
                 .as_mut()

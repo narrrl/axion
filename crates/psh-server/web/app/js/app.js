@@ -9,6 +9,8 @@ import { toast, modal, promptName, openMenu, closeMenu, errorText } from "./ui.j
 import { Transfers } from "./transfers.js";
 import { Explorer } from "./explorer.js";
 import { renderShared } from "./shared.js";
+import { Photos } from "./photos.js";
+import { renderComputers } from "./computers.js";
 import { renderSettings, initial, THEMES, currentTheme, setTheme } from "./settings.js";
 
 class App {
@@ -22,6 +24,7 @@ class App {
     this.trashRetentionDays = null;
     this.call = (...args) => this.client.call(...args);
     this.explorer = new Explorer(this);
+    this.photos = new Photos(this);
     this.transfers = new Transfers({ onSettled: () => this.afterTransfers() });
     // A sign-up link is /signup#{token}; the token never reaches the server's logs.
     this.inviteToken = location.pathname === "/signup" ? decodeURIComponent(location.hash.slice(1)) : "";
@@ -203,6 +206,7 @@ class App {
     let failed = false;
     try { await this.call("logout"); } catch { failed = true; }
     this.explorer.reset();
+    this.photos.reset();
     this.transfers.jobs = [];
     this.transfers.render();
     this.profile = null;
@@ -244,7 +248,7 @@ class App {
   }
 
   buildShell() {
-    const navIcons = { files: ["drive", "My files"], shared: ["users", "Shared"], recent: ["clock", "Recent"], trash: ["trash", "Trash"], settings: ["settings", "Settings"] };
+    const navIcons = { files: ["drive", "My files"], shared: ["users", "Shared"], photos: ["image", "Photos"], computers: ["monitor", "Computers"], recent: ["clock", "Recent"], trash: ["trash", "Trash"], settings: ["settings", "Settings"] };
     for (const link of $$(".nav-item")) {
       const [name, label] = navIcons[link.dataset.route];
       link.replaceChildren(icon(name), h("span", { text: label }));
@@ -366,7 +370,17 @@ class App {
         // `#/shared`, `#/shared/by-me`, or `#/shared/{share}[/{folder}]`.
         const [share, folder] = location.hash.split("/").slice(2).map(decodeURIComponent);
         if (!share || share === "by-me") await renderShared(this, share === "by-me" ? "by-me" : "with-me");
-        else await explorer.load("files", { share, id: folder });
+        else await explorer.load("files", { share, id: folder, section: "shared" });
+        break;
+      }
+      case "photos":
+        await this.photos.render();
+        break;
+      case "computers": {
+        // `#/computers` or `#/computers/{share}[/{folder}]`.
+        const [share, folder] = location.hash.split("/").slice(2).map(decodeURIComponent);
+        if (!share) await renderComputers(this);
+        else await explorer.load("files", { share, id: folder, section: "computers" });
         break;
       }
       case "recent":

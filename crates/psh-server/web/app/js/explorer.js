@@ -25,6 +25,8 @@ export class Explorer {
     this.space = "mine";
     this.share = null;
     this.shareRole = null;
+    // Which sidebar section a share was opened from: "shared" or "computers".
+    this.section = "shared";
     this.call = (command, payload = {}, options) =>
       app.call(command, this.space === "shared" ? { ...payload, space: "shared" } : payload, options);
     this.mode = "files";
@@ -46,13 +48,14 @@ export class Explorer {
 
   // ---- Loading ---------------------------------------------------------
 
-  async load(mode, { id, query, share } = {}) {
+  async load(mode, { id, query, share, section = "shared" } = {}) {
     const space = mode === "files" && share ? "shared" : "mine";
     const reopen = space === "shared" && share !== this.share;
     const changedPlace = mode !== this.mode || space !== this.space || reopen
       || (mode === "files" && id !== this.listing?.id) || query !== this.query;
     this.mode = mode;
     this.space = space;
+    this.section = section;
     if (space === "mine") { this.share = null; this.shareRole = null; }
     this.query = query;
     if (changedPlace) {
@@ -88,13 +91,13 @@ export class Explorer {
   }
 
   refresh() {
-    return this.load(this.mode, { id: this.listing?.id, query: this.query, share: this.space === "shared" ? this.share : undefined });
+    return this.load(this.mode, { id: this.listing?.id, query: this.query, share: this.space === "shared" ? this.share : undefined, section: this.section });
   }
 
   /// The address of folder `id` in the current space.
   folderHash(id) {
     return this.space === "shared"
-      ? `#/shared/${encodeURIComponent(this.share)}/${encodeURIComponent(id)}`
+      ? `#/${this.section}/${encodeURIComponent(this.share)}/${encodeURIComponent(id)}`
       : `#/files/${encodeURIComponent(id)}`;
   }
 

@@ -266,22 +266,29 @@ impl ContentKey {
     pub fn decrypt_block(&self, ciphertext: &[u8]) -> Result<Bytes, CryptoError> {
         let inner = self.decrypt_seipd(ciphertext)?;
 
-        // A content block's payload is a single literal-data packet.
+        // A content block's payload is a literal-data packet. Thumbnails
+        // from the SDK are signed inline, so a one-pass signature header may
+        // come first; the block's hash in the manifest already covers it.
         let mut inner_parser = PacketParser::new(Cursor::new(&inner));
-        let literal = inner_parser
-            .next()
-            .ok_or_else(|| CryptoError::Parse("block payload is empty".into()))?
-            .map_err(|e| CryptoError::Parse(format!("block payload packet: {e}")))?;
-        match literal {
-            // `into_bytes`, not `data().to_vec()`: the literal packet already
-            // owns its payload as `Bytes`, and a block is 4 MiB — copying it out
-            // doubled the peak footprint of every block delivered, times the ten
-            // a download has in flight.
-            Packet::LiteralData(data) => Ok(data.into_bytes()),
-            other => Err(CryptoError::Parse(format!(
-                "block payload is not literal data: {:?}",
-                other.tag()
-            ))),
+        loop {
+            let packet = inner_parser
+                .next()
+                .ok_or_else(|| CryptoError::Parse("block payload is empty".into()))?
+                .map_err(|e| CryptoError::Parse(format!("block payload packet: {e}")))?;
+            match packet {
+                // `into_bytes`, not `data().to_vec()`: the literal packet
+                // already owns its payload as `Bytes`, and a block is 4 MiB —
+                // copying it out doubled the peak footprint of every block
+                // delivered, times the ten a download has in flight.
+                Packet::LiteralData(data) => return Ok(data.into_bytes()),
+                Packet::OnePassSignature(_) => {}
+                other => {
+                    return Err(CryptoError::Parse(format!(
+                        "block payload is not literal data: {:?}",
+                        other.tag()
+                    )));
+                }
+            }
         }
     }
 
