@@ -2,7 +2,7 @@
 
 import { h, $ } from "./dom.js";
 import { icon } from "./icons.js";
-import { bytes, dateTime, when } from "./format.js";
+import { bytes, dateTime, percentText, when } from "./format.js";
 import { modal, field, toast, confirmAction } from "./ui.js";
 
 export const THEMES = [["system", "System", "monitor"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]];
@@ -78,7 +78,7 @@ export function renderSettings(app) {
         h("div", { class: "usage-bar" },
           h("div", { class: "usage-numbers" },
             h("span", {}, h("strong", { text: bytes(profile.used) }), ` of ${bytes(profile.quota)} used`),
-            h("span", { class: "muted", text: `${Math.round(percent)}%` })),
+            h("span", { class: "muted", text: percentText(percent) })),
           meter),
         h("div", { class: "setting" },
           h("div", { class: "setting-text" }, h("strong", { text: "Free up space" }), h("span", { text: "Empty Trash or delete old versions of large files." })),

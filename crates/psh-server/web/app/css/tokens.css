@@ -77,10 +77,10 @@
   --warning-soft: light-dark(#fdf3e1, #33260f);
   --info-soft: light-dark(#eef1ff, #1f2340);
 
-  --overlay: light-dark(rgb(24 16 48 / 0.34), rgb(0 0 0 / 0.6));
-  --shadow-sm: 0 1px 2px light-dark(rgb(28 20 50 / 0.06), rgb(0 0 0 / 0.4));
-  --shadow-md: 0 4px 14px light-dark(rgb(28 20 50 / 0.1), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(28 20 50 / 0.06), rgb(0 0 0 / 0.3));
-  --shadow-lg: 0 18px 50px light-dark(rgb(28 20 50 / 0.18), rgb(0 0 0 / 0.6)), 0 2px 8px light-dark(rgb(28 20 50 / 0.08), rgb(0 0 0 / 0.35));
+  --overlay: light-dark(rgb(16 14 16 / 0.34), rgb(0 0 0 / 0.6));
+  --shadow-sm: 0 1px 2px light-dark(rgb(16 14 16 / 0.06), rgb(0 0 0 / 0.4));
+  --shadow-md: 0 4px 14px light-dark(rgb(16 14 16 / 0.1), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(16 14 16 / 0.06), rgb(0 0 0 / 0.3));
+  --shadow-lg: 0 18px 50px light-dark(rgb(16 14 16 / 0.18), rgb(0 0 0 / 0.6)), 0 2px 8px light-dark(rgb(16 14 16 / 0.08), rgb(0 0 0 / 0.35));
   --focus-ring: 0 0 0 3px light-dark(rgb(180 0 85 / 0.32), rgb(255 92 170 / 0.45));
 
   --kind-folder: var(--primary);

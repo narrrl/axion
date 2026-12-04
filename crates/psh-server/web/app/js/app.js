@@ -3,7 +3,7 @@
 
 import { h, $, $$, announce } from "./dom.js";
 import { icon } from "./icons.js";
-import { bytes, plural } from "./format.js";
+import { bytes, percentText, plural } from "./format.js";
 import { startWorker, modulusKey } from "./worker-client.js";
 import { toast, modal, promptName, openMenu, closeMenu, errorText } from "./ui.js";
 import { Transfers } from "./transfers.js";
@@ -164,7 +164,7 @@ class App {
       $("#auth-description").textContent =
         `You’re invited to ${bytes(offer.maxSpace)} of end-to-end encrypted storage. This link works once, until ${new Date(offer.expires * 1000).toLocaleString()}.`;
       $("#signup-button").disabled = false;
-      $("#signup-username").focus();
+      focusIfIdle($("#signup-username"));
     } catch (error) {
       $("#auth-description").textContent = "";
       this.authError(errorText(error));
@@ -243,7 +243,7 @@ class App {
     this.authError(failed ? "Signed out here. The server could not confirm that the session ended." : "");
     await this.launchWorker();
     $("#login-button").disabled = false;
-    $("#username").focus();
+    focusIfIdle($("#username"));
   }
 
   // ---- Workspace -------------------------------------------------------
@@ -263,7 +263,7 @@ class App {
     $("#storage-meter").style.width = `${percent}%`;
     $("#storage-meter").parentElement.className = `meter${percent > 95 ? " full" : percent > 80 ? " warn" : ""}`;
     $("#storage-text").textContent = `${bytes(profile.used)} of ${bytes(profile.quota)} used`;
-    $("#storage-percent").textContent = `${Math.round(percent)}%`;
+    $("#storage-percent").textContent = percentText(percent);
   }
 
   async refreshAccount() {
@@ -375,6 +375,10 @@ class App {
   async routeChanged() {
     if (!this.profile) return;
     closeMenu();
+    // Dialogs and previews belong to the view they opened on; Back or a
+    // link elsewhere dismisses them.
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    if ($("#sidebar").classList.contains("open")) this.toggleSidebar(false);
     const route = this.parseRoute();
     this.route = route;
     this.markNav();
@@ -424,6 +428,11 @@ class App {
   // ---- Keyboard --------------------------------------------------------
 
   keydown(event) {
+    if (event.key === "Escape" && $("#sidebar").classList.contains("open")) {
+      this.toggleSidebar(false);
+      $("#menu-button").focus();
+      return;
+    }
     if ($("#workspace").hidden || document.querySelector("dialog[open]") || document.querySelector(".menu")) return;
     const typing = event.target.closest("input, textarea, select, [contenteditable]");
     if (typing) {
@@ -717,9 +726,16 @@ class App {
       if (sealed && await this.resume(sealed)) return;
       $("#login-button").disabled = false;
       if (this.inviteToken || location.pathname === "/signup") return this.startSignup();
-      $("#username").focus();
+      focusIfIdle($("#username"));
     }).catch(error => this.authError(errorText(error)));
   }
+}
+
+/// Focuses `element` unless the user already moved focus, so a field
+/// focused after a slow start does not take over half-typed input.
+function focusIfIdle(element) {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === element) element.focus();
 }
 
 /// Where this tab keeps its sealed session (see worker.js).

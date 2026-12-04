@@ -10,7 +10,10 @@ export function toast(message, { kind = "info", action, timeout } = {}) {
   const region = $("#toasts");
   const close = () => {
     element.classList.add("leaving");
-    setTimeout(() => element.remove(), 160);
+    setTimeout(() => {
+      element.remove();
+      if (!region.children.length && region.matches?.(":popover-open")) region.hidePopover();
+    }, 160);
   };
   const element = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status" },
     icon(kind === "error" ? "alert" : kind === "success" ? "check" : "info"),
@@ -19,8 +22,18 @@ export function toast(message, { kind = "info", action, timeout } = {}) {
     h("button", { type: "button", class: "btn icon-only ghost", "aria-label": "Dismiss", onclick: close }, icon("x", { size: 16 })));
   region.append(element);
   while (region.children.length > 4) region.firstElementChild.remove();
+  raiseToasts();
   setTimeout(close, timeout ?? (kind === "error" ? 9000 : action ? 7000 : 4000));
   return close;
+}
+
+/// Puts the toast region on top of the top layer, above any modal dialog
+/// opened since it was last shown.
+export function raiseToasts() {
+  const region = $("#toasts");
+  if (!region?.showPopover || !region.children.length) return;
+  if (region.matches(":popover-open")) region.hidePopover();
+  region.showPopover();
 }
 
 export const errorText = error => typeof error === "string" ? error : error?.message ?? String(error);
@@ -83,6 +96,7 @@ export function modal({ title, description, content = [], submit, danger = false
     document.body.append(dialog);
     dialog.showModal();
     trapFocus(dialog);
+    raiseToasts();
     onOpen?.(dialog);
     (initialFocus?.(form) ?? form.querySelector("input:not([type=hidden]):not([readonly]), select, textarea") ?? submitButton ?? form.querySelector("button"))?.focus();
   });

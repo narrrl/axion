@@ -47,9 +47,8 @@ export async function renderShared(app, tab) {
           h("h2", { class: "section-label", text: invitations.length === 1 ? "1 invitation" : `${invitations.length} invitations` }),
           ...invitations.map(invitation => invitationRow(app, invitation))));
       }
-      parts.push(items.length
-        ? table(items, item => memberRow(app, item))
-        : empty("users", "Nothing shared with you", "When someone on this instance shares a file or folder with you, it shows up here."));
+      if (items.length) parts.push(table(items, item => memberRow(app, item)));
+      else if (!invitations.length) parts.push(empty("users", "Nothing shared with you", "When someone on this instance shares a file or folder with you, it shows up here."));
       body.replaceChildren(...parts);
     }
   } catch (error) {

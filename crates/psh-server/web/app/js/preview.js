@@ -312,6 +312,23 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
   previous.onclick = () => step(-1);
   next.onclick = () => step(1);
   close.onclick = () => dialog.close();
+  // A horizontal swipe moves through the files on touch screens, where the
+  // arrow buttons are hidden. Zoomed pages and media scrubbing stay alone.
+  let swipe = null;
+  const body = dialog.querySelector(".preview-body");
+  body.addEventListener("touchstart", event => {
+    const touch = event.touches[0];
+    swipe = event.touches.length === 1 && !event.target.closest("video, audio, input, .pdf-sheet") && (visualViewport?.scale ?? 1) <= 1
+      ? { x: touch.clientX, y: touch.clientY } : null;
+  }, { passive: true });
+  body.addEventListener("touchend", event => {
+    if (!swipe) return;
+    const touch = event.changedTouches[0];
+    const dx = touch.clientX - swipe.x;
+    const dy = touch.clientY - swipe.y;
+    swipe = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  }, { passive: true });
   dialog.addEventListener("keydown", event => {
     if (event.target.closest("input, select, textarea, video, audio")) return;
     if (event.key === "ArrowLeft") { step(-1); event.preventDefault(); }

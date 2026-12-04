@@ -182,6 +182,8 @@ export async function accessDialog(explorer, item, { share, call = explorer.call
       people.replaceChildren(...rows);
       status.textContent = rows.length ? "" : "Only you have access.";
       status.hidden = rows.length > 0;
+      // Nothing to stop until someone has access or a link exists.
+      stopRow.hidden = !rows.length && !item.link;
     } catch (error) {
       status.textContent = errorText(error);
       status.hidden = false;
@@ -257,17 +259,8 @@ export async function accessDialog(explorer, item, { share, call = explorer.call
   const invite = h("div", { class: "invite-row" }, emails, role, inviteButton);
 
   let stopped = false;
-  load();
-  await modal({
-    title: `Share “${item.name}” with people`,
-    description: "Invite people with an account on this instance. They find the item under Shared with me once they accept. Keys are encrypted to them; the server never sees the contents.",
-    cancel: null, submit: "Done", size: "wide",
-    content: [
-      invite, inviteError,
-      h("h3", { class: "section-label", text: "People with access" }),
-      status, people, editorsRow,
-      h("div", { class: "option-row" },
-        h("div", {}, h("strong", { text: "Stop sharing" }), h("small", { text: "Removes everyone, pending invitations and the public link." })),
+  const stopRow = h("div", { class: "option-row", hidden: true },
+    h("div", {}, h("strong", { text: "Stop sharing" }), h("small", { text: "Removes everyone, pending invitations and the public link." })),
         h("button", { type: "button", class: "btn danger-text", text: "Stop sharing", onclick: async event => {
           const dialog = event.currentTarget.closest("dialog");
           const ok = await confirmAction({ title: "Stop sharing?", message: "Everyone loses access at once, including people with the public link.", submit: "Stop sharing" });
@@ -277,7 +270,17 @@ export async function accessDialog(explorer, item, { share, call = explorer.call
             stopped = true;
             dialog.close();
           } catch (error) { toast(errorText(error), { kind: "error" }); }
-        } })),
+        } }));
+  load();
+  await modal({
+    title: `Share “${item.name}” with people`,
+    description: "Invite people with an account on this instance. They find the item under Shared with me once they accept. Keys are encrypted to them; the server never sees the contents.",
+    cancel: null, submit: "Done", size: "wide",
+    content: [
+      invite, inviteError,
+      h("h3", { class: "section-label", text: "People with access" }),
+      status, people, editorsRow,
+      stopRow,
     ],
     initialFocus: () => emails,
   });

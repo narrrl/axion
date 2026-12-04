@@ -1014,6 +1014,10 @@ impl Drive {
                 .and_then(|key| link.name(key).ok());
             let mut item = link.item(name);
             annotate(&mut item, entry);
+            // The Deleted column shows when it went to the trash.
+            if let Some(trashed) = entry["Link"]["TrashTime"].as_i64() {
+                item["modified"] = trashed.into();
+            }
             items.push(item);
         }
         self.remember(entries);

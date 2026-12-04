@@ -92,7 +92,7 @@ function render() {
           : null));
       rows.append(row);
     }
-    scroll.append(h("table", { class: "file-table", "aria-label": listing.title },
+    scroll.append(h("table", { class: "file-table plain", "aria-label": listing.title },
       h("thead", {}, h("tr", {},
         h("th", { scope: "col" }), h("th", { scope: "col", class: "col-name", text: "Name" }),
         h("th", { scope: "col", class: "col-modified", text: "Modified" }), h("th", { scope: "col", class: "col-size", text: "Size" }),

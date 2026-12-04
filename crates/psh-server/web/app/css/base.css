@@ -119,7 +119,7 @@ select.select { min-height: var(--control-height); width: auto; padding-right: v
 .input-group.suffixed { gap: var(--space-2); }
 .input-suffix { color: var(--text-muted); white-space: nowrap; font-size: var(--text-sm); }
 .check { display: flex; align-items: flex-start; gap: var(--space-3); cursor: pointer; }
-.check input { margin-top: 3px; }
+.check input { flex: none; margin-top: 3px; }
 .check span { display: grid; gap: 2px; }
 .check small { color: var(--text-muted); font-size: var(--text-sm); }
 
@@ -191,6 +191,13 @@ dialog::backdrop { background: var(--overlay); backdrop-filter: blur(2px); }
 .menu-item.danger, .menu-item.danger svg { color: var(--danger); }
 .menu-label { flex: 1; }
 .menu-item kbd { border: 0; background: none; padding: 0; color: var(--text-faint); }
+/* No keyboard shortcuts to hint at on touch screens. */
+@media (pointer: coarse) { .menu-item kbd { display: none; } }
+/* On phones menus rise from the bottom edge, in reach of the thumb. */
+@media (max-width: 560px) {
+  .menu { left: var(--space-2) !important; right: var(--space-2); top: auto !important; bottom: var(--space-2); max-width: none; max-height: 70vh; overflow-y: auto; }
+  .menu-item { min-height: 44px; }
+}
 .menu-separator { height: 1px; margin: var(--space-1) var(--space-2); background: var(--border); }
 .menu-header { padding: var(--space-3); display: grid; gap: 2px; }
 .icon-space { width: 18px; flex: none; }
@@ -201,17 +208,20 @@ dialog::backdrop { background: var(--overlay); backdrop-filter: blur(2px); }
   position: fixed; z-index: 80; left: 50%; bottom: var(--space-6); transform: translateX(-50%);
   display: grid; gap: var(--space-2); width: min(460px, calc(100vw - 24px)); pointer-events: none;
 }
+/* Shown as a popover so toasts stay above an open modal dialog. */
+.toasts[popover] { inset: auto auto var(--space-6) 50%; margin: 0; padding: 0; border: 0; background: none; overflow: visible; color: inherit; }
+.toasts[popover]:not(:popover-open) { display: none; }
 .toast {
   display: flex; align-items: center; gap: var(--space-3);
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
-  color: light-dark(#f5f2fc, #1b1629); background: light-dark(#221b33, #ece8f6);
+  color: light-dark(#f6f2f5, #201b20); background: light-dark(#201b20, #f6f2f5);
   border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
   pointer-events: auto; animation: rise var(--duration) var(--ease);
 }
 .toast .toast-text { flex: 1; font-size: var(--text-sm); overflow-wrap: anywhere; }
 .toast .btn.icon-only { color: inherit; opacity: 0.7; }
 .toast .btn.icon-only:hover { background: rgb(127 127 127 / 0.2); opacity: 1; }
-.toast .btn.link { color: light-dark(#b7a6ff, #5a35f0); }
+.toast .btn.link { color: light-dark(#ff85be, #b40055); }
 .toast.error svg:first-child { color: light-dark(#ff8fa8, #c11c46); }
 .toast.success svg:first-child { color: light-dark(#6fe0aa, #18805a); }
 .toast.leaving { opacity: 0; transform: translateY(6px); transition: all var(--duration) var(--ease); }

@@ -46,6 +46,12 @@ function capitalize(text) {
   return text.charAt(0).toLocaleUpperCase() + text.slice(1);
 }
 
+/// A usage percentage: "<1%" for a little use rather than a misleading 0%.
+export function percentText(percent) {
+  if (percent > 0 && percent < 1) return "<1%";
+  return `${Math.floor(percent)}%`;
+}
+
 export function plural(count, one, many = `${one}s`) {
   return `${new Intl.NumberFormat().format(count)} ${count === 1 ? one : many}`;
 }

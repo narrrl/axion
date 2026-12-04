@@ -171,6 +171,13 @@ export class Explorer {
     if (this.mode === "files" && this.listing?.crumbs?.length) {
       const nav = h("nav", { class: "breadcrumbs", "aria-label": "Folder path" });
       const crumbs = this.listing.crumbs;
+      // A shared folder or a computer opens at its own root; lead back to
+      // the list it was opened from.
+      if (this.space === "shared") {
+        const [label, hash] = this.section === "computers" ? ["Computers", "#/computers"] : ["Shared", "#/shared"];
+        nav.append(h("button", { type: "button", class: "crumb", text: label, onclick: () => this.app.navigate(hash) }),
+          h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })));
+      }
       crumbs.forEach((crumb, index) => {
         const current = index === crumbs.length - 1;
         if (index) nav.append(h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })));
@@ -366,7 +373,9 @@ export class Explorer {
     const check = h("input", { type: "checkbox", class: "row-check", checked: selected, tabIndex: -1, "aria-label": `Select ${name}`,
       onclick: event => { event.stopPropagation(); this.toggle(item); } });
     const nameCell = h("div", { class: "name-cell" }, fileIcon(item, 18),
-      h("div", { class: "name-stack" }, h("span", { class: "name-text", text: name, title: name })),
+      h("div", { class: "name-stack" }, h("span", { class: "name-text", text: name, title: name }),
+        // On phones the date and size columns hide; this line stands in.
+        h("span", { class: "name-meta", "aria-hidden": "true", text: [when(item.modified), item.folder ? null : bytes(item.size)].filter(Boolean).join(" · ") })),
       item.link ? h("span", { class: "badge", title: "Anyone with the link can open this" }, icon("link", { size: 12 }), "Link") : null,
       item.shared && !item.link && this.space === "mine" ? h("span", { class: "badge", title: "Shared with people" }, icon("users", { size: 12 }), "Shared") : null);
     const more = h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Actions for ${name}`, "aria-haspopup": "menu", tabIndex: -1,
