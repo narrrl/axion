@@ -427,6 +427,10 @@ class App {
 
   // ---- Keyboard --------------------------------------------------------
 
+  showShortcuts() {
+    showShortcuts();
+  }
+
   keydown(event) {
     if (event.key === "Escape" && $("#sidebar").classList.contains("open")) {
       this.toggleSidebar(false);
@@ -449,6 +453,7 @@ class App {
       if (this.isExplorer() && this.explorer.shortcut(event)) event.preventDefault();
       return;
     }
+    if (key === "?") { showShortcuts(); event.preventDefault(); return; }
     if (key.toLowerCase() === "u" && !event.shiftKey) { this.pickFiles(); event.preventDefault(); return; }
     if (key === "N" && event.shiftKey && this.inFolder()) { this.createFolder(); event.preventDefault(); return; }
     if (this.isExplorer() && this.explorer.shortcut(event)) event.preventDefault();
@@ -757,3 +762,20 @@ function freeName(name, taken) {
 }
 
 new App().start();
+
+const SHORTCUTS = [
+  ["/", "Search"], ["U", "Upload files"], ["Shift N", "New folder"],
+  ["Enter", "Open"], ["Backspace", "Go to the parent folder"], ["F2", "Rename"],
+  ["Delete", "Move to trash"], ["I", "Show details"], ["Ctrl A", "Select all"],
+  ["Escape", "Clear the selection"], ["?", "Show these shortcuts"],
+];
+
+/// Lists the keyboard shortcuts; `?` opens it.
+export function showShortcuts() {
+  modal({
+    title: "Keyboard shortcuts", cancel: null, submit: "Close",
+    content: [h("dl", { class: "shortcut-list" }, SHORTCUTS.map(([keys, label]) => h("div", {},
+      h("dt", {}, keys.split(" ").map(key => h("kbd", { text: key }))),
+      h("dd", { text: label }))))],
+  });
+}

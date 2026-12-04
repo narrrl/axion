@@ -103,7 +103,8 @@ target folder when the user navigates elsewhere.
   authentication with recovery codes, signed-in sessions, theme, density
   and default view.
 - **Shortcuts**: `/` search, `U` upload, `Shift+N` new folder, `F2`
-  rename, `Del` trash, `I` details, `Backspace` parent folder.
+  rename, `Del` trash, `I` details, `Backspace` parent folder. `?` lists
+  them all.
 
 ## Accessibility
 

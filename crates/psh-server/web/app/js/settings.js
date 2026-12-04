@@ -98,7 +98,8 @@ export function renderSettings(app) {
         }))),
       section("About", null,
         setting("Encryption", "Names and contents are encrypted and decrypted in this browser. The server stores only ciphertext.", h("span", { class: "status-pill on", text: "Active" })),
-        setting("Keyboard shortcuts", "/ search · U upload · Shift+N new folder · I details · F2 rename · Del trash", null)))));
+        setting("Keyboard shortcuts", "/ search · U upload · Shift+N new folder · I details · F2 rename · Del trash",
+          h("button", { type: "button", class: "btn secondary", text: "Show all", onclick: () => app.showShortcuts() }))))));
   loadTwoFactor(app, twoFactor);
   loadSessions(app, sessions);
 }
