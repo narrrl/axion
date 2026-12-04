@@ -183,19 +183,37 @@ pub async fn shared_with_me(account: &mut Account) -> Result<Value> {
     Ok(json!({"items": items}))
 }
 
-/// Items in this drive's volume that have members, invitations or a link.
+/// Items in this drive's volume that have members, invitations or a link,
+/// each with `people`: how many members and pending invitations it has.
 pub async fn shared_by_me(account: &mut Account, drive: &Drive) -> Result<Value> {
     let base = format!("/drive/v2/volumes/{}/shares", component(&drive.volume));
     let links = pages(&mut account.session, &base, "Links").await?;
     let mut items = Vec::with_capacity(links.len());
     for link in &links {
         if let Some(share) = link["ShareID"].as_str()
-            && let Ok(item) = shared_row(account, share).await
+            && let Ok(mut item) = shared_row(account, share).await
         {
+            if let Ok(people) = people(account, share).await {
+                item["people"] = people.into();
+            }
             items.push(item);
         }
     }
     Ok(json!({"items": items}))
+}
+
+/// Members and pending invitations of `share`.
+async fn people(account: &mut Account, share: &str) -> Result<usize> {
+    let base = format!("/drive/v2/shares/{}", component(share));
+    let mut count = 0;
+    for (path, key) in [("members", "Members"), ("invitations", "Invitations")] {
+        let list = account
+            .session
+            .call("GET", &format!("{base}/{path}"), None)
+            .await?;
+        count += list[key].as_array().map_or(0, Vec::len);
+    }
+    Ok(count)
 }
 
 /// Pending invitations to this account, with the item names decrypted.

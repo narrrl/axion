@@ -142,7 +142,11 @@
 .selection-bar .selection-count { font-weight: var(--weight-semibold); margin-right: var(--space-2); }
 .selection-bar .btn.ghost:not(:disabled):hover { background: var(--primary-soft-hover); }
 .destination-bar { background: var(--warning-soft); }
-.destination-bar strong { overflow-wrap: anywhere; }
+.destination-bar { flex-wrap: wrap; justify-content: space-between; }
+.destination-text { display: flex; align-items: flex-start; gap: var(--space-2); flex: 1 1 320px; min-width: 0; }
+.destination-text .icon { flex: none; margin-top: 2px; }
+.destination-text strong { display: inline-block; max-width: min(48ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.destination-actions { display: flex; gap: var(--space-2); margin-left: auto; }
 
 .explorer { display: flex; flex: 1; min-height: 0; }
 .explorer-scroll { flex: 1; min-width: 0; overflow: auto; position: relative; }

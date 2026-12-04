@@ -276,13 +276,22 @@ export class Explorer {
     const move = this.pendingMove;
     const label = move.items.length === 1 ? `“${move.items[0].name}”` : plural(move.items.length, "item");
     const here = this.mode === "files" && this.listing;
+    // Moving into the folder the items are already in, or into one of the
+    // folders being moved, does nothing useful.
+    const same = here && move.action === "move" && this.listing.id === move.source;
+    const inside = here && this.listing.crumbs.some(crumb => move.items.some(item => item.id === crumb.id));
+    const ready = here && !same && !inside;
+    const hint = !here ? "Open the destination folder."
+      : same ? "Already in this folder. Open another one."
+        : inside ? "A folder cannot go inside itself. Open another one." : "";
     return h("div", { class: "toolbar destination-bar", role: "region", "aria-label": "Choose destination" },
-      icon(move.action === "move" ? "move" : "copy"),
-      h("span", {}, `${move.action === "move" ? "Moving" : "Copying"} `, h("strong", { text: label }),
-        here ? ` to “${this.listing.title}”` : ". Open the destination folder."),
-      h("span", { class: "spacer" }),
-      h("button", { type: "button", class: "btn secondary", text: "Cancel", onclick: () => { this.pendingMove = null; this.render(); } }),
-      h("button", { type: "button", class: "btn primary", disabled: !here, text: move.action === "move" ? "Move here" : "Copy here", onclick: () => this.completeMove() }));
+      h("span", { class: "destination-text" }, icon(move.action === "move" ? "move" : "copy"),
+        h("span", {}, `${move.action === "move" ? "Moving" : "Copying"} `, h("strong", { text: label, title: label }),
+          ready ? ` to “${this.listing.title}”` : null,
+          hint ? h("span", { class: "muted", text: ` · ${hint}` }) : null)),
+      h("span", { class: "destination-actions" },
+        h("button", { type: "button", class: "btn secondary", text: "Cancel", onclick: () => { this.pendingMove = null; this.render(); } }),
+        h("button", { type: "button", class: "btn primary", disabled: !here || same || inside, text: move.action === "move" ? "Move here" : "Copy here", onclick: () => this.completeMove() })));
   }
 
   renderBody() {
@@ -290,8 +299,11 @@ export class Explorer {
     const scroll = h("div", { class: `explorer-scroll${this.selected.size ? " has-selection" : ""}` });
     explorer.append(scroll);
     if (this.error) {
+      const atHome = this.mode === "files" && this.space === "mine" && location.hash.replace(/\/$/, "") === "#/files";
       scroll.append(this.emptyState("alert", "Could not open this place", this.error,
-        h("button", { type: "button", class: "btn secondary", text: "Go to My files", onclick: () => this.app.navigate("#/files") })));
+        h("div", { class: "view-tools" },
+          h("button", { type: "button", class: "btn primary", text: "Try again", onclick: () => this.app.routeChanged() }),
+          atHome ? null : h("button", { type: "button", class: "btn secondary", text: "Go to My files", onclick: () => this.app.navigate("#/files") }))));
     } else if (!this.listing) {
       scroll.append(h("div", { class: "loading-state" }, h("div", { class: "spinner" }),
         h("span", { text: this.mode === "search" || this.mode === "recent" ? "Reading your files… The first search reads every folder once." : "Loading…" })));

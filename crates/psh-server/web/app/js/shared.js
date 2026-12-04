@@ -117,7 +117,7 @@ function ownRow(app, item) {
   };
   return h("tr", { class: "file-row", tabIndex: 0, onclick: () => open(app, item), onkeydown: event => { if (event.key === "Enter") open(app, item); } },
     nameCell(item),
-    h("td", { class: "col-who" }, h("span", { text: item.link ? "People and link" : "People" })),
+    h("td", { class: "col-who" }, h("span", { text: access(item) })),
     h("td", { class: "cell-modified", text: item.modified ? when(item.modified) : "" }),
     h("td", { class: "row-actions" },
       h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Actions for ${item.name}`, onclick: menu }, icon("more"))));
@@ -159,4 +159,12 @@ async function leave(app, item) {
   } catch (error) {
     toast(errorText(error), { kind: "error" });
   }
+}
+
+/// Who can open a shared item: its people and whether it has a link.
+function access(item) {
+  const people = item.people == null ? null : item.people === 1 ? "1 person" : `${item.people} people`;
+  if (item.link && item.people) return `${people} and link`;
+  if (item.link) return "Anyone with the link";
+  return people ?? "People";
 }
