@@ -14,7 +14,7 @@ use crate::crypto::{self, PrivateKey};
 
 use super::account::decode;
 use super::drive::{Drive, Folder, Link, listed};
-use super::transfer::{Download, prepare};
+use super::transfer::{Download, Upload, UploadSpec, Writer, prepare};
 
 const NOT_FOUND: Error =
     Error::Message("This link does not exist, has expired, or its password is wrong.");
@@ -22,6 +22,9 @@ const NOT_FOUND: Error =
 pub struct Visitor {
     pub(super) session: Session,
     root: Root,
+    /// Whether the link lets visitors add and rename (upstream
+    /// `PublicPermissions` with the write bit, an editor link).
+    editable: bool,
 }
 
 enum Root {
@@ -128,6 +131,7 @@ impl Visitor {
         let mut session = Session::anonymous(&auth)?;
 
         let share = &auth["Share"];
+        let editable = share["PublicPermissions"].as_u64().unwrap_or(0) & 2 != 0;
         let key_password = crypto::derive_key_passphrase(
             password.as_bytes(),
             &decode(field(share, "SharePasswordSalt")?)?,
@@ -162,18 +166,61 @@ impl Visitor {
                 entry,
             }))
         };
-        Ok(Self { session, root })
+        Ok(Self {
+            session,
+            root,
+            editable,
+        })
     }
 
     pub async fn browse(&mut self, target: Option<&str>) -> Result<Value> {
         match &mut self.root {
-            Root::Folder(drive) => drive.browse(&mut self.session, target).await,
+            Root::Folder(drive) => {
+                let mut listing = drive.browse(&mut self.session, target).await?;
+                listing["editable"] = self.editable.into();
+                Ok(listing)
+            }
             Root::File(file) => {
                 let SharedFile { key, entry, .. } = &**file;
                 let item = listed(entry, key).ok_or(DATA)?;
                 Ok(json!({"title": item["name"], "items": [item], "crumbs": []}))
             }
         }
+    }
+
+    /// The shared folder's drive and a writer without an address, for an
+    /// editor link.
+    fn editor(&mut self) -> Result<(&mut Drive, Writer<'_>)> {
+        match &mut self.root {
+            Root::Folder(drive) if self.editable => Ok((
+                drive,
+                Writer {
+                    session: &mut self.session,
+                    address: None,
+                },
+            )),
+            _ => Err(Error::Message("This link does not allow changes.")),
+        }
+    }
+
+    pub async fn upload_start(&mut self, spec: UploadSpec) -> Result<Upload> {
+        let (drive, mut writer) = self.editor()?;
+        drive.upload_start(&mut writer, spec).await
+    }
+
+    pub async fn mkdir(&mut self, name: &str) -> Result<()> {
+        let (drive, mut writer) = self.editor()?;
+        drive.mkdir(&mut writer, name).await
+    }
+
+    pub async fn ensure_folder(&mut self, parent: Option<&str>, name: &str) -> Result<String> {
+        let (drive, mut writer) = self.editor()?;
+        drive.ensure_folder(&mut writer, parent, name).await
+    }
+
+    pub async fn rename(&mut self, id: &str, name: &str) -> Result<()> {
+        let (drive, mut writer) = self.editor()?;
+        drive.rename(&mut writer, id, name).await
     }
 
     /// The shared folder's drive, for walking it into an archive.

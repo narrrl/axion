@@ -177,7 +177,18 @@ from the URL fragment, which the browser never sends, runs the SRP
 handshake on `drive/urls/{token}`, unlocks the share key and lists the
 shared folder or file through `drive/unauth/`. Downloads use the same
 sinks as the app; **Download all** saves the open folder, subfolders
-included, as one ZIP file. As in the SDK's public link client, a visitor cannot
+included, as one ZIP file.
+
+For a folder, **Let visitors add files** in the link dialog makes it an
+editor link (`Permissions` 6). Its visitors get **Upload**, **New folder**
+and **Rename** (not of the shared folder itself), and can drop files on
+the page. A visitor has no address, so, as upstream `getNodeSigningKeys` in
+an anonymous context, the worker signs names and passphrases with the
+parent folder's key and content, manifest and attributes with the file's
+own key, and sends every signature email and `AddressID` as null, through
+`drive/unauth/` and `drive/unauth/blocks`. A name already taken gets a
+number, since a visitor cannot replace someone else's file. What visitors
+add counts toward the owner's storage. As in the SDK's public link client, a visitor cannot
 look up the owner's public keys, so block hashes are checked but the
 manifest signature only when the file was uploaded anonymously. The
 anonymous session lasts an hour; reload the page to continue after that.

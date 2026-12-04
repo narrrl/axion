@@ -45,6 +45,7 @@ export async function linkDialog(explorer, item) {
       link.created ? `Created ${dateTime(link.created)}` : null,
       link.expires ? `expires ${dateTime(link.expires)}` : "never expires",
       link.customPassword ? "needs an extra password" : null,
+      link.editor ? "visitors can add files" : null,
       typeof link.views === "number" ? `opened ${link.views} ${link.views === 1 ? "time" : "times"}` : null,
     ].filter(Boolean).join(" · ");
     facts.textContent = parts.charAt(0).toUpperCase() + parts.slice(1);
@@ -61,6 +62,8 @@ export async function linkDialog(explorer, item) {
   const expiry = h("input", { type: "date", hidden: !link.expires, min: isoDate(Date.now() / 1000 + 86_400),
     value: link.expires ? isoDate(link.expires) : isoDate(Date.now() / 1000 + 7 * 86_400) });
   expiryOn.onchange = () => { expiry.hidden = !expiryOn.checked; };
+  // Editor links let visitors upload, add folders and rename (folders only).
+  const editorOn = h("input", { type: "checkbox", checked: Boolean(link.editor) });
   const saveButton = h("button", { type: "button", class: "btn secondary small", text: "Save settings" });
   const settingsError = h("p", { class: "form-error", role: "alert", hidden: true });
   saveButton.onclick = async () => {
@@ -76,6 +79,7 @@ export async function linkDialog(explorer, item) {
       if (!Number.isFinite(end) || end <= Date.now() / 1000) return fail("Choose a date after today.");
       if (end !== link.expires) changes.expires = Math.floor(end);
     }
+    if (item.folder && editorOn.checked !== Boolean(link.editor)) changes.editor = editorOn.checked;
     if (!Object.keys(changes).length) { toast("Nothing to change."); return; }
     saveButton.classList.add("loading");
     saveButton.disabled = true;
@@ -115,6 +119,8 @@ export async function linkDialog(explorer, item) {
         h("label", { class: "check" }, expiryOn, h("span", {}, h("strong", { text: "Stop working after a date" }),
           h("small", { text: "The link stops working at the end of that day." }))),
         expiry,
+        item.folder ? h("label", { class: "check" }, editorOn, h("span", {}, h("strong", { text: "Let visitors add files" }),
+          h("small", { text: "Anyone with the link can upload, create folders and rename here. Their files count toward your storage." }))) : null,
         settingsError,
         h("div", {}, saveButton)),
       h("div", { class: "option-row" },

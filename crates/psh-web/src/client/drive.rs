@@ -10,6 +10,7 @@ use crate::api::{DATA, Error, Result, Session, array, component, field, value};
 use crate::crypto::{self, PrivateKey};
 
 use super::account::Account;
+use super::transfer::Writer;
 
 // The personal volume and link shapes follow psh-wire::drive and upstream
 // PrimaryRootShareResponseDto / LoadLinkDetailsResponseDto.
@@ -785,8 +786,8 @@ impl Drive {
         Ok(entries)
     }
 
-    pub async fn mkdir(&self, account: &mut Account, name: &str) -> Result<()> {
-        mkdir_in(&self.path(), self.folder(), account, name).await?;
+    pub async fn mkdir(&self, writer: &mut Writer<'_>, name: &str) -> Result<()> {
+        mkdir_in(&self.path(), self.folder(), writer, name).await?;
         Ok(())
     }
 
@@ -805,7 +806,7 @@ impl Drive {
     /// uploads call it once per directory, parents first.
     pub async fn ensure_folder(
         &mut self,
-        account: &mut Account,
+        writer: &mut Writer<'_>,
         parent: Option<&str>,
         name: &str,
     ) -> Result<String> {
@@ -813,11 +814,11 @@ impl Drive {
             Some(id) => self.known_folder(id)?,
             None => self.folder(),
         };
-        let id = match mkdir_in(&self.path(), parent, account, name).await {
+        let id = match mkdir_in(&self.path(), parent, writer, name).await {
             Ok(id) => id,
             Err(error) if matches!(error, Error::Message(EXISTS)) => {
-                let ids = self.children(&mut account.session, &parent.id).await?;
-                let entries = self.details(&mut account.session, &ids).await?;
+                let ids = self.children(writer.session, &parent.id).await?;
+                let entries = self.details(writer.session, &ids).await?;
                 entries
                     .values()
                     .filter_map(|entry| value::<Link>(&entry["Link"]).ok())
@@ -833,27 +834,35 @@ impl Drive {
         };
         let parent_key = parent.key.clone();
         let entries = self
-            .details(&mut account.session, std::slice::from_ref(&id))
+            .details(writer.session, std::slice::from_ref(&id))
             .await?;
         let folder = Folder::open(entries.get(&id).ok_or(DATA)?, &parent_key, name.into())?;
         self.opened.insert(id.clone(), folder);
         Ok(id)
     }
 
-    pub async fn rename(&self, account: &mut Account, id: &str, name: &str) -> Result<()> {
+    pub async fn rename(&self, writer: &mut Writer<'_>, id: &str, name: &str) -> Result<()> {
         let (_, link) = self.entry(id)?;
+        if self.single.is_none() && link.parent.is_none() {
+            return Err(Error::Message(
+                "The shared item itself cannot be renamed here.",
+            ));
+        }
         let parent = self.known_folder(link.parent.as_deref().ok_or(DATA)?)?;
-        let signer = account.primary();
         let hash = name_hash(parent, name)?;
         let name = parent
             .key
             .recover_message_session_key(&link.name)?
-            .encrypt_and_sign_text_to(&parent.key, &signer.key, name.as_bytes())?;
+            .encrypt_and_sign_text_to(
+                &parent.key,
+                writer.signing_key(&parent.key),
+                name.as_bytes(),
+            )?;
         let body = json!({
-            "Name": name, "Hash": hash, "OriginalHash": link.name_hash, "NameSignatureEmail": signer.email,
+            "Name": name, "Hash": hash, "OriginalHash": link.name_hash, "NameSignatureEmail": writer.email(),
         });
         let path = format!("{}/links/{}/rename", self.path(), component(id));
-        account
+        writer
             .session
             .call("PUT", &path, Some(&body))
             .await
@@ -1130,20 +1139,20 @@ const EXISTS: &str = "An item with that name already exists.";
 async fn mkdir_in(
     volume_path: &str,
     parent: &Folder,
-    account: &mut Account,
+    writer: &mut Writer<'_>,
     name: &str,
 ) -> Result<String> {
-    let signer = account.primary();
-    let (name, hash) = encrypted_name(parent, &signer.key, name)?;
+    let signer = writer.signing_key(&parent.key);
+    let (name, hash) = encrypted_name(parent, signer, name)?;
     let node = crypto::generate_node_key()?;
     let body = json!({
         "Name": name, "Hash": hash, "ParentLinkID": parent.id,
         "NodeKey": node.locked_armored, "NodeHashKey": crypto::generate_node_hash_key(&node.key)?,
         "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
-        "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
-        "SignatureEmail": signer.email,
+        "NodePassphraseSignature": signer.sign_detached(&node.passphrase)?,
+        "SignatureEmail": writer.email(),
     });
-    let created = account
+    let created = writer
         .session
         .call("POST", &format!("{volume_path}/folders"), Some(&body))
         .await

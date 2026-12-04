@@ -19,7 +19,7 @@ use self::account::{Account, Pending};
 use self::drive::Drive;
 use self::public::Visitor;
 use self::search::Search;
-use self::transfer::{Download, Upload, UploadSpec, prepare};
+use self::transfer::{Download, Upload, UploadSpec, Writer, prepare};
 use crate::crypto;
 use std::collections::HashMap;
 
@@ -74,6 +74,24 @@ pub fn session_to_save() -> Option<String> {
     })
 }
 
+/// Who writes uploads: the visitor of a public link, else the account.
+/// Takes the two fields alone so the client's jobs stay reachable.
+fn writer<'a>(
+    visitor: &'a mut Option<Visitor>,
+    account: &'a mut Option<Account>,
+) -> Result<Writer<'a>> {
+    if let Some(visitor) = visitor.as_mut() {
+        return Ok(Writer {
+            session: &mut visitor.session,
+            address: None,
+        });
+    }
+    Ok(account
+        .as_mut()
+        .ok_or(Error::Message("Sign in to continue."))?
+        .writer())
+}
+
 impl Client {
     async fn execute(&mut self, command: &str, payload: JsValue) -> Result<JsValue> {
         if let Some(value) = self.transfer(command, &payload).await? {
@@ -88,6 +106,19 @@ impl Client {
         if let Some(visitor) = self.visitor.as_mut() {
             return match command {
                 "browse" => js_json(&visitor.browse(data["id"].as_str()).await?),
+                "mkdir" => {
+                    visitor.mkdir(field(&data, "name")?).await?;
+                    Ok(JsValue::NULL)
+                }
+                "rename" => {
+                    visitor
+                        .rename(field(&data, "id")?, field(&data, "name")?)
+                        .await?;
+                    Ok(JsValue::NULL)
+                }
+                "ensureFolder" => js_json(&json!({"id": visitor
+                    .ensure_folder(data["parent"].as_str(), field(&data, "name")?)
+                    .await?})),
                 _ => Err(DATA),
             };
         }
@@ -435,12 +466,18 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "mkdir" => {
-                        drive.mkdir(account, field(&data, "name")?).await?;
+                        drive
+                            .mkdir(&mut account.writer(), field(&data, "name")?)
+                            .await?;
                         Ok(JsValue::NULL)
                     }
                     "rename" => {
                         drive
-                            .rename(account, field(&data, "id")?, field(&data, "name")?)
+                            .rename(
+                                &mut account.writer(),
+                                field(&data, "id")?,
+                                field(&data, "name")?,
+                            )
                             .await?;
                         Ok(JsValue::NULL)
                     }
@@ -458,7 +495,7 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "ensureFolder" => js_json(&json!({"id": drive
-                        .ensure_folder(account, data["parent"].as_str(), field(&data, "name")?)
+                        .ensure_folder(&mut account.writer(), data["parent"].as_str(), field(&data, "name")?)
                         .await?})),
                     "revisions" => js_json(
                         &drive
@@ -542,10 +579,14 @@ impl Client {
                         .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok())
                         .map(|bytes| bytes.to_vec()),
                 };
-                let (drive, account) = self
-                    .drive_and_account(text(payload, "space").as_deref())
-                    .await?;
-                let upload = drive.upload_start(account, spec).await?;
+                let upload = if let Some(visitor) = self.visitor.as_mut() {
+                    visitor.upload_start(spec).await?
+                } else {
+                    let (drive, account) = self
+                        .drive_and_account(text(payload, "space").as_deref())
+                        .await?;
+                    drive.upload_start(&mut account.writer(), spec).await?
+                };
                 let id = self.jobs.add(Job::Upload(Box::new(upload)));
                 JsValue::from_f64(f64::from(id))
             }
@@ -556,35 +597,29 @@ impl Client {
                     .dyn_into()
                     .map_err(|_| DATA)?;
                 let bytes = zeroize::Zeroizing::new(bytes.to_vec());
-                let account = self
-                    .account
-                    .as_mut()
-                    .ok_or(Error::Message("Sign in to continue."))?;
+                let mut writer = writer(&mut self.visitor, &mut self.account)?;
                 let Some(Job::Upload(upload)) = self.jobs.get_mut(id) else {
                     return Err(DATA);
                 };
-                match upload.block(account, &bytes).await {
+                match upload.block(&mut writer, &bytes).await {
                     Ok(progress) => JsValue::from_f64(progress),
                     Err(error) => {
                         if let Some(Job::Upload(upload)) = self.jobs.take(id) {
-                            upload.abort(account).await;
+                            upload.abort(&mut writer).await;
                         }
                         return Err(error);
                     }
                 }
             }
             "uploadFinish" | "uploadAbort" => {
-                let account = self
-                    .account
-                    .as_mut()
-                    .ok_or(Error::Message("Sign in to continue."))?;
+                let mut writer = writer(&mut self.visitor, &mut self.account)?;
                 let Some(Job::Upload(upload)) = self.jobs.take(handle()?) else {
                     return Err(DATA);
                 };
                 if command == "uploadFinish" {
-                    upload.finish(account).await?;
+                    upload.finish(&mut writer).await?;
                 } else {
-                    upload.abort(account).await;
+                    upload.abort(&mut writer).await;
                 }
                 JsValue::NULL
             }

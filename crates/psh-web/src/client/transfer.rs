@@ -19,6 +19,41 @@ use super::drive::{Drive, Folder, Link, encrypted_name, name_error};
 const BLOCK_SIZE: usize = 4 * 1024 * 1024;
 const FILE_INTEGRITY: Error = Error::Message("This file failed its integrity check.");
 
+/// Who writes. A signed-in account signs with its primary address key; a
+/// visitor of an editable public link has no address, so, as upstream
+/// `getNodeSigningKeys` in an anonymous context, names and passphrases are
+/// signed with the parent folder's key, content with the file's own key,
+/// and every signature email is null.
+pub(super) struct Writer<'a> {
+    pub session: &'a mut Session,
+    pub address: Option<&'a super::account::Address>,
+}
+
+impl Writer<'_> {
+    fn blocks_path(&self) -> &'static str {
+        if self.address.is_some() {
+            "/drive/blocks"
+        } else {
+            "/drive/unauth/blocks"
+        }
+    }
+
+    pub(super) fn address_id(&self) -> Value {
+        self.address
+            .map_or(Value::Null, |address| address.id.clone().into())
+    }
+
+    pub(super) fn email(&self) -> Value {
+        self.address
+            .map_or(Value::Null, |address| address.email.clone().into())
+    }
+
+    /// The key that signs, `fallback` for a visitor.
+    pub(super) fn signing_key<'k>(&'k self, fallback: &'k PrivateKey) -> &'k PrivateKey {
+        self.address.map_or(fallback, |address| &address.key)
+    }
+}
+
 /// What the page asked to upload.
 pub(super) struct UploadSpec {
     pub name: String,
@@ -55,7 +90,7 @@ pub(super) struct Upload {
 }
 
 impl Drive {
-    pub async fn upload_start(&self, account: &mut Account, spec: UploadSpec) -> Result<Upload> {
+    pub async fn upload_start(&self, writer: &mut Writer<'_>, spec: UploadSpec) -> Result<Upload> {
         let (link, revision, key, content_key, new_file) = match spec.replace.as_deref() {
             Some(id) => {
                 let (entry, link) = self.entry(id)?;
@@ -67,13 +102,13 @@ impl Drive {
                 let content_key = key.decrypt_content_key(&packet)?;
                 let current = field(&entry["File"]["ActiveRevision"], "RevisionID")?;
                 // SDK `RevisionCreationRequest`.
-                let created = account
+                let created = writer
                     .session
                     .call(
                         "POST",
                         &format!("{}/files/{}/revisions", self.path(), component(id)),
                         Some(&json!({
-                            "CurrentRevisionID": current, "ClientUID": account.session.uid,
+                            "CurrentRevisionID": current, "ClientUID": writer.session.uid,
                             "IntendedUploadSize": spec.size,
                         })),
                     )
@@ -86,8 +121,8 @@ impl Drive {
                     Some(id) => self.known_folder(id)?,
                     None => self.folder(),
                 };
-                let signer = account.primary();
-                let (name, hash) = encrypted_name(parent, &signer.key, &spec.name)?;
+                let signer = writer.signing_key(&parent.key);
+                let (name, hash) = encrypted_name(parent, signer, &spec.name)?;
                 let node = crypto::generate_node_key()?;
                 let content_key = ContentKey::generate();
                 let packet = content_key.to_packet(&node.key)?;
@@ -99,14 +134,14 @@ impl Drive {
                 let body = json!({
                     "Name": name, "Hash": hash, "ParentLinkID": parent.id,
                     "NodeKey": node.locked_armored, "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
-                    "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
+                    "NodePassphraseSignature": signer.sign_detached(&node.passphrase)?,
                     "MIMEType": mime,
                     "ContentKeyPacket": BASE64.encode(&packet),
                     "ContentKeyPacketSignature": node.key.sign_detached(&content_key.export()?)?,
-                    "SignatureAddress": signer.email, "ClientUID": account.session.uid,
+                    "SignatureAddress": writer.email(), "ClientUID": writer.session.uid,
                     "IntendedUploadSize": spec.size,
                 });
-                let created = account
+                let created = writer
                     .session
                     .call("POST", &format!("{}/files", self.path()), Some(&body))
                     .await
@@ -135,8 +170,8 @@ impl Drive {
                 .and_then(chrono::DateTime::from_timestamp_millis)
                 .map(|time| time.to_rfc3339()),
         };
-        if let Err(error) = upload.prepare(account, spec.thumbnail.as_deref()).await {
-            upload.abort(account).await;
+        if let Err(error) = upload.prepare(writer, spec.thumbnail.as_deref()).await {
+            upload.abort(writer).await;
             return Err(error);
         }
         Ok(upload)
@@ -326,14 +361,14 @@ async fn open_thumbnail(
 impl Upload {
     /// Fetches the verification code and uploads the thumbnail, whose hash
     /// leads the manifest as `prepare` expects.
-    async fn prepare(&mut self, account: &mut Account, thumbnail: Option<&[u8]>) -> Result<()> {
+    async fn prepare(&mut self, writer: &mut Writer<'_>, thumbnail: Option<&[u8]>) -> Result<()> {
         let path = format!(
             "{}/links/{}/revisions/{}/verification",
             self.volume_path,
             component(&self.link),
             component(&self.revision)
         );
-        let verification = account.session.call("GET", &path, None).await?;
+        let verification = writer.session.call("GET", &path, None).await?;
         self.code = decode(field(&verification, "VerificationCode")?)?;
         if self.code.len() != 32 {
             return Err(DATA);
@@ -342,16 +377,13 @@ impl Upload {
             let ciphertext = self.content_key.encrypt_block(thumbnail)?;
             let digest = Sha256::digest(&ciphertext);
             self.manifest.extend_from_slice(&digest);
-            let signer = account.primary();
             let body = json!({
-                "AddressID": signer.id, "VolumeID": self.volume, "LinkID": self.link,
+                "AddressID": writer.address_id(), "VolumeID": self.volume, "LinkID": self.link,
                 "RevisionID": self.revision, "BlockList": [],
                 "ThumbnailList": [{"Size": ciphertext.len(), "Type": 1, "Hash": BASE64.encode(digest)}],
             });
-            let grants = account
-                .session
-                .call("POST", "/drive/blocks", Some(&body))
-                .await?;
+            let path = writer.blocks_path();
+            let grants = writer.session.call("POST", path, Some(&body)).await?;
             let grant = array(&grants, "ThumbnailLinks")?.first().ok_or(DATA)?;
             api::storage("POST", grant, Some(&ciphertext)).await?;
         }
@@ -360,7 +392,7 @@ impl Upload {
 
     /// Encrypts and stores the next block of at most 4 MiB. Returns the
     /// share of the file written so far.
-    pub async fn block(&mut self, account: &mut Account, bytes: &[u8]) -> Result<f64> {
+    pub async fn block(&mut self, writer: &mut Writer<'_>, bytes: &[u8]) -> Result<f64> {
         if bytes.len() > BLOCK_SIZE || self.written + bytes.len() as u64 > self.size {
             return Err(DATA);
         }
@@ -369,10 +401,12 @@ impl Upload {
         let ciphertext = self.content_key.encrypt_block(bytes)?;
         let digest = Sha256::digest(&ciphertext);
         self.manifest.extend_from_slice(&digest);
-        let signer = account.primary();
-        let signature = self
-            .key
-            .encrypt(signer.key.sign_detached(bytes)?.as_bytes())?;
+        let signature = self.key.encrypt(
+            writer
+                .signing_key(&self.key)
+                .sign_detached(bytes)?
+                .as_bytes(),
+        )?;
         let token: Vec<_> = self
             .code
             .iter()
@@ -380,14 +414,12 @@ impl Upload {
             .map(|(index, byte)| byte ^ ciphertext.get(index).copied().unwrap_or(0))
             .collect();
         let body = json!({
-            "AddressID": signer.id, "VolumeID": self.volume, "LinkID": self.link, "RevisionID": self.revision,
+            "AddressID": writer.address_id(), "VolumeID": self.volume, "LinkID": self.link, "RevisionID": self.revision,
             "BlockList": [{"Index": self.sizes.len(), "Size": ciphertext.len(), "Hash": BASE64.encode(digest),
                 "EncSignature": signature, "Verifier": {"Token": BASE64.encode(token)}}],
         });
-        let grants = account
-            .session
-            .call("POST", "/drive/blocks", Some(&body))
-            .await?;
+        let path = writer.blocks_path();
+        let grants = writer.session.call("POST", path, Some(&body)).await?;
         let grant = array(&grants, "UploadLinks")?.first().ok_or(DATA)?;
         api::storage("POST", grant, Some(&ciphertext)).await?;
         self.written += bytes.len() as u64;
@@ -396,31 +428,31 @@ impl Upload {
 
     /// Seals the revision. A lost response can mean the seal succeeded, so
     /// the draft is left alone once the commit has been attempted.
-    pub async fn finish(self, account: &mut Account) -> Result<()> {
+    pub async fn finish(self, writer: &mut Writer<'_>) -> Result<()> {
         if self.written != self.size {
             return Err(DATA);
         }
-        let signer = account.primary();
+        let signer = writer.signing_key(&self.key);
         let attrs = json!({"Common": {
             "Size": self.size, "BlockSizes": self.sizes, "ModificationTime": self.modified,
             "Digests": {"SHA1": hex::encode(self.sha1.clone().finalize())},
         }});
-        let xattr =
-            self.key
-                .encrypt_and_sign(&signer.key, attrs.to_string().as_bytes(), false, true)?;
+        let xattr = self
+            .key
+            .encrypt_and_sign(signer, attrs.to_string().as_bytes(), false, true)?;
         let seal = json!({
-            "ManifestSignature": signer.key.sign_detached(&self.manifest)?,
-            "SignatureAddress": signer.email, "XAttr": xattr,
+            "ManifestSignature": signer.sign_detached(&self.manifest)?,
+            "SignatureAddress": writer.email(), "XAttr": xattr,
         });
         let path = revision_path(&self.volume_path, &self.link, &self.revision);
-        account.session.call("PUT", &path, Some(&seal)).await?;
+        writer.session.call("PUT", &path, Some(&seal)).await?;
         Ok(())
     }
 
     /// Removes the draft after a failure or a cancel.
-    pub async fn abort(self, account: &mut Account) {
+    pub async fn abort(self, writer: &mut Writer<'_>) {
         let _ = if self.new_file {
-            account
+            writer
                 .session
                 .call(
                     "POST",
@@ -430,7 +462,7 @@ impl Upload {
                 .await
         } else {
             let path = revision_path(&self.volume_path, &self.link, &self.revision);
-            account.session.call("DELETE", &path, None).await
+            writer.session.call("DELETE", &path, None).await
         };
     }
 }

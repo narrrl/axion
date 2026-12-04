@@ -6,7 +6,7 @@ import { h, $ } from "./dom.js";
 import { icon } from "./icons.js";
 import { bytes, collator, when, dateTime, plural } from "./format.js";
 import { startWorker, modulusKey, chooseDestination, save } from "./worker-client.js";
-import { toast, errorText } from "./ui.js";
+import { toast, errorText, promptName, openMenu } from "./ui.js";
 import { fileIcon, openPreview } from "./preview.js";
 import { Transfers } from "./transfers.js";
 
@@ -49,6 +49,11 @@ function render() {
   const files = items.filter(item => !item.folder && item.name);
   const single = items.length === 1 && !items[0].folder && listing.crumbs.length === 0;
   const tools = h("div", { class: "view-tools" });
+  if (listing.editable) {
+    tools.append(
+      h("button", { type: "button", class: "btn secondary", onclick: createFolder }, icon("folder-plus"), h("span", { class: "label-optional", text: "New folder" })),
+      h("button", { type: "button", class: "btn secondary", onclick: pickFiles }, icon("upload"), h("span", { class: "label-optional", text: "Upload" })));
+  }
   if (items.length && !single) {
     tools.append(h("button", { type: "button", class: "btn primary", onclick: () => downloadAll(items) }, icon("download"),
       h("span", { text: "Download all" })));
@@ -80,9 +85,11 @@ function render() {
       h("td", {}, h("div", { class: "name-cell" }, fileIcon(item, 18), h("span", { class: "name-text", text: name, title: name }))),
       h("td", { class: "cell-modified", text: when(item.modified), title: dateTime(item.modified) }),
       h("td", { class: "cell-size", text: item.folder ? "—" : bytes(item.size) }),
-      h("td", { class: "row-actions" }, !item.folder && item.name
-        ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Download ${name}`, onclick: () => download(item) }, icon("download"))
-        : null));
+      h("td", { class: "row-actions" }, listing.editable && item.name
+        ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Actions for ${name}`, onclick: event => rowMenu(event.currentTarget, item, files) }, icon("more"))
+        : !item.folder && item.name
+          ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Download ${name}`, onclick: () => download(item) }, icon("download"))
+          : null));
       rows.append(row);
     }
     scroll.append(h("table", { class: "file-table", "aria-label": listing.title },
@@ -93,6 +100,85 @@ function render() {
       rows));
   }
   main.replaceChildren(header, h("div", { class: "toolbar" }, h("span", { class: "muted small", text: plural(items.length, "item") })), body);
+}
+
+// ---- Editor links ----------------------------------------------------
+
+function rowMenu(anchor, item, files) {
+  openMenu(anchor, [
+    { label: item.folder ? "Open" : "Preview", icon: item.folder ? "folder" : "eye", run: () => open(item, files) },
+    item.folder ? null : { label: "Download", icon: "download", run: () => download(item) },
+    { label: "Rename", icon: "pencil", run: () => rename(item) },
+  ].filter(Boolean), { label: `Actions for ${item.name}` });
+}
+
+async function refresh() {
+  listing = await call("browse", { id: listing.id });
+  render();
+}
+
+async function createFolder() {
+  const done = await promptName({
+    title: "New folder", submit: "Create",
+    action: async name => { await call("mkdir", { name }); return true; },
+  });
+  if (!done) return;
+  toast("Folder created.", { kind: "success" });
+  await refresh();
+}
+
+async function rename(item) {
+  const done = await promptName({
+    title: `Rename “${item.name}”`, value: item.name, submit: "Rename",
+    action: async name => { await call("rename", { id: item.id, name }); return true; },
+  });
+  if (!done) return;
+  toast("Renamed.", { kind: "success" });
+  await refresh();
+}
+
+function pickFiles() {
+  const input = h("input", { type: "file", multiple: true, hidden: true });
+  input.addEventListener("change", () => {
+    upload([...input.files]);
+    input.remove();
+  });
+  document.body.append(input);
+  input.click();
+}
+
+/// Uploads `files` into the open folder. A name already taken gets a
+/// number, as a visitor cannot replace someone else's file.
+function upload(files) {
+  if (!files.length) return;
+  const folder = listing.id;
+  const taken = new Set(listing.items.map(item => item.name));
+  for (const file of files) {
+    let name = file.name;
+    for (let n = 1; taken.has(name); n++) {
+      const dot = file.name.lastIndexOf(".");
+      name = dot > 0 ? `${file.name.slice(0, dot)} (${n})${file.name.slice(dot)}` : `${file.name} (${n})`;
+    }
+    taken.add(name);
+    transfers.add({
+      name, size: file.size, kind: "upload", item: { name, mime: file.type },
+      run: (signal, onProgress) => call("upload", { file, folder, name }, { signal, onProgress }),
+      onDone: () => { if (listing.id === folder) refresh().catch(() => {}); },
+    });
+  }
+}
+
+function dropUploads() {
+  main.addEventListener("dragover", event => {
+    if (!listing?.editable || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  main.addEventListener("drop", event => {
+    if (!listing?.editable || !event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    upload([...event.dataTransfer.files]);
+  });
 }
 
 async function browse(id) {
@@ -165,6 +251,7 @@ if (!window.isSecureContext) {
   message("alert", "Link incomplete", "This link is missing its password, the part after #. Ask for the full link again.");
 } else {
   loading("Opening the shared item…");
+  dropUploads();
   client = startWorker({ onFatal: text => message("alert", "Could not start", text) });
   call("publicInfo", { token }).then(
     info => info.customPassword ? askPassword() : unlock(),

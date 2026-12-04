@@ -333,6 +333,14 @@ impl Account {
         })
     }
 
+    /// Writes signed by the primary address.
+    pub fn writer(&mut self) -> super::transfer::Writer<'_> {
+        super::transfer::Writer {
+            session: &mut self.session,
+            address: Some(&self.addresses[self.primary]),
+        }
+    }
+
     pub fn primary(&self) -> &Address {
         &self.addresses[self.primary]
     }
