@@ -299,6 +299,10 @@ Photos are grouped by the month they were taken and shown as thumbnails.
 or the button in the lightbox, adds or removes it through
 `drive/photos/volumes/{id}/links/{id}/favorite` and `…/tags`. Opening a
 photo uses the preview, with arrows through the timeline.
+**Upload** adds photos and videos to the library. As SDK
+`upload_photo`, the seal carries a `Photo` block: the capture time (here
+the file's modification time), no tags, and the content hash, the HMAC of
+the plaintext SHA-1 under the photos root's hash key.
 
 **Albums** (`#/photos/albums`) are listed with their photo counts and
 covers. An album is a node under the photos root, created and renamed with

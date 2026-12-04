@@ -121,6 +121,8 @@ pub struct Drive {
     chains: HashMap<String, Vec<String>>,
     /// Set when the drive is one shared file: the root lists only it.
     single: Option<String>,
+    /// The Photos library.
+    photos: bool,
 }
 
 impl Drive {
@@ -137,7 +139,9 @@ impl Drive {
             }
             super::signup::create_photos_volume(account).await?;
         }
-        Self::open_root(account, ROOT, "Photos").await
+        let mut drive = Self::open_root(account, ROOT, "Photos").await?;
+        drive.photos = true;
+        Ok(drive)
     }
 
     /// A volume's root share (`my-files` or `photos`), unlocked with the
@@ -201,6 +205,7 @@ impl Drive {
             opened: HashMap::new(),
             chains: HashMap::new(),
             single: None,
+            photos: false,
         })
     }
 
@@ -216,6 +221,7 @@ impl Drive {
             opened: HashMap::new(),
             chains: HashMap::new(),
             single: None,
+            photos: false,
         }
     }
 
@@ -244,6 +250,7 @@ impl Drive {
             opened: HashMap::new(),
             chains: HashMap::new(),
             single,
+            photos: false,
         }
     }
 
@@ -738,6 +745,12 @@ impl Drive {
             return Ok(&self.root().key);
         }
         Ok(&self.known_folder(link.parent.as_deref().ok_or(DATA)?)?.key)
+    }
+
+    /// Whether this is the Photos library, whose uploads carry photo
+    /// attributes.
+    pub(super) fn is_photos(&self) -> bool {
+        self.photos
     }
 
     pub(super) fn root(&self) -> &Folder {

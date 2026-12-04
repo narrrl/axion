@@ -51,6 +51,8 @@ export class Photos {
         this.albumTitle = h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Album" }));
     } else if (tab === "albums") {
       tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.createAlbum() }, icon("plus"), h("span", { text: "New album" })));
+    } else {
+      tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.pickUploads() }, icon("upload"), h("span", { class: "label-optional", text: "Upload" })));
     }
     this.toolbar = h("div", { class: "toolbar" });
     main.replaceChildren(
@@ -392,6 +394,43 @@ export class Photos {
     } catch (error) {
       toast(errorText(error), { kind: "error" });
     }
+  }
+
+  /// Uploads photos and videos into the library. Each one's capture time
+  /// is the file's modification time; a taken name gets a number.
+  pickUploads() {
+    const input = h("input", { type: "file", multiple: true, accept: "image/*,video/*", hidden: true });
+    input.addEventListener("change", () => {
+      this.upload([...input.files]);
+      input.remove();
+    });
+    document.body.append(input);
+    input.click();
+  }
+
+  upload(files) {
+    if (!files.length) return;
+    const taken = new Set((this.timeline?.items ?? []).map(item => item.name));
+    for (const file of files) {
+      let name = file.name;
+      for (let n = 1; taken.has(name); n++) {
+        const dot = file.name.lastIndexOf(".");
+        name = dot > 0 ? `${file.name.slice(0, dot)} (${n})${file.name.slice(dot)}` : `${file.name} (${n})`;
+      }
+      taken.add(name);
+      this.app.transfers.add({
+        name, size: file.size, kind: "upload", item: { name, mime: file.type },
+        run: (signal, onProgress) => this.call("upload", { file, name }, { signal, onProgress }),
+        onDone: () => {
+          clearTimeout(this.uploadTimer);
+          this.uploadTimer = setTimeout(() => {
+            if (this.app.route.name === "photos") this.refreshQuietly();
+            else this.timeline = null;
+          }, 600);
+        },
+      });
+    }
+    announce(files.length === 1 ? "Uploading 1 photo." : `Uploading ${files.length} photos.`);
   }
 
   /// Picks photos from the library to add to the open album.

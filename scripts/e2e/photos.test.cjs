@@ -73,6 +73,17 @@ test("Photos and Computers in Chromium", { timeout: 240_000 }, async t => {
   await page.getByRole("button", { name: "Albums" }).first().click();
   await page.getByText("2 photos", { exact: true }).waitFor();
 
+  // Upload a photo from the browser; the phone apps would see it too.
+  await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==", "base64");
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Upload", exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name: "upload.png", mimeType: "image/png", buffer: png });
+  await page.getByRole("button", { name: "Open upload.png" }).waitFor({ timeout: 20_000 });
+  assert.equal(await page.locator(".photo-tile").count(), 4);
+
   await page.locator('.nav-item[data-route="computers"]').click();
   await page.getByRole("button", { name: /Studio desktop/ }).click();
   await page.locator("#page-title").getByText("Studio desktop").waitFor();

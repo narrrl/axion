@@ -5,10 +5,12 @@
 //! during long uploads and downloads.
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use hmac::{Hmac, Mac};
 use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::api::{self, DATA, Error, NETWORK, Result, Session, array, component, field, value};
 use crate::crypto::{self, ContentKey, PrivateKey};
@@ -87,6 +89,9 @@ pub(super) struct Upload {
     size: u64,
     written: u64,
     modified: Option<String>,
+    /// For a photo: the parent's hash key and the capture time, sealed
+    /// into the revision's `Photo` block (SDK `PhotosAttributesDto`).
+    photo: Option<(Zeroizing<Vec<u8>>, i64)>,
 }
 
 impl Drive {
@@ -151,7 +156,21 @@ impl Drive {
                 (link, revision, node.key, content_key, true)
             }
         };
+        let photo = if self.is_photos() && spec.replace.is_none() {
+            let parent = match spec.folder.as_deref() {
+                Some(id) => self.known_folder(id)?,
+                None => self.folder(),
+            };
+            let captured = spec.modified.map_or_else(
+                || (js_sys::Date::now() / 1000.0) as i64,
+                |millis| millis / 1000,
+            );
+            Some((parent.hash_key.clone(), captured))
+        } else {
+            None
+        };
         let mut upload = Upload {
+            photo,
             volume: self.volume.clone(),
             volume_path: self.path(),
             link,
@@ -440,10 +459,19 @@ impl Upload {
         let xattr = self
             .key
             .encrypt_and_sign(signer, attrs.to_string().as_bytes(), false, true)?;
-        let seal = json!({
+        let sha1 = hex::encode(self.sha1.clone().finalize());
+        let mut seal = json!({
             "ManifestSignature": signer.sign_detached(&self.manifest)?,
             "SignatureAddress": writer.email(), "XAttr": xattr,
         });
+        if let Some((hash_key, captured)) = &self.photo {
+            let mut mac = Hmac::<Sha256>::new_from_slice(hash_key).map_err(|_| DATA)?;
+            mac.update(sha1.as_bytes());
+            seal["Photo"] = json!({
+                "CaptureTime": captured, "Tags": [],
+                "ContentHash": hex::encode(mac.finalize().into_bytes()),
+            });
+        }
         let path = revision_path(&self.volume_path, &self.link, &self.revision);
         writer.session.call("PUT", &path, Some(&seal)).await?;
         Ok(())
