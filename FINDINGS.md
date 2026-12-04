@@ -389,6 +389,13 @@ text on both backends, with these limits:
   copy avoids repeated OpenPGP S2K derivations during creation. The browser
   keeps the original key in memory and sends the locked copy through the
   same wire fields.
+- Each new file still costs about 400 ms of worker CPU before its first
+  request: locking the node key and its subkey runs rPGP's default S2K twice
+  (iterated and salted, count byte 224, 16 MiB of SHA-256 each). Uploads of
+  many small files are bound by this, not by the server, which answers the
+  whole create, block and commit sequence in about 30 ms. The node key
+  passphrase is 32 random bytes, so a far lower count would lose nothing,
+  but upstream clients use a high count and the browser keeps the default.
 
 ## Operator diagnostics
 

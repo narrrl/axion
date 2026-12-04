@@ -642,11 +642,16 @@ class App {
   }
 
   scheduleRefresh() {
+    // While a batch uploads, list at most every few seconds rather than
+    // after each file; each listing decrypts every name in the folder.
+    const busy = this.transfers.active;
+    if (busy && this.refreshTimer) return;
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = 0;
       if (this.route.name === "files" || (this.route.name === "shared" && this.isExplorer())) this.explorer.refresh();
       this.refreshAccount();
-    }, 600);
+    }, busy ? 3000 : 600);
   }
 
   /// Something changed on a watched volume, here or elsewhere: list again

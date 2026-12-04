@@ -53,7 +53,7 @@ export class Transfers {
       for (let job; (job = this.jobs.find(candidate => candidate.state === "queued"));) {
         job.state = "running";
         job.controller = new AbortController();
-        this.render();
+        this.update(job);
         try {
           job.result = await job.run(job.controller.signal, value => {
             job.progress = value;
@@ -68,7 +68,7 @@ export class Transfers {
           job.state = job.controller.signal.aborted ? "cancelled" : "failed";
           job.error = typeof error === "string" ? error : error?.message ?? String(error);
         }
-        this.render();
+        this.update(job);
       }
     } finally {
       this.running = false;
@@ -84,7 +84,7 @@ export class Transfers {
   cancel(job) {
     if (job.state === "queued") job.state = "cancelled";
     else job.controller?.abort("Cancelled.");
-    this.render();
+    if (job.state === "cancelled") this.update(job);
   }
 
   cancelAll() {
@@ -145,29 +145,53 @@ export class Transfers {
     }
   }
 
+  /// Redraws one job's row and the summary, not the whole list: a folder
+  /// of hundreds of files would otherwise rebuild every row per file.
+  update(job) {
+    if (!job.row?.isConnected || this.frame) return this.render();
+    const row = this.row(job);
+    job.row.replaceWith(row);
+    job.row = row;
+    this.renderJob(job);
+    this.renderSummary();
+  }
+
+  /// Redraws the panel on the next frame, once however many jobs changed.
   render() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.renderNow();
+    });
+  }
+
+  row(job) {
+    const text = {
+      queued: "Waiting", running: "", done: job.kind === "upload" ? "Uploaded" : "Saved",
+      failed: job.error ?? "Failed", cancelled: "Cancelled",
+    }[job.state];
+    const action = job.state === "queued" || job.state === "running"
+      ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Cancel ${job.name}`, onclick: () => this.cancel(job) }, icon("x", { size: 16 }))
+      : job.state === "failed" || job.state === "cancelled"
+        ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Retry ${job.name}`, onclick: () => this.retry(job) }, icon("refresh", { size: 16 }))
+        : h("span", { class: "transfer-done" }, icon("check", { size: 16 }));
+    return h("li", { class: `transfer ${job.state}` },
+      fileIcon(job.item ?? { name: job.name }, 18),
+      h("div", { class: "transfer-main" },
+        h("span", { class: "transfer-name", text: job.name, title: job.name }),
+        job.state === "running" ? h("div", { class: "progress thin" }, h("span")) : null,
+        h("span", { class: `transfer-status${job.state === "failed" ? " error" : ""}`, text })),
+      action);
+  }
+
+  renderNow() {
     this.panel.hidden = !this.jobs.length;
     this.panel.classList.toggle("collapsed", this.collapsed);
     this.toggle.setAttribute("aria-label", this.collapsed ? "Expand transfers" : "Collapse transfers");
     this.toggle.replaceChildren(icon(this.collapsed ? "chevron-up" : "chevron-down"));
     this.renderSummary();
     this.list.replaceChildren(...this.jobs.map(job => {
-      const text = {
-        queued: "Waiting", running: "", done: job.kind === "upload" ? "Uploaded" : "Saved",
-        failed: job.error ?? "Failed", cancelled: "Cancelled",
-      }[job.state];
-      const action = job.state === "queued" || job.state === "running"
-        ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Cancel ${job.name}`, onclick: () => this.cancel(job) }, icon("x", { size: 16 }))
-        : job.state === "failed" || job.state === "cancelled"
-          ? h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Retry ${job.name}`, onclick: () => this.retry(job) }, icon("refresh", { size: 16 }))
-          : h("span", { class: "transfer-done" }, icon("check", { size: 16 }));
-      job.row = h("li", { class: `transfer ${job.state}` },
-        fileIcon(job.item ?? { name: job.name }, 18),
-        h("div", { class: "transfer-main" },
-          h("span", { class: "transfer-name", text: job.name, title: job.name }),
-          job.state === "running" ? h("div", { class: "progress thin" }, h("span")) : null,
-          h("span", { class: `transfer-status${job.state === "failed" ? " error" : ""}`, text })),
-        action);
+      job.row = this.row(job);
       this.renderJob(job);
       return job.row;
     }));
