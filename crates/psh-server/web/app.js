@@ -1,4 +1,4 @@
-import { previewFile, previewType, previewProgress, chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
+import { fileIcon, previewFile, previewType, previewProgress, chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
 
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
@@ -12,6 +12,7 @@ let client;
 let working = false;
 let view = "files";
 let listing;
+let pendingItem;
 let query = "";
 let profile;
 let workerAvailable = false;
@@ -22,6 +23,8 @@ const sort = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 async function launchWorker() {
+  pendingItem = undefined;
+  show("destination", false);
   client?.terminate();
   workerAvailable = false;
   client = startWorker({
@@ -198,6 +201,33 @@ function icon(kind) {
   return element;
 }
 
+function chooseDestinationFolder(action, item) {
+  pendingItem = { action, id: item.id, originalName: item.name, parents: listing.crumbs.map(folder => folder.id) };
+  text("destination-label", `Choose a folder for “${item.name}”`);
+  text("paste-item", action === "move" ? "Move here" : "Copy here");
+  show("destination", true);
+  $("paste-item").focus();
+}
+
+$("cancel-destination").onclick = () => { pendingItem = undefined; show("destination", false); };
+$("paste-item").onclick = () => {
+  const item = pendingItem;
+  const sameFolder = item.parents.at(-1) === listing.id;
+  if (item.action === "move" && sameFolder) return notice("drive-error", "Choose another folder to move this item.");
+  openDialog({
+    title: item.action === "move" ? "Move item" : "Copy item",
+    description: `Destination: ${listing.crumbs.map(folder => folder.name).join(" / ")}`,
+    name: sameFolder ? "Copy of " + item.originalName : item.originalName,
+    submit: item.action === "move" ? "Move" : "Copy",
+    action: async () => {
+      await call(item.action, { ...item, name: $("dialog-name").value });
+      pendingItem = undefined;
+      show("destination", false);
+      await changed(item.action === "move" ? "Item moved." : "Item copied.");
+    },
+  });
+};
+
 function render() {
   if (!listing) return;
   text("page-title", listing.title);
@@ -255,7 +285,7 @@ function render() {
       opener = document.createElement("span");
       opener.className = "row-plain";
     }
-    opener.append(icon(item.folder ? "folder" : "file"), label);
+    opener.append(item.folder ? icon("folder") : fileIcon(name), label);
     if (item.link) {
       const badge = document.createElement("span");
       badge.className = "badge";
@@ -290,6 +320,10 @@ function render() {
     } else {
       if (!item.folder && item.name) option("Download", () => download(item));
       if (item.name) option(item.link ? "Public link" : "Create public link", () => linkDialog(item));
+      if (item.name) {
+        option("Move to…", () => chooseDestinationFolder("move", item));
+        option("Copy to…", () => chooseDestinationFolder("copy", item));
+      }
       option("Rename", () => nameDialog(item));
       option("Move to trash", () => confirmItem("remove", item), "danger");
     }
@@ -311,6 +345,7 @@ async function refreshListing(id) {
 
 function markView(next) {
   view = next;
+  show("destination", next === "files" && Boolean(pendingItem));
   document.querySelectorAll("[data-view]").forEach(button => {
     if (button.dataset.view === next) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");

@@ -310,7 +310,11 @@ impl Drive {
             return Err(DATA);
         }
         let signer = account.primary();
-        let (name, hash) = encrypted_name(parent, &signer.key, name)?;
+        let hash = name_hash(parent, name)?;
+        let name = parent
+            .key
+            .recover_message_session_key(&link.name)?
+            .encrypt_and_sign_text_to(&parent.key, &signer.key, name.as_bytes())?;
         let body = json!({
             "Name": name, "Hash": hash, "OriginalHash": link.name_hash, "NameSignatureEmail": signer.email,
         });
@@ -318,6 +322,89 @@ impl Drive {
         account
             .session
             .call("PUT", &path, Some(&body))
+            .await
+            .map_err(name_error)?;
+        Ok(())
+    }
+
+    /// Same-volume move and copy follow proton-drive-rs client::build_move_parts.
+    pub async fn relocate(&self, account: &mut Account, action: &str, data: &Value) -> Result<()> {
+        let id = field(data, "id")?;
+        let chain: Vec<String> = value(&data["parents"])?;
+        if chain.first() != Some(&self.root().id) {
+            return Err(STALE);
+        }
+        if self.folders.iter().any(|folder| folder.id == id) {
+            return Err(Error::Message("Choose a destination outside this folder."));
+        }
+        let mut ids = chain[1..].to_vec();
+        ids.push(id.into());
+        let entries = self.details(&mut account.session, &ids).await?;
+        let mut source = None;
+        for folder_id in &chain[1..] {
+            let parent = source.as_ref().unwrap_or(self.root());
+            let entry = entries.get(folder_id).ok_or(STALE)?;
+            let link: Link = value(&entry["Link"])?;
+            if link.parent.as_ref() != Some(&parent.id) || link.state != Some(1) {
+                return Err(STALE);
+            }
+            source = Some(Folder::open(entry, &parent.key, String::new())?);
+        }
+        let parent = source.as_ref().unwrap_or(self.root());
+        let raw = &entries.get(id).ok_or(STALE)?["Link"];
+        let link: Link = value(raw)?;
+        if link.parent.as_ref() != Some(&parent.id) || link.state != Some(1) {
+            return Err(STALE);
+        }
+        let current_name = link.name(&parent.key)?;
+        if current_name != field(data, "originalName")? {
+            return Err(STALE);
+        }
+        let destination = self.folder();
+        let name = field(data, "name")?;
+        let hash = name_hash(destination, name)?;
+        let signer = account.primary();
+        let encrypted = parent
+            .key
+            .recover_message_session_key(&link.name)?
+            .encrypt_and_sign_text_to(&destination.key, &signer.key, name.as_bytes())?;
+        let mut body = json!({"Name": encrypted, "Hash":hash, "NameSignatureEmail":signer.email,
+            "NodePassphrase":parent.key.rewrap_message_to(&link.node_passphrase,&destination.key)?});
+        if raw["SignatureEmail"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+        {
+            let plain = Zeroizing::new(parent.key.decrypt_armored_message(&link.node_passphrase)?);
+            body["NodePassphraseSignature"] = signer.key.sign_detached(&plain)?.into();
+            body["SignatureEmail"] = signer.email.clone().into();
+        }
+        let (method, path) = if action == "move" {
+            body["ParentLinkID"] = destination.id.clone().into();
+            body["OriginalHash"] = match link.name_hash {
+                Some(hash) => hash,
+                None => name_hash(parent, &current_name)?,
+            }
+            .into();
+            (
+                "PUT",
+                format!("{}/links/{}/move", self.path(), component(id)),
+            )
+        } else {
+            body["TargetVolumeID"] = self.volume.clone().into();
+            body["TargetParentLinkID"] = destination.id.clone().into();
+            (
+                "POST",
+                format!(
+                    "/drive/volumes/{}/links/{}/copy",
+                    component(&self.volume),
+                    component(id)
+                ),
+            )
+        };
+        account
+            .session
+            .call(method, &path, Some(&body))
             .await
             .map_err(name_error)?;
         Ok(())
@@ -437,6 +524,16 @@ pub(super) fn encrypted_name(
     signer: &PrivateKey,
     name: &str,
 ) -> Result<(String, String)> {
+    let hash = name_hash(parent, name)?;
+    Ok((
+        parent
+            .key
+            .encrypt_and_sign(signer, name.as_bytes(), true, false)?,
+        hash,
+    ))
+}
+
+fn name_hash(parent: &Folder, name: &str) -> Result<String> {
     if name.trim().is_empty()
         || name.len() > 255
         || matches!(name, "." | "..")
@@ -449,12 +546,7 @@ pub(super) fn encrypted_name(
     }
     let mut mac = Hmac::<Sha256>::new_from_slice(&parent.hash_key).map_err(|_| DATA)?;
     mac.update(name.as_bytes());
-    Ok((
-        parent
-            .key
-            .encrypt_and_sign(signer, name.as_bytes(), true, false)?,
-        hex::encode(mac.finalize().into_bytes()),
-    ))
+    Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
 pub(super) fn name_error(error: Error) -> Error {

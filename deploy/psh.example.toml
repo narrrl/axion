@@ -119,3 +119,13 @@ filter = "info,sqlx=warn,pgp=error"
 # drop_response = { rate = 0.01 } # handle the request, then break the response
 # storage = true                  # also on block uploads and downloads
 # seed = 42
+
+# Outbound account invitations. Mount a file containing the SMTP password
+# where the psh process can read it. Use tls = "implicit" for port 465.
+# [smtp]
+# host = "smtp.example.org"
+# port = 587
+# tls = "starttls"
+# from = "Drive <drive@example.org>"
+# username = "drive@example.org"
+# password_file = "/run/secrets/psh_smtp_password"

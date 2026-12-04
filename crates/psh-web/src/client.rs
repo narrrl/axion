@@ -255,6 +255,10 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "trash" => js_json(&drive.trash(account).await?),
+                    "move" | "copy" => {
+                        drive.relocate(account, command, &data).await?;
+                        Ok(JsValue::NULL)
+                    }
                     "mkdir" => {
                         drive.mkdir(account, field(&data, "name")?).await?;
                         Ok(JsValue::NULL)

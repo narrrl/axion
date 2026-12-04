@@ -152,3 +152,70 @@ With Compose, mount a host directory and run
 Backups hold the same end-to-end encrypted data as the server: names and
 contents stay encrypted, but account metadata, sizes and the session table
 do not. Store them as carefully as the server's disk.
+
+### Email an invitation
+
+Configure the external provider’s SMTP submission service in the configuration
+used by the CLI. IMAP reads an existing mailbox. The inbound LMTP listener
+and the outgoing SMTP settings operate independently.
+
+```toml
+[server]
+public_url = "https://drive.example.org"
+
+[smtp]
+host = "smtp.example.org"
+port = 587
+tls = "starttls"
+from = "Drive <drive@example.org>"
+username = "drive@example.org"
+password_file = "/run/secrets/psh_smtp_password"
+```
+
+With implicit TLS use port 465 and `tls = "implicit"`. Supply the provider’s
+SMTP credential or app password as the contents of the password file.
+For Docker Compose, mount the configuration and secret into the psh service,
+set `PSH_CONFIG` to the mounted TOML file and grant the container user read
+access. All settings also accept environment overrides such as
+`PSH_SMTP__HOST` and `PSH_SMTP__PASSWORD_FILE`.
+
+For example, this Compose override uses environment settings and a mounted
+secret, with the password stored in a private file outside the repository:
+
+```yaml
+services:
+  psh:
+    environment:
+      PSH_SMTP__HOST: smtp.example.org
+      PSH_SMTP__PORT: "587"
+      PSH_SMTP__TLS: starttls
+      PSH_SMTP__FROM: drive@example.org
+      PSH_SMTP__USERNAME: drive@example.org
+      PSH_SMTP__PASSWORD_FILE: /run/secrets/psh_smtp_password
+    secrets:
+      - psh_smtp_password
+secrets:
+  psh_smtp_password:
+    file: /path/on/host/to/smtp-password
+```
+
+Recreate the service with the override, then run:
+
+```sh
+docker compose exec -T psh psh invite create --email person@example.org --expires 24h
+```
+
+The command submits the one-time signup link over authenticated TLS.
+A delivery error revokes the newly created invite. SMTP acceptance confirms
+submission to the provider. Account password recovery additionally needs a
+verified recovery address and a way to unlock the user's encrypted keys.
+
+### Unlock through a loopback relay
+
+Leave the relay running, open `http://127.0.0.1:9464/admin/`, then paste
+the token into **Accounts → Operator token** and select **Unlock**. If the
+browser denies clipboard access, focus the field and use the standard paste
+shortcut. **Lock** reveals the field again. The relay terminal carries HTTP
+traffic and needs no keyboard input. Generate tokens in the running psh
+container with its active configuration and data volume. Each issuance
+replaces the preceding token.

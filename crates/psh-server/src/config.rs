@@ -23,6 +23,28 @@ pub struct Config {
     pub telemetry: TelemetryConfig,
     pub faults: FaultsConfig,
     pub mail: MailConfig,
+    pub smtp: Option<SmtpConfig>,
+}
+
+/// Outbound system mail. Only the path to the SMTP secret is configurable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub tls: SubmissionTls,
+    pub from: String,
+    pub username: String,
+    pub password_file: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubmissionTls {
+    #[default]
+    Starttls,
+    Implicit,
 }
 
 /// `[mail]`: receiving mail for the instance's addresses.
@@ -519,9 +541,12 @@ impl Config {
         }
         figment
             .merge(
-                // PSH_TEST_* configure the test suites, not the server.
+                // PSH_CONFIG selects the TOML file. PSH_TEST_* configures tests.
                 Env::prefixed("PSH_")
-                    .filter(|key| !key.as_str().to_ascii_lowercase().starts_with("test_"))
+                    .filter(|key| {
+                        let key = key.as_str().to_ascii_lowercase();
+                        key != "config" && !key.starts_with("test_")
+                    })
                     .split("__"),
             )
             .extract()

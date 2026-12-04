@@ -14,3 +14,5 @@ fi
 cargo build --locked --profile web --target wasm32-unknown-unknown -p psh-web
 "$wasm_bindgen" --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$output" \
     "$target_dir/wasm32-unknown-unknown/web/psh_web.wasm"
+mkdir -p "$output/pdfjs"
+tar -xzf vendor/pdfjs-dist-5.4.624.tar.gz -C "$output/pdfjs"

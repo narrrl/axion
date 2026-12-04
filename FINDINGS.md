@@ -418,3 +418,14 @@ a media decoder. Anonymous sessions lack the address-key lookup available
 to signed-in clients. Node-signed public revisions support the same early
 verification. Owner-address-signed public media uses the complete public
 download path with the SDK’s existing block checks.
+
+### Browser relocation and PDF rendering
+
+Moving or copying a shared Drive item must preserve its name and passphrase
+session keys. Existing public links carry those session keys. The browser
+uses the SDK’s passphrase packet rewrap and signs the destination name under
+the recovered name session key.
+
+A sandboxed iframe can disable the browser’s native PDF viewer. Rendering
+decrypted bytes with a same-origin PDF.js worker avoids the plugin restriction
+and lets the same document open from an account or a public share.

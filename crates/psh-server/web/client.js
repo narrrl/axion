@@ -212,6 +212,105 @@ async function playStream(call, item, media, type, signal, channel) {
   }
 }
 
+const fileMarks = {
+  image: ["Image", "▧"], audio: ["Audio", "♫"], video: ["Video", "▶"],
+  pdf: ["PDF", "PDF"], text: ["Text", "≡"], archive: ["Archive", "ZIP"],
+  sheet: ["Spreadsheet", "▦"], document: ["Document", "¶"], file: ["File", "◇"],
+};
+
+export function fileIcon(name) {
+  const extension = name?.split(".").pop()?.toLowerCase();
+  const mime = previewType(name || "");
+  let kind = mime?.split("/")[0] || "file";
+  if (mime === "application/pdf") kind = "pdf";
+  if (["zip", "7z", "gz", "tar", "rar"].includes(extension)) kind = "archive";
+  if (["xls", "xlsx", "ods", "csv"].includes(extension)) kind = "sheet";
+  if (["doc", "docx", "odt", "rtf"].includes(extension)) kind = "document";
+  const icon = document.createElement("span");
+  icon.className = `file-mark mark-${kind}`;
+  icon.title = fileMarks[kind][0];
+  icon.textContent = fileMarks[kind][1];
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
+async function readPdf(blob, content, status, signal) {
+  const pdfjs = await import("/web/pdfjs/build/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = "/web/pdfjs/build/pdf.worker.min.mjs";
+  const data = await blob.arrayBuffer();
+  signal.throwIfAborted();
+  const task = pdfjs.getDocument({ data, isEvalSupported: false, disableFontFace: true,
+    cMapUrl: "/web/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/web/pdfjs/standard_fonts/",
+    wasmUrl: "/web/pdfjs/wasm/" });
+  signal.addEventListener("abort", () => { task.destroy().catch(() => {}); }, { once: true });
+  const pdf = await task.promise;
+  signal.throwIfAborted();
+  const toolbar = document.createElement("div");
+  toolbar.className = "pdf-controls";
+  const label = document.createElement("span");
+  label.setAttribute("aria-live", "polite");
+  const canvas = document.createElement("canvas");
+  const sheet = document.createElement("div");
+  sheet.className = "pdf-sheet";
+  sheet.append(canvas);
+  const zoom = document.createElement("select");
+  zoom.setAttribute("aria-label", "Page zoom");
+  for (const [value, name] of [["1", "Fit width"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"]]) {
+    zoom.add(new Option(name, value));
+  }
+  zoom.onchange = () => draw();
+  const pageText = document.createElement("pre");
+  pageText.hidden = true;
+  let pageNumber = 1;
+  let textMode = false;
+  function control(label, action) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.onclick = action;
+    return button;
+  }
+  const previous = control("Previous", () => { pageNumber--; draw(); });
+  const next = control("Next", () => { pageNumber++; draw(); });
+  const toggle = control("Read text", () => { textMode = !textMode; draw(); });
+  toolbar.append(previous, label, next, zoom, toggle);
+  content.append(toolbar, sheet, pageText);
+  async function draw() {
+    previous.disabled = next.disabled = toggle.disabled = zoom.disabled = true;
+    try {
+      const page = await pdf.getPage(pageNumber);
+      signal.throwIfAborted();
+      label.textContent = `Page ${pageNumber} of ${pdf.numPages}`;
+      toggle.textContent = textMode ? "Show page" : "Read text";
+      sheet.hidden = textMode;
+      zoom.hidden = textMode;
+      pageText.hidden = !textMode;
+      if (textMode) {
+        const text = await page.getTextContent();
+        pageText.textContent = text.items.map(item => (item.str ?? "") + (item.hasEOL ? "\n" : " ")).join("") || "This page contains no selectable text.";
+      } else {
+        const unit = page.getViewport({ scale: 1 });
+        const factor = Number(zoom.value);
+        const cssWidth = Math.min(sheet.clientWidth, 840) * factor;
+        canvas.style.width = `min(${100 * factor}%, ${840 * factor}px)`;
+        const scale = Math.min(2 * cssWidth / unit.width, 4800 / Math.max(unit.width, unit.height));
+        const viewport = page.getViewport({ scale });
+        canvas.width = Math.max(1, Math.ceil(viewport.width));
+        canvas.height = Math.max(1, Math.ceil(viewport.height));
+        canvas.setAttribute("aria-label", label.textContent);
+        await page.render({ canvas, viewport }).promise;
+      }
+      page.cleanup();
+    } catch {
+      if (!signal.aborted) status.textContent = "Could not render this page. Use Download to open the original.";
+    } finally {
+      previous.disabled = pageNumber === 1;
+      next.disabled = pageNumber === pdf.numPages;
+      toggle.disabled = zoom.disabled = false;
+    }
+  }
+  await draw();
+}
+
 export async function previewFile(call, item, type, opener) {
   const dialog = document.createElement("dialog");
   dialog.className = "file-preview";
@@ -240,7 +339,11 @@ export async function previewFile(call, item, type, opener) {
     }
     content.replaceChildren();
   }
-  dialog.append(title, close, progress, status, content);
+  const header = document.createElement("header");
+  header.className = "preview-header";
+  header.append(fileIcon(item.name), title, close);
+  content.className = "preview-stage";
+  dialog.append(header, progress, status, content);
   document.body.append(dialog);
   dialog.showModal();
   close.focus();
@@ -284,20 +387,17 @@ export async function previewFile(call, item, type, opener) {
       save.href = url;
       save.download = item.name;
       save.textContent = "Download";
-      close.after(save);
+      close.before(save);
       if (kind === "text") {
         const pre = document.createElement("pre");
         const limit = 1024 * 1024;
         pre.textContent = await blob.slice(0, limit).text();
         if (blob.size > limit) status.textContent = "Showing the first 1 MiB.";
         content.append(pre);
+      } else if (type === "application/pdf") {
+        await readPdf(blob, content, status, signal);
       } else {
-        const node = media || document.createElement(kind === "image" ? "img" : "iframe");
-        if (node.tagName === "IFRAME") {
-          node.setAttribute("sandbox", "");
-          node.title = item.name;
-          status.textContent = "If the PDF viewer is unavailable, use Download.";
-        }
+        const node = media || document.createElement("img");
         if (kind === "image") node.alt = item.name;
         node.src = url;
         content.append(node);

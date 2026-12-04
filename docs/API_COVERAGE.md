@@ -310,7 +310,8 @@ Notes:
   from the request's host. Tokens are 19 characters of `[A-Z0-9]`.
   `GET /urls/{token}` serves the web client's link page, so the URL opens
   in a browser; the password after `#` never reaches the server (see
-  `docs/WEB.md`).
+  `docs/WEB.md`). With browser assets installed, `GET /web/pdfjs/*` serves
+  the viewer modules, fonts, character maps and image decoders for local PDF rendering.
 - The visitor's `urls/{token}/info` opens an SRP handshake on the link's
   verifier (`SRPSession` names it, five minutes); `auth` answers a
   session (`UID`, `AccessToken`, one hour, no refresh token) and the share

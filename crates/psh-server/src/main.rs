@@ -1,5 +1,7 @@
 //! `psh`: run the server and manage accounts.
 
+mod system_mail;
+
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
@@ -79,6 +81,9 @@ enum InviteCommand {
         /// How long the link stays valid, e.g. "7days" or "12h".
         #[arg(long, default_value = "7days")]
         expires: String,
+        /// Deliver the signup link through configured SMTP.
+        #[arg(long)]
+        email: Option<String>,
     },
     /// List invites, open and used.
     List,
@@ -386,25 +391,55 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
     let services = Services::open(&config).await?;
     let signup = &services.signup;
     match command {
-        InviteCommand::Create { quota, expires } => {
+        InviteCommand::Create {
+            quota,
+            expires,
+            email,
+        } => {
             let max_space = size::parse(quota.as_deref().unwrap_or(&config.instance.default_quota))
                 .map_err(anyhow::Error::msg)?;
             let ttl = humantime::parse_duration(&expires)
                 .with_context(|| format!("--expires {expires:?} is not a duration"))?;
-            let (invite, token) = signup.create_invite(max_space, ttl).await?;
+            let mail = email
+                .map(|recipient| {
+                    system_mail::Submission::new(
+                        config
+                            .smtp
+                            .as_ref()
+                            .context("Configure [smtp] before using --email")?,
+                        &recipient,
+                    )
+                })
+                .transpose()?;
             let base = config
                 .server
                 .public_url
                 .clone()
                 .unwrap_or_else(|| format!("https://{}/", config.instance.domain));
             let base = base.trim_end_matches('/');
-            eprintln!(
-                "Invite {} for {} until {}. The link is shown once:",
-                invite.id,
-                size::format(invite.max_space),
-                timestamp(invite.expires_at.0)
-            );
-            println!("{base}/signup#{}", token.as_str());
+            let (invite, token) = signup.create_invite(max_space, ttl).await?;
+            let url = format!("{base}/signup#{}", token.as_str());
+            if let Some(mail) = mail {
+                let sent = tokio::task::spawn_blocking(move || mail.send_invite(&url)).await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    signup
+                        .revoke(&invite.id)
+                        .await
+                        .context("Delivery failed and the new invite could not be revoked")?;
+                    bail!(
+                        "SMTP delivery failed. The new invite was revoked. Check SMTP credentials, TLS settings and sender permissions."
+                    );
+                }
+                println!("Invite {} submitted for delivery.", invite.id);
+            } else {
+                eprintln!(
+                    "Invite {} for {} until {}. The link is shown once:",
+                    invite.id,
+                    size::format(invite.max_space),
+                    timestamp(invite.expires_at.0)
+                );
+                println!("{url}");
+            }
         }
         InviteCommand::List => {
             let now = SystemClock.now();

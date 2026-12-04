@@ -372,3 +372,49 @@ async fn viewers_of_a_public_link_change_nothing() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_public_document_uses_the_instances_pdf_worker() {
+    let assets = tempfile::tempdir().unwrap();
+    let dir = assets.path();
+    std::fs::create_dir_all(dir.join("pdfjs/build")).unwrap();
+    for (name, bytes) in [
+        ("psh_web.js", ""),
+        ("psh_web_bg.wasm", ""),
+        (
+            "pdfjs/build/pdf.worker.min.mjs",
+            "export const fixture = true;",
+        ),
+    ] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let mut config = psh_server::config::Config::default();
+    config.server.web_assets = Some(dir.into());
+    let instance = Instance::start_with(config).await;
+    instance.create_user("reader", PASSWORD).await;
+    let owner = instance.drive("reader", PASSWORD).await;
+    let root = owner.get_my_files_folder().await.unwrap();
+    let file = owner
+        .upload_file(&root.uid, "notes.pdf", "application/pdf", b"%PDF-")
+        .await
+        .unwrap();
+    let share = owner
+        .create_public_link(&file, MemberRole::Viewer, None, None)
+        .await
+        .unwrap();
+    let url = share.url.unwrap();
+    let guest = ProtonDrivePublicLinkClient::open(instance.client_config(), &url, None)
+        .await
+        .unwrap();
+    assert_eq!(guest.download_file(&file).await.unwrap(), b"%PDF-");
+    let (origin, _) = url.split_once("/urls/").unwrap();
+    let (status, response) =
+        get_page(&format!("{origin}/web/pdfjs/build/pdf.worker.min.mjs")).await;
+    assert_eq!(status, 200);
+    assert!(response.ends_with("export const fixture = true;"));
+    assert!(
+        response
+            .to_lowercase()
+            .contains("content-type: application/javascript")
+    );
+}

@@ -1,7 +1,7 @@
 // A public link: /urls/{token}#{password}. The password in the fragment
 // never reaches the server; the worker uses it for the SRP handshake and
 // to unlock the shared item's keys.
-import { previewFile, previewType, previewProgress, chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
+import { fileIcon, previewFile, previewType, previewProgress, chooseDestination, download as save, modulusKey, startWorker } from "./client.js";
 
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
@@ -85,7 +85,7 @@ function render() {
       opener = document.createElement("span");
       opener.className = "row-plain";
     }
-    opener.append(icon, label);
+    opener.append(item.folder ? icon : fileIcon(name), label);
     row.insertCell().append(opener);
     row.insertCell().textContent = item.modified ? date.format(item.modified * 1000) : "—";
     const action = row.insertCell();

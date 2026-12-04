@@ -207,6 +207,27 @@ async function diagnostics() {
 }
 
 const tokenKey = "psh-operator-token";
+let operatorToken;
+try { operatorToken = sessionStorage.getItem(tokenKey); } catch { /* Storage may be disabled. */ }
+function rememberToken(value) {
+  operatorToken = value;
+  try {
+    if (value) sessionStorage.setItem(tokenKey, value);
+    else sessionStorage.removeItem(tokenKey);
+  } catch { /* The current page can still unlock. */ }
+}
+$("paste-token").onclick = async () => {
+  const input = $("token");
+  try {
+    const value = (await navigator.clipboard.readText()).trim();
+    if (!value) throw new Error();
+    input.value = value;
+    text("accounts-status", "Token pasted. Select Unlock.");
+  } catch {
+    text("accounts-status", "Paste into the focused field with Ctrl+V or Command+V.");
+  }
+  input.focus();
+};
 
 function parseSize(input) {
   const match = /^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)i?b?\s*$/i.exec(input);
@@ -219,14 +240,14 @@ async function operator(method, path, body) {
   const result = await fetch(path, {
     method,
     headers: {
-      Authorization: `Bearer ${sessionStorage.getItem(tokenKey) ?? ""}`,
+      Authorization: `Bearer ${operatorToken ?? ""}`,
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(10_000),
   });
   if (result.status === 401 || result.status === 403) {
-    sessionStorage.removeItem(tokenKey);
+    rememberToken(null);
     showAccounts(false);
   }
   if (!result.ok) throw new Error((await result.text()) || `HTTP ${result.status}`);
@@ -300,7 +321,7 @@ async function accounts() {
 
 $("unlock").addEventListener("submit", async event => {
   event.preventDefault();
-  sessionStorage.setItem(tokenKey, $("token").value.trim());
+  rememberToken($("token").value.trim());
   $("token").value = "";
   try {
     await accounts();
@@ -310,11 +331,11 @@ $("unlock").addEventListener("submit", async event => {
   }
 });
 $("lock").addEventListener("click", () => {
-  sessionStorage.removeItem(tokenKey);
+  rememberToken(null);
   showAccounts(false);
   text("accounts-status", "");
 });
-if (sessionStorage.getItem(tokenKey)) accounts().catch(error => text("accounts-status", error.message));
+if (operatorToken) accounts().catch(error => text("accounts-status", error.message));
 
 $("refresh").addEventListener("click", diagnostics);
 new ResizeObserver(draw).observe($("history"));

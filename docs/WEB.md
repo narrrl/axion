@@ -59,7 +59,7 @@ Raster images, PDFs and text open after download. Text previews show up to
 1 MiB. Audio and video use native browser controls. Supported WebM and
 fragmented MP4 files can play while downloading. Other playable formats open
 after the full transfer. Owner-signed public media also waits for the full
-transfer. PDF display depends on the browser’s sandboxed viewer. The item’s
+transfer. PDF pages render locally with PDF.js and include page navigation and a text view. The item’s
 Download action is always available.
 
 To run the Chromium streaming regression test, build the debug server and
@@ -184,3 +184,11 @@ alongside them. Browser adjustments use rPGP's Wasm feature, a browser clock
 fallback, zeroizing passphrase buffers, and in-memory reuse of newly generated
 keys. The local subset can be removed
 when the SDK has an independent browser-compatible crypto crate or transport.
+
+### Move and copy
+
+In My files, open an item's actions and choose **Move to…** or **Copy to…**.
+Navigate to the destination using folders and breadcrumbs, select **Move here**
+or **Copy here**, and confirm the name. Copies include folder descendants.
+The client rewraps the name and node passphrase locally and submits the
+existing Drive mutation. File content stays on the server.

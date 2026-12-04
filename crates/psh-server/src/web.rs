@@ -13,12 +13,13 @@ use sha2::{Digest, Sha256};
 
 const CSP: &str = concat!(
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; ",
-    "img-src 'self' blob:; media-src blob:; frame-src blob:; connect-src 'self'; worker-src 'self'; ",
+    "img-src 'self' blob:; media-src blob:; connect-src 'self'; worker-src 'self'; ",
     "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 );
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Assets {
+    pdf_assets: Option<std::path::PathBuf>,
     bindings: Option<Bytes>,
     wasm: Option<CachedWasm>,
 }
@@ -75,6 +76,7 @@ impl Assets {
                 .with_context(|| format!("reading web asset {}", path.display()))
         };
         Ok(Self {
+            pdf_assets: Some(path.join("pdfjs")),
             bindings: Some(read("psh_web.js")?),
             wasm: Some(CachedWasm::new(read("psh_web_bg.wasm")?)),
         })
@@ -83,7 +85,11 @@ impl Assets {
 
 pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
     let signer = modulus_signer.map(|key| Bytes::copy_from_slice(key.as_bytes()));
-    Router::new()
+    let mut router = Router::new();
+    if let Some(path) = assets.pdf_assets {
+        router = router.nest_service("/web/pdfjs", tower_http::services::ServeDir::new(path));
+    }
+    router
         .route("/", get(|| async { Redirect::temporary("/web/") }))
         .route("/web", get(|| async { Redirect::temporary("/web/") }))
         .route(

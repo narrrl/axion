@@ -12,6 +12,7 @@ use bytes::Bytes;
 use pgp::armor::Dearmor;
 use pgp::composed::{MessageBuilder, PlainSessionKey, RawSessionKey};
 use pgp::crypto::aead::{AeadAlgorithm, ChunkSize};
+use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{
     Packet, PacketParser, PacketTrait, PublicKeyEncryptedSessionKey, SymEncryptedProtectedData,
@@ -157,6 +158,44 @@ impl ContentKey {
             .map_err(|e| CryptoError::Encrypt(format!("armored message is not utf8: {e}")))
     }
 
+    pub fn encrypt_and_sign_text_to(
+        &self,
+        recipient: &PrivateKey,
+        signer: &PrivateKey,
+        data: &[u8],
+    ) -> Result<String, CryptoError> {
+        let mut rng = rand_08::thread_rng();
+
+        // Build a signed (but unencrypted) *text* message — one-pass signature,
+        // text literal, then the signature packet — then seal it under this
+        // session key (as [`encrypt_thumbnail`](Self::encrypt_thumbnail) does).
+        let mut builder = MessageBuilder::from_bytes(bytes::Bytes::new(), data.to_vec());
+        builder.sign_text();
+        builder.sign(
+            &signer.key().primary_key,
+            signer.password(),
+            HashAlgorithm::Sha256,
+        );
+        let inner = builder
+            .to_vec(&mut rng)
+            .map_err(|e| CryptoError::Encrypt(format!("sign name: {e}")))?;
+
+        let mut message = self.to_packet(recipient)?;
+        message.extend_from_slice(&self.seal_seipd(&inner)?);
+
+        let mut out = Vec::new();
+        pgp::armor::write(
+            &RawPackets(&message),
+            pgp::armor::BlockType::Message,
+            &mut out,
+            None,
+            true,
+        )
+        .map_err(|e| CryptoError::Encrypt(format!("armor message: {e}")))?;
+        String::from_utf8(out)
+            .map_err(|e| CryptoError::Encrypt(format!("armored message is not utf8: {e}")))
+    }
+
     /// Encrypt this session key under a password as a v4 SKESK packet, the
     /// public link's `SharePassphraseKeyPacket`. The S2K parameters travel in
     /// the packet.
@@ -272,6 +311,41 @@ impl PrivateKey {
         self.decrypt_content_key(&raw)
     }
 
+    pub fn rewrap_message_to(
+        &self,
+        armored_message: &str,
+        destination: &PrivateKey,
+    ) -> Result<String, CryptoError> {
+        // De-armor the message to raw packet bytes (PKESK followed by SEIPD).
+        let mut raw = Vec::new();
+        let mut dearmor = Dearmor::new(Cursor::new(armored_message.as_bytes()));
+        std::io::Read::read_to_end(&mut dearmor, &mut raw)
+            .map_err(|e| CryptoError::Parse(format!("de-armor message: {e}")))?;
+
+        // Recover the session key from the leading PKESK (decrypt_content_key
+        // reads only that packet) and serialize the original SEIPD body to
+        // preserve the ciphertext — and thus the plaintext and its signature.
+        let session = self.decrypt_content_key(&raw)?;
+        let body = serialize_seipd(&raw)?;
+
+        // Re-encrypt the session key to the destination and reattach the body.
+        let mut message = session.to_packet(destination)?;
+        message.extend_from_slice(&body);
+
+        // Re-armor as a PGP MESSAGE block.
+        let mut out = Vec::new();
+        pgp::armor::write(
+            &RawPackets(&message),
+            pgp::armor::BlockType::Message,
+            &mut out,
+            None,
+            true,
+        )
+        .map_err(|e| CryptoError::Encrypt(format!("armor message: {e}")))?;
+        String::from_utf8(out)
+            .map_err(|e| CryptoError::Encrypt(format!("armored message is not utf8: {e}")))
+    }
+
     /// Decrypt a content-key packet — a bare PKESK addressed to this node key.
     ///
     /// Mirrors C# `nodeKey.DecryptSessionKey(contentKeyPacket.Span)`. The PKESK
@@ -372,5 +446,21 @@ impl RecipientOp for ContentKeyPacketV6Op<'_> {
         let mut rng = rand_08::thread_rng();
         let session_key = RawSessionKey::from(self.key);
         PublicKeyEncryptedSessionKey::from_session_key_v6(&mut rng, &session_key, pubkey)
+    }
+}
+
+fn serialize_seipd(raw: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let mut parser = PacketParser::new(Cursor::new(raw));
+    loop {
+        let packet = parser
+            .next()
+            .ok_or_else(|| CryptoError::Parse("message has no SEIPD packet".into()))?
+            .map_err(|e| CryptoError::Parse(format!("message packet: {e}")))?;
+        if let Packet::SymEncryptedProtectedData(data) = packet {
+            let mut out = Vec::new();
+            data.to_writer_with_header(&mut out)
+                .map_err(|e| CryptoError::Encrypt(format!("serialize seipd: {e}")))?;
+            return Ok(out);
+        }
     }
 }
