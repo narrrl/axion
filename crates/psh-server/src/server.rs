@@ -35,6 +35,8 @@ use crate::config::Config;
 const PURGE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How often payloads of deleted blocks are removed from the blob store.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// How long operator audit entries are kept.
+const AUDIT_RETENTION: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 
 /// Services over one store.
 #[derive(Debug, Clone)]
@@ -62,7 +64,9 @@ pub struct Services {
     pub moduli: psh_srp::Moduli,
     /// Whether the metrics listener also serves `/faults`.
     fault_control: bool,
-    dashboard: bool,
+    /// The last runs of background jobs, for the dashboard.
+    pub jobs: crate::jobs::JobBoard,
+    dashboard_setup: Arc<crate::dashboard::Setup>,
     /// The operator token's hash file, for dashboard account actions.
     admin_token: Arc<std::path::PathBuf>,
     started: std::time::Instant,
@@ -98,6 +102,10 @@ impl Services {
             .await?
             .try_into()
             .map_err(|_| anyhow::anyhow!("instance_meta.storage_token_key is corrupt"))?;
+        let blob_label = match &config.storage.s3 {
+            Some(s3) => format!("S3 bucket {}", s3.bucket),
+            None => format!("filesystem {}", config.blocks_path().display()),
+        };
         let blobs: Arc<dyn psh_domain::ports::BlobStore> = match &config.storage.s3 {
             Some(s3) => {
                 let blobs = psh_blobs::ObjectBlobs::s3(&s3.settings())?;
@@ -130,6 +138,29 @@ impl Services {
             Arc::new(SystemClock),
         );
 
+        let default_quota = crate::size::parse(&config.instance.default_quota)
+            .map_err(|error| anyhow::anyhow!("instance.default_quota: {error}"))?;
+        let invite_base = config
+            .server
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("https://{}/", config.instance.domain))
+            .trim_end_matches('/')
+            .to_owned();
+        let dashboard_setup = Arc::new(crate::dashboard::Setup {
+            config: format!("{config:#?}"),
+            invite_base,
+            default_quota,
+            domain: config.instance.domain.clone(),
+            smtp: config.smtp.clone(),
+            blobs: blob_label,
+            database: config.database_label(),
+            lmtp: config.mail.lmtp_listen.map(|addr| addr.to_string()),
+            public_url: config.server.public_url.clone(),
+            local_dashboard: config.metrics.dashboard,
+            public_dashboard: config.metrics.dashboard_public,
+        });
+
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
         let drive = DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock));
@@ -141,6 +172,13 @@ impl Services {
             blobs.clone(),
             StorageTokens::new(storage_key),
             Arc::new(SystemClock),
+        );
+        let signup = SignupService::new(
+            shared.clone(),
+            Arc::new(SystemClock),
+            moduli.clone(),
+            config.instance.domain.clone(),
+            throttle.clone(),
         );
         Ok(Self {
             public_links: PublicLinkService::new(
@@ -191,18 +229,13 @@ impl Services {
                 Arc::new(SystemClock),
             )
             .with_max_size(config.mail.max_message_size()?),
-            signup: SignupService::new(
-                shared.clone(),
-                Arc::new(SystemClock),
-                moduli.clone(),
-                config.instance.domain.clone(),
-                throttle.clone(),
-            ),
+            signup: signup.clone(),
             diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
             metrics: Metrics::default(),
             faults,
             fault_control: config.metrics.fault_control,
-            dashboard: config.metrics.dashboard,
+            jobs: crate::jobs::JobBoard::default(),
+            dashboard_setup,
             admin_token: Arc::new(crate::admin_token::path(&config.storage.data_dir)),
             started: std::time::Instant::now(),
             web: crate::web::Assets::load(config.server.web_assets.as_deref())?,
@@ -215,7 +248,7 @@ impl Services {
                 .with_throttle(throttle),
             moduli,
             accounts: AccountService::new(shared.clone()),
-            admin: AdminService::new(shared, arc, Arc::new(SystemClock)),
+            admin: AdminService::new(shared, arc, Arc::new(SystemClock)).with_signup(signup),
             store,
         })
     }
@@ -226,8 +259,23 @@ impl Services {
         crate::admin_token::issue(&self.admin_token)
     }
 
+    fn dashboard(&self) -> crate::dashboard::Dashboard {
+        crate::dashboard::Dashboard {
+            metrics: self.metrics.clone(),
+            diagnostics: self.diagnostics.clone(),
+            admin: self.admin.acting_as("dashboard"),
+            faults: self.faults.clone(),
+            started: self.started,
+            token: self.admin_token.clone(),
+            store: self.store.clone(),
+            jobs: self.jobs.clone(),
+            setup: self.dashboard_setup.clone(),
+            mount: crate::dashboard::Mount::Local,
+        }
+    }
+
     pub fn router(&self) -> axum::Router {
-        psh_api::router(AppState {
+        let router = psh_api::router(AppState {
             auth: self.auth.clone(),
             accounts: self.accounts.clone(),
             drive: self.drive.clone(),
@@ -251,7 +299,15 @@ impl Services {
         .merge(crate::web::routes(
             self.web.clone(),
             self.moduli.current().signer(),
-        ))
+        ));
+        if self.dashboard_setup.public_dashboard {
+            router.merge(crate::dashboard::routes(
+                self.dashboard(),
+                crate::dashboard::Mount::Public,
+            ))
+        } else {
+            router
+        }
     }
 
     /// `/metrics`, and `/faults` if `metrics.fault_control` is on, for the
@@ -267,15 +323,11 @@ impl Services {
         } else {
             router
         };
-        if self.dashboard {
-            router.merge(crate::dashboard::routes(crate::dashboard::Dashboard {
-                metrics: self.metrics.clone(),
-                diagnostics: self.diagnostics.clone(),
-                admin: self.admin.clone(),
-                faults: self.faults.clone(),
-                started: self.started,
-                token: self.admin_token.clone(),
-            }))
+        if self.dashboard_setup.local_dashboard {
+            router.merge(crate::dashboard::routes(
+                self.dashboard(),
+                crate::dashboard::Mount::Local,
+            ))
         } else {
             router
         }
@@ -317,6 +369,8 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
 
     let purger = services.auth.clone();
     let visitors = services.public_links.clone();
+    let audit = services.admin.clone();
+    let jobs = services.jobs.clone();
     let events = services.drive.clone();
     let retention = services.event_retention;
     let mut purge_stopped = stopped.clone();
@@ -329,21 +383,33 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
                         Ok(n) => visitors.purge_expired().await.map(|m| n + m),
                         Err(error) => Err(error),
                     };
-                    match purged {
+                    match &purged {
                         Ok(0) => {}
                         Ok(n) => tracing::debug!(rows = n, "purged expired sessions"),
                         Err(error) => tracing::warn!(%error, "purging expired sessions failed"),
                     }
+                    jobs.record("session_purge", purged.ok());
+                    let mut pruned = Some(0);
                     loop {
                         match events.prune_events(retention).await {
                             Ok(0) => break,
-                            Ok(n) => tracing::debug!(events = n, "deleted old events"),
+                            Ok(n) => {
+                                tracing::debug!(events = n, "deleted old events");
+                                pruned = pruned.map(|total| total + n);
+                            }
                             Err(error) => {
                                 tracing::warn!(%error, "deleting old events failed");
+                                pruned = None;
                                 break;
                             }
                         }
                     }
+                    jobs.record("event_prune", pruned);
+                    let audit_pruned = audit.prune_audit(AUDIT_RETENTION).await;
+                    if let Err(error) = &audit_pruned {
+                        tracing::warn!(%error, "deleting old audit entries failed");
+                    }
+                    jobs.record("audit_prune", audit_pruned.ok());
                 },
                 _ = purge_stopped.changed() => break,
             }
@@ -351,20 +417,29 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
     });
 
     let sweeper = services.files.clone();
+    let sweep_jobs = services.jobs.clone();
     let mut sweep_stopped = stopped.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             tokio::select! {
-                _ = tick.tick() => loop {
-                    match sweeper.sweep_orphans().await {
-                        Ok(0) => break,
-                        Ok(n) => tracing::debug!(blocks = n, "deleted orphaned block payloads"),
-                        Err(error) => {
-                            tracing::warn!(%error, "deleting orphaned block payloads failed");
-                            break;
+                _ = tick.tick() => {
+                    let mut swept = Some(0);
+                    loop {
+                        match sweeper.sweep_orphans().await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                tracing::debug!(blocks = n, "deleted orphaned block payloads");
+                                swept = swept.map(|total| total + n as u64);
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "deleting orphaned block payloads failed");
+                                swept = None;
+                                break;
+                            }
                         }
                     }
+                    sweep_jobs.record("block_sweep", swept);
                 },
                 _ = sweep_stopped.changed() => break,
             }
@@ -399,7 +474,7 @@ pub async fn spawn_lmtp(
 /// Serve `/metrics` on its own listener until [`Running::stop`]. Keep it off
 /// the public API port: it describes the whole instance.
 pub async fn spawn_metrics(services: &Services, listen: SocketAddr) -> std::io::Result<Running> {
-    if services.dashboard && !listen.ip().is_loopback() {
+    if services.dashboard_setup.local_dashboard && !listen.ip().is_loopback() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "metrics.dashboard requires a loopback metrics.listen address",

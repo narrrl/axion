@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use psh_domain::Error;
 use psh_domain::ids::{HandshakeId, SessionUid};
-use psh_domain::model::{Handshake, Invite, PasswordChange, Session, SrpCredential};
-use psh_domain::ports::{AccountStore, SessionStore};
+use psh_domain::model::{AuditEntry, Handshake, Invite, PasswordChange, Session, SrpCredential};
+use psh_domain::ports::{AccountStore, AuditStore, SessionStore};
 use psh_domain::secret::TokenHash;
 use psh_domain::testing::test_account;
 use psh_domain::time::UnixTime;
@@ -332,4 +332,57 @@ async fn instance_secrets_are_created_once() {
     let second = store.instance_secret("k", || vec![2]).await.unwrap();
     assert_eq!(first, vec![1]);
     assert_eq!(second, vec![1]);
+}
+
+#[tokio::test]
+async fn audit_entries_page_newest_first_and_prune_by_age() {
+    let store = store().await;
+    for (at, action) in [
+        (10, "account.create"),
+        (20, "account.quota"),
+        (30, "invite.create"),
+    ] {
+        store
+            .append_audit(&AuditEntry {
+                id: 0,
+                at: UnixTime(at),
+                actor: "cli".into(),
+                action: action.into(),
+                target: Some("alice".into()),
+                outcome: "ok".into(),
+            })
+            .await
+            .unwrap();
+    }
+    let all = store.audit(None, 10).await.unwrap();
+    let actions: Vec<&str> = all.iter().map(|entry| entry.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        ["invite.create", "account.quota", "account.create"]
+    );
+    let older = store.audit(Some(all[0].id), 1).await.unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].action, "account.quota");
+    assert_eq!(store.prune_audit(UnixTime(20)).await.unwrap(), 1);
+    assert_eq!(store.audit(None, 10).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn user_sessions_lists_live_sessions_most_recent_first() {
+    let store = store().await;
+    let account = test_account("alice", b"pw");
+    store.create_account(&account).await.unwrap();
+    let user = &account.user.id;
+    let now = UnixTime(1_000);
+    let mut older = session(user, now);
+    older.last_seen_at = UnixTime(900);
+    let newer = session(user, now);
+    let mut expired = session(user, now);
+    expired.refresh_expires_at = UnixTime(999);
+    for s in [&older, &newer, &expired] {
+        store.insert_session(s).await.unwrap();
+    }
+    let live = store.user_sessions(user, now).await.unwrap();
+    let uids: Vec<_> = live.iter().map(|s| s.uid.clone()).collect();
+    assert_eq!(uids, [newer.uid, older.uid]);
 }

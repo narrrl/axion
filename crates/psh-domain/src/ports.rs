@@ -30,7 +30,8 @@ use crate::model::sharing::{
     ExternalInvitation, Invitation, Member, NewShare, OwnShare, Role, ShareKeyPackets,
 };
 use crate::model::{
-    Address, AddressKey, Handshake, Invite, NewAccount, PasswordChange, Session, User, UserKey,
+    Address, AddressKey, AuditEntry, Handshake, Invite, NewAccount, PasswordChange, Session, User,
+    UserKey,
 };
 use crate::secret::TokenHash;
 use crate::time::UnixTime;
@@ -126,6 +127,10 @@ pub trait SessionStore: Send + Sync {
     async fn delete_session(&self, uid: &SessionUid) -> Result<()>;
 
     async fn delete_user_sessions(&self, user: &UserId) -> Result<u64>;
+
+    /// The user's sessions whose refresh token is still valid at `now`,
+    /// most recently seen first.
+    async fn user_sessions(&self, user: &UserId, now: UnixTime) -> Result<Vec<Session>>;
 
     /// Drop expired sessions and handshakes. Returns how many rows went.
     async fn purge_expired(&self, now: UnixTime) -> Result<u64>;
@@ -414,10 +419,23 @@ impl std::fmt::Debug for dyn BlobStore {
     }
 }
 
-/// The account and session ports, as one object.
-pub trait Store: AccountStore + SessionStore {}
+/// The operator audit log. Entries are only appended and pruned by age.
+#[async_trait]
+pub trait AuditStore: Send + Sync {
+    async fn append_audit(&self, entry: &AuditEntry) -> Result<()>;
 
-impl<T: AccountStore + SessionStore> Store for T {}
+    /// Up to `limit` entries with an ID below `before` (all when `None`),
+    /// newest first.
+    async fn audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<AuditEntry>>;
+
+    /// Delete entries older than `cutoff`. Returns how many went.
+    async fn prune_audit(&self, cutoff: UnixTime) -> Result<u64>;
+}
+
+/// The account, session and audit ports, as one object.
+pub trait Store: AccountStore + SessionStore + AuditStore {}
+
+impl<T: AccountStore + SessionStore + AuditStore> Store for T {}
 
 impl std::fmt::Debug for dyn DriveStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

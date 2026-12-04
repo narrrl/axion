@@ -353,6 +353,7 @@ Notes:
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
 | `GET admin/`, `GET admin/traffic`, `GET admin/diagnostics` (opt-in loopback metrics listener) | ✅ |
+| Operator routes under `admin/` (token): accounts, sessions, invites, audit log, health, configuration; also on the API listener with `metrics.dashboard_public` | ✅ |
 | `GET`/`PUT`/`DELETE faults` (metrics listener, `metrics.fault_control` only) | ✅ |
 
 Notes:

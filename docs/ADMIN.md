@@ -10,43 +10,70 @@ listen = "127.0.0.1:9464"
 dashboard = true
 ```
 
-Open `http://127.0.0.1:9464/admin/` directly in your browser. The dashboard
-listens on loopback and accepts loopback Host values. It shows
-instance-wide traffic and storage, and, once unlocked with the operator
-token, lists accounts and changes them. For a remote native deployment,
-forward the port over SSH with `ssh -N -L 9464:127.0.0.1:9464 host`.
-Container deployments need access to the listener in the container's network
-namespace. The default Compose configuration exposes the public Drive port
-through Caddy. It provides shell access for the operator commands below.
+Open `http://127.0.0.1:9464/admin/` in your browser. The dashboard listens
+on loopback and accepts only loopback Host values. For a remote native
+deployment, forward the port over SSH with
+`ssh -N -L 9464:127.0.0.1:9464 host`.
 
-- **Live traffic** samples every five seconds while the page is open. It
-  reports request rate, average time to response headers, HTTP 5xx share, and
-  traffic measured from available Content-Length headers. The two-minute
-  chart starts collecting when the page opens. Pause freezes the sample. Resume
-  fetches a fresh baseline.
-- **API routes** shows cumulative requests, bucketed p95 response latency,
-  and HTTP 5xx counts per route template since startup. A p95 beyond the last
-  histogram bucket appears as `> 10 s`. Filter by route or 5xx and sort by
-  request count, latency or errors. Filters apply only to the route table.
-- **System snapshot** shows the database version, schema, sessions, pending
-  blob cleanup, and aggregate account quotas. Refresh runs a new database
-  snapshot. Download saves the redacted snapshot as JSON. These reads use
-  the database counters and skip object-store enumeration.
+Everything except the overview's traffic and counters needs the operator
+token. Run `psh admin token` on the server and paste the token into the
+page. The tab keeps it until it closes or you select **Lock**.
 
-- **Accounts** needs the operator token. Run `psh admin token` on the server
-  and paste the token into the page; the tab keeps it until it closes or you
-  press Lock. The table lists each account's usage, quota and status.
-  **Set quota** takes sizes such as `100GiB` or `0`. **Disable** blocks
-  sign-in and ends every session; **Enable** lifts that. **Sign out** ends
-  every session but leaves the account usable.
+### On the API port
+
+Containers usually expose only the Drive port. To reach the dashboard
+there, turn on:
+
+```toml
+[metrics]
+dashboard_public = true
+```
+
+The dashboard is then also served at `https://drive.example.org/admin/`.
+On that port every route, traffic and counters included, needs the operator
+token. The token travels in an `Authorization` header, which other sites
+cannot make a browser send, and cross-site requests are refused. Serve the
+API over HTTPS before turning this on, and treat the token like a root
+password. The option is off by default.
+
+### Sections
+
+- **Overview** samples live traffic every five seconds: request rate,
+  average time to response headers, the share of HTTP 5xx answers, and
+  traffic from `Content-Length` headers. The chart covers the last two
+  minutes and starts when the page opens. **API routes** lists requests,
+  bucketed p95 latency and 5xx counts per route template since startup.
+  **Health** shows whether the database answers and how fast, the block
+  storage, outbound email, mail intake, and the last run of each background
+  job. **System snapshot** shows database counters and aggregate quotas;
+  **Download** saves it as JSON.
+- **Accounts** lists every account with its usage, quota and status. Search
+  by name or address, filter by status, and sort by name, usage or age.
+  Select an account for its details: signed-in sessions, which you can end
+  one at a time, and every action. **Change quota** takes sizes such as
+  `100GiB` or `0`. **Disable** blocks sign-in and ends every session.
+  **Sign out everywhere** ends every session but leaves the account usable.
+  **Remove two-factor** helps someone who lost their authenticator; verify
+  who is asking first. **Delete** removes the account and everything it
+  owns, and asks for the username again.
+- **Invites** makes sign-up links like `psh invite create` (see
+  [Invites](#invites)), with a quota and an expiry of up to 90 days. The
+  link is shown once. With `[smtp]` configured, the dashboard can email it
+  instead (see [Email an invitation](#email-an-invitation)). Open invites
+  can be revoked, and used or expired ones removed from the list.
+- **Audit log** records every account and invite change made from the
+  dashboard or the `psh` command: when, what, which account or invite, who
+  (dashboard or command) and whether it worked. It never holds tokens,
+  passwords, keys or file names. Entries are kept for 400 days. **Export
+  CSV** downloads the log.
+- **Configuration** shows the effective configuration with passwords, keys
+  and database URLs redacted, as `psh config` prints it.
 
 The operator token is stored only as a SHA-256 hash in `admin-token` in the
 data directory. Running `psh admin token` again replaces it, and the running
 server accepts only the new token from then on. `psh admin revoke` deletes
-it and turns the account actions off. Without a token the actions answer
-`403`, so a dashboard that is only watched never needs one. Every action
-still requires a loopback Host and a same-origin request, so another site
-open in the same browser cannot reach them.
+it and turns the protected routes off; they then answer `403`, so a
+dashboard that is only watched never needs a token.
 
 The dashboard is opt-in. Prometheus continues to scrape `/metrics` for
 long-term history, and configured OpenTelemetry exporters can capture traces.
@@ -69,95 +96,14 @@ password, then signs in and creates the photos volume. The address is
 invite stays in the list with the account it made; `revoke` removes it, or
 closes an open one. Wrong tokens count toward the same throttle as wrong
 passwords. Links use `server.public_url`, or `https://<instance.domain>/`
-when it is unset.
+when it is unset. The dashboard's **Invites** section does the same.
 
-## Receiving mail
+## Email an invitation
 
-The server stores mail for its addresses (`<username>@<instance.domain>`),
-encrypted to each recipient on arrival. It does not talk to the internet
-itself: run a mail transfer agent such as Postfix or Stalwart for the
-domain (MX record, TLS, spam filtering) and have it deliver over LMTP.
-
-```toml
-[mail]
-lmtp_listen = "127.0.0.1:2424"   # only the transfer agent may reach this
-max_message_size = "32 MiB"
-```
-
-Postfix, for example:
-
-```
-virtual_mailbox_domains = drive.example.org
-virtual_transport = lmtp:inet:127.0.0.1:2424
-```
-
-Unknown recipients are refused before the message is sent, a full account
-answers `552 5.2.2`, and the agent bounces or retries as usual. Mail
-counts against the account's quota. Apps read it through `x/v1/mail`.
-
-## Accounts and quotas
-
-```sh
-psh user list
-psh user quota alice "100 GiB"
-psh diagnose --output report.json
-```
-
-Quota changes affect the next upload reservation. Lowering a quota below
-current use preserves the account's data and blocks additional reservations
-until usage drops or the quota goes up. Set `0 B` to block new storage.
-`psh user list` shows each account's usage and limit. The dashboard totals
-include disabled accounts and use encrypted storage accounting. Totals
-saturate at the maximum signed 64-bit byte count.
-
-`psh diagnose` includes the database counters, redacted configuration, and a
-physical inventory of the blob backend. Run it explicitly when you need that
-inventory. Account creation, login controls, session revocation, and TOTP
-enrollment are available through `psh user --help`; quota, disabling and
-signing out are also on the dashboard. For Compose, run these
-commands with `docker compose -f deploy/compose.yaml exec psh psh` in place
-of `psh`.
-
-## Backup and restore
-
-```sh
-psh backup /srv/backups/psh
-psh restore /srv/backups/psh      # into an empty data_dir, server stopped
-```
-
-`psh backup` writes `psh.sqlite`, a consistent snapshot taken with SQLite's
-`VACUUM INTO`, then copies `blocks/`, then writes `backup.json`. The server
-may keep running. Blocks never change once written, so backing up into the
-same directory again copies only new blocks; blocks deleted since an earlier
-backup stay in the directory, which is harmless. To keep several
-generations, back up into a fresh directory or snapshot the backup directory
-with your filesystem or backup tool.
-
-The snapshot is taken before the blocks are copied, so every block it refers
-to is in the backup, unless it was deleted while the backup ran, and then
-it belonged to a file that was already gone.
-
-`psh restore` refuses a data directory that already holds a database. Stop
-the server, move the old `data_dir` aside, restore, then start the server.
-
-With PostgreSQL (`storage.database_url`), back up the database with
-`pg_dump` first and run `psh backup` after it for the blocks; restore with
-`pg_restore`, then `psh restore` for the blocks. With S3 block storage, back
-up the bucket with its own tooling (versioning, replication, `rclone`); the
-backup then holds only the database.
-
-With Compose, mount a host directory and run
-`docker compose -f deploy/compose.yaml exec psh psh backup /backup`.
-
-Backups hold the same end-to-end encrypted data as the server: names and
-contents stay encrypted, but account metadata, sizes and the session table
-do not. Store them as carefully as the server's disk.
-
-### Email an invitation
-
-Configure the external provider’s SMTP submission service in the configuration
-used by the CLI. IMAP reads an existing mailbox. The inbound LMTP listener
-and the outgoing SMTP settings operate independently.
+Configure your mail provider's SMTP submission service. The server sends
+invite links through it from the dashboard and from
+`psh invite create --email`. It is independent of the LMTP listener that
+receives mail.
 
 ```toml
 [server]
@@ -210,12 +156,84 @@ A delivery error revokes the newly created invite. SMTP acceptance confirms
 submission to the provider. Account password recovery additionally needs a
 verified recovery address and a way to unlock the user's encrypted keys.
 
-### Unlock through a loopback relay
+## Receiving mail
 
-Leave the relay running, open `http://127.0.0.1:9464/admin/`, then paste
-the token into **Accounts → Operator token** and select **Unlock**. If the
-browser denies clipboard access, focus the field and use the standard paste
-shortcut. **Lock** reveals the field again. The relay terminal carries HTTP
-traffic and needs no keyboard input. Generate tokens in the running psh
-container with its active configuration and data volume. Each issuance
-replaces the preceding token.
+The server stores mail for its addresses (`<username>@<instance.domain>`),
+encrypted to each recipient on arrival. It does not talk to the internet
+itself: run a mail transfer agent such as Postfix or Stalwart for the
+domain (MX record, TLS, spam filtering) and have it deliver over LMTP.
+
+```toml
+[mail]
+lmtp_listen = "127.0.0.1:2424"   # only the transfer agent may reach this
+max_message_size = "32 MiB"
+```
+
+Postfix, for example:
+
+```
+virtual_mailbox_domains = drive.example.org
+virtual_transport = lmtp:inet:127.0.0.1:2424
+```
+
+Unknown recipients are refused before the message is sent, a full account
+answers `552 5.2.2`, and the agent bounces or retries as usual. Mail
+counts against the account's quota. Apps read it through `x/v1/mail`.
+
+## Accounts and quotas
+
+```sh
+psh user list
+psh user quota alice "100 GiB"
+psh diagnose --output report.json
+```
+
+Quota changes affect the next upload reservation. Lowering a quota below
+current use preserves the account's data and blocks additional reservations
+until usage drops or the quota goes up. Set `0 B` to block new storage.
+`psh user list` shows each account's usage and limit. The dashboard totals
+include disabled accounts and use encrypted storage accounting. Totals
+saturate at the maximum signed 64-bit byte count.
+
+`psh diagnose` includes the database counters, redacted configuration, and a
+physical inventory of the blob backend. Run it explicitly when you need that
+inventory. Account creation, login controls, session revocation, and TOTP
+enrollment are available through `psh user --help`; quota, disabling,
+signing out, removing two-factor and deletion are also on the dashboard. For Compose, run these
+commands with `docker compose -f deploy/compose.yaml exec psh psh` in place
+of `psh`.
+
+## Backup and restore
+
+```sh
+psh backup /srv/backups/psh
+psh restore /srv/backups/psh      # into an empty data_dir, server stopped
+```
+
+`psh backup` writes `psh.sqlite`, a consistent snapshot taken with SQLite's
+`VACUUM INTO`, then copies `blocks/`, then writes `backup.json`. The server
+may keep running. Blocks never change once written, so backing up into the
+same directory again copies only new blocks; blocks deleted since an earlier
+backup stay in the directory, which is harmless. To keep several
+generations, back up into a fresh directory or snapshot the backup directory
+with your filesystem or backup tool.
+
+The snapshot is taken before the blocks are copied, so every block it refers
+to is in the backup, unless it was deleted while the backup ran, and then
+it belonged to a file that was already gone.
+
+`psh restore` refuses a data directory that already holds a database. Stop
+the server, move the old `data_dir` aside, restore, then start the server.
+
+With PostgreSQL (`storage.database_url`), back up the database with
+`pg_dump` first and run `psh backup` after it for the blocks; restore with
+`pg_restore`, then `psh restore` for the blocks. With S3 block storage, back
+up the bucket with its own tooling (versioning, replication, `rclone`); the
+backup then holds only the database.
+
+With Compose, mount a host directory and run
+`docker compose -f deploy/compose.yaml exec psh psh backup /backup`.
+
+Backups hold the same end-to-end encrypted data as the server: names and
+contents stay encrypted, but account metadata, sizes and the session table
+do not. Store them as carefully as the server's disk.

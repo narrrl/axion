@@ -1,7 +1,5 @@
 //! `psh`: run the server and manage accounts.
 
-mod system_mail;
-
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
@@ -389,7 +387,7 @@ async fn modulus(config: Config, command: ModulusCommand) -> anyhow::Result<()> 
 
 async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
     let services = Services::open(&config).await?;
-    let signup = &services.signup;
+    let admin = &services.admin;
     match command {
         InviteCommand::Create {
             quota,
@@ -402,7 +400,7 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
                 .with_context(|| format!("--expires {expires:?} is not a duration"))?;
             let mail = email
                 .map(|recipient| {
-                    system_mail::Submission::new(
+                    psh_server::system_mail::Submission::new(
                         config
                             .smtp
                             .as_ref()
@@ -417,13 +415,13 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
                 .clone()
                 .unwrap_or_else(|| format!("https://{}/", config.instance.domain));
             let base = base.trim_end_matches('/');
-            let (invite, token) = signup.create_invite(max_space, ttl).await?;
+            let (invite, token) = admin.create_invite(max_space, ttl).await?;
             let url = format!("{base}/signup#{}", token.as_str());
             if let Some(mail) = mail {
                 let sent = tokio::task::spawn_blocking(move || mail.send_invite(&url)).await;
                 if !matches!(sent, Ok(Ok(()))) {
-                    signup
-                        .revoke(&invite.id)
+                    admin
+                        .revoke_invite(&invite.id)
                         .await
                         .context("Delivery failed and the new invite could not be revoked")?;
                     bail!(
@@ -443,7 +441,7 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
         }
         InviteCommand::List => {
             let now = SystemClock.now();
-            for invite in signup.invites().await? {
+            for invite in admin.invites().await? {
                 let state = match (&invite.used_by, invite.used_at) {
                     (_, Some(at)) => format!(
                         "used {} by {}",
@@ -462,7 +460,9 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
             }
         }
         InviteCommand::Revoke { id } => {
-            signup.revoke(&psh_domain::ids::InviteId::new(id)).await?;
+            admin
+                .revoke_invite(&psh_domain::ids::InviteId::new(id))
+                .await?;
             eprintln!("invite removed");
         }
     }

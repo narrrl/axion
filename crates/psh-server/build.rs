@@ -1,8 +1,21 @@
 //! Embeds the browser assets under `web/app` and `web/admin` as static
-//! tables, so adding a file needs no route change.
+//! tables, so adding a file needs no route change. The dashboard also gets
+//! the app's design system and UI helpers (`SHARED`), served from its own
+//! listener.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+
+/// Files of `web/app` the dashboard reuses, at the same relative paths.
+const SHARED: &[&str] = &[
+    "css/tokens.css",
+    "css/base.css",
+    "js/dom.js",
+    "js/icons.js",
+    "js/ui.js",
+    "js/theme.js",
+    "drive.svg",
+];
 
 fn main() {
     let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
@@ -12,16 +25,29 @@ fn main() {
         println!("cargo:rerun-if-changed={}", base.display());
         let mut files = Vec::new();
         collect(&base, &mut files);
-        files.sort();
+        let mut entries: Vec<(String, PathBuf)> = files
+            .into_iter()
+            .map(|file| {
+                let relative = file
+                    .strip_prefix(&base)
+                    .expect("collected below base")
+                    .to_str()
+                    .expect("asset paths are UTF-8")
+                    .replace('\\', "/");
+                (relative, file)
+            })
+            .collect();
+        if table == "ADMIN_ASSETS" {
+            for shared in SHARED {
+                if !entries.iter().any(|(relative, _)| relative == shared) {
+                    entries.push(((*shared).to_owned(), root.join("web/app").join(shared)));
+                }
+            }
+        }
+        entries.sort();
         writeln!(out, "pub(crate) static {table}: &[(&str, &[u8])] = &[").unwrap();
-        for file in files {
+        for (relative, file) in entries {
             println!("cargo:rerun-if-changed={}", file.display());
-            let relative = file
-                .strip_prefix(&base)
-                .expect("collected below base")
-                .to_str()
-                .expect("asset paths are UTF-8")
-                .replace('\\', "/");
             writeln!(
                 out,
                 "    ({relative:?}, include_bytes!({:?})),",

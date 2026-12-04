@@ -313,6 +313,11 @@ pub struct MetricsConfig {
     /// Serve the operator dashboard on a loopback metrics listener. Its
     /// account actions also need the token from `psh admin token`.
     pub dashboard: bool,
+    /// Also serve the dashboard at `/admin/` on the API listener, for
+    /// containers whose loopback the operator cannot reach. Every route,
+    /// traffic included, then needs the operator token. Put the API behind
+    /// HTTPS before turning this on.
+    pub dashboard_public: bool,
 }
 
 /// Fault injection, for testing apps against a slow or failing server.

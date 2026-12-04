@@ -4,91 +4,37 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex, nofollow">
   <title>Drive administration</title>
-  <link rel="icon" href="/admin/assets/drive.svg">
+  <link rel="icon" href="/admin/assets/drive.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/assets/css/tokens.css">
+  <link rel="stylesheet" href="/admin/assets/css/base.css">
   <link rel="stylesheet" href="/admin/assets/admin.css">
+  <script src="/admin/assets/js/theme.js"></script>
   <script type="module" src="/admin/assets/admin.js"></script>
 </head>
 <body>
-  <header class="masthead">
-    <img src="/admin/assets/drive.svg" width="46" height="46" alt="">
-    <div><h1>Drive administration</h1><p id="build"></p></div>
-    <a class="button" href="/metrics">Prometheus</a>
-  </header>
-  <main>
-    <p id="faults" class="notice" role="status" hidden>Fault injection is active.</p>
-    <section aria-labelledby="traffic-title">
-      <div class="section-title"><h2 id="traffic-title">Live traffic</h2><p id="traffic-status" role="status">Connecting…</p><button id="pause-traffic" type="button">Pause</button></div>
-      <dl class="stats">
-        <div><dt>Requests / second</dt><dd id="rate">—</dd></div>
-        <div><dt>Mean latency</dt><dd id="latency">—</dd></div>
-        <div><dt>HTTP 5xx</dt><dd id="errors">—</dd></div>
-        <div><dt>Traffic in / out</dt><dd id="throughput">—</dd></div>
-      </dl>
-      <div class="panel chart">
-        <h3 id="chart-title">Request rate</h3>
-        <p id="chart-label">Requests / second over the last 2 minutes</p>
-        <canvas id="history" role="img" aria-labelledby="chart-title chart-label"></canvas>
-      </div>
-    </section>
-    <div class="columns">
-      <section class="panel" aria-labelledby="routes-title">
-        <div class="section-title"><h2 id="routes-title">API routes</h2><p>Since startup</p></div>
-        <div class="route-controls">
-          <label>Route filter <input id="route-filter" type="search"></label>
-          <label><input id="errors-only" type="checkbox"> 5xx only</label>
-          <label>Sort by <select id="route-sort"><option value="requests">Requests</option><option value="p95Seconds">P95 latency</option><option value="serverErrors">5xx count</option></select></label>
-        </div>
-        <p id="routes-empty">Waiting for API traffic…</p>
-        <div class="table-wrap">
-          <table id="routes" hidden>
-            <thead><tr><th scope="col">Route</th><th scope="col">Requests</th><th scope="col">P95</th><th scope="col">5xx</th></tr></thead>
-            <tbody id="route-rows"></tbody>
-          </table>
-        </div>
-      </section>
-      <section class="panel" aria-labelledby="system-title">
-        <div class="section-title"><h2 id="system-title">System snapshot</h2><button id="refresh" type="button">Refresh</button></div>
-        <p id="system-status" role="status">Reading database…</p>
-        <div id="system" hidden>
-          <dl class="system-rows">
-            <div><dt>Database</dt><dd id="database"></dd></div>
-            <div><dt>Schema version</dt><dd id="schema"></dd></div>
-            <div><dt>Accounts</dt><dd id="users"></dd></div>
-            <div><dt>Active sessions</dt><dd id="sessions"></dd></div>
-            <div><dt>Pending blob cleanup</dt><dd id="orphans"></dd></div>
-          </dl>
-          <h3>Account quotas</h3>
-          <p id="quota-label"></p>
-          <progress id="quota-bar" value="0" max="1" aria-labelledby="quota-label"></progress>
-          <p id="quota-full"></p>
-          <details>
-            <summary>All system counters</summary>
-            <dl class="system-rows" id="counters"></dl>
-          </details>
-          <a class="button" href="/admin/diagnostics" download="psh-system-snapshot.json">Download snapshot</a>
-        </div>
-      </section>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="admin-top">
+    <div class="admin-brand">
+      <img src="/admin/assets/drive.svg" width="30" height="30" alt="">
+      <div><strong>Drive administration</strong><span id="build" class="muted small"></span></div>
     </div>
-    <section class="panel accounts" aria-labelledby="accounts-title">
-      <div class="section-title"><h2 id="accounts-title">Accounts</h2><p id="accounts-status" role="status"></p></div>
-      <form id="unlock" class="inline-form">
-        <label for="token">Operator token</label>
-        <input id="token" type="password" autocomplete="off" spellcheck="false" required>
-        <button type="button" id="paste-token">Paste token</button>
-        <button type="submit">Unlock</button>
-        <p>Run <code>psh admin token</code> on the server to get one. It is kept for this tab only.</p>
-      </form>
-      <div id="accounts" hidden>
-        <div class="section-title"><p>Quota changes apply at once. Disabling and signing out end every session.</p><button id="lock" type="button">Lock</button></div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th scope="col">Account</th><th scope="col">Used</th><th scope="col">Quota</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
-            <tbody id="account-rows"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-  </main>
+    <nav class="admin-nav" aria-label="Sections">
+      <a href="#/overview" data-route="overview">Overview</a>
+      <a href="#/accounts" data-route="accounts">Accounts</a>
+      <a href="#/invites" data-route="invites">Invites</a>
+      <a href="#/audit" data-route="audit">Audit log</a>
+      <a href="#/config" data-route="config">Configuration</a>
+    </nav>
+    <div class="admin-tools">
+      <button id="theme-button" type="button" class="btn icon-only ghost"></button>
+      <button id="lock" type="button" class="btn secondary small" hidden>Lock</button>
+    </div>
+  </header>
+  <p id="faults" class="banner warning admin-banner" role="status" hidden>Fault injection is active. Clients see injected latency and errors.</p>
+  <main id="main" class="admin-main" tabindex="-1"></main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="announcer" class="sr-only" aria-live="polite"></div>
 </body>
 </html>

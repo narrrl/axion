@@ -7,10 +7,11 @@ use std::net::{SocketAddr, TcpStream};
 use proton_sdk::account::AccountClient;
 use proton_sdk::api::ResponseCode;
 use proton_sdk::error::ProtonError;
+use proton_sdk::http::post_unauthenticated;
 use psh_conformance::Instance;
 use psh_server::config::Config;
 use psh_server::server;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
@@ -347,4 +348,269 @@ async fn dashboard_account_actions_need_the_operator_token() {
         200
     );
     metrics.stop().await.unwrap();
+}
+
+async fn dashboard_instance() -> (Instance, server::Running, String) {
+    let mut config = Config::default();
+    config.metrics.dashboard = true;
+    let instance = Instance::start_with(config).await;
+    let metrics = server::spawn_metrics(&instance.services, "127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let token = instance.services.issue_admin_token().unwrap();
+    (instance, metrics, token)
+}
+
+async fn audit_actions(addr: SocketAddr, token: &str) -> Vec<(String, String, String)> {
+    let (status, body) = send(addr, "GET", "/admin/audit?limit=50", Some(token), None).await;
+    assert_eq!(status, 200);
+    let page: Value = serde_json::from_str(&body).unwrap();
+    page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["actor"].as_str().unwrap().to_owned(),
+                entry["action"].as_str().unwrap().to_owned(),
+                entry["outcome"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn dashboard_ends_one_sdk_session_and_deletes_accounts_with_confirmation() {
+    let (instance, metrics, token) = dashboard_instance().await;
+    let addr = metrics.addr;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = instance.sign_in("alice", PASSWORD).await;
+    let account = AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases);
+    account.quota().await.unwrap();
+
+    // The SDK's session is listed with its app version, and can be ended
+    // on its own.
+    let (status, body) = send(addr, "GET", "/admin/accounts/alice", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+    let detail: Value = serde_json::from_str(&body).unwrap();
+    assert!(detail["email"].as_str().unwrap().starts_with("alice@"));
+    let sessions = detail["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let uid = sessions[0]["uid"].as_str().unwrap().to_owned();
+    assert!(!sessions[0]["appVersion"].as_str().unwrap().is_empty());
+    assert_eq!(
+        send(
+            addr,
+            "DELETE",
+            "/admin/accounts/alice/sessions/nope",
+            Some(&token),
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    let path = format!("/admin/accounts/alice/sessions/{uid}");
+    assert_eq!(send(addr, "DELETE", &path, Some(&token), None).await.0, 204);
+    assert!(account.quota().await.is_err());
+
+    // Deleting needs the username typed again.
+    let (status, _) = send(
+        addr,
+        "DELETE",
+        "/admin/accounts/alice",
+        Some(&token),
+        Some(r#"{"confirm":"bob"}"#),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let (status, _) = send(
+        addr,
+        "DELETE",
+        "/admin/accounts/alice",
+        Some(&token),
+        Some(r#"{"confirm":"alice"}"#),
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert!(
+        proton_sdk::login::begin(instance.client_config(), "alice", PASSWORD, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        send(addr, "GET", "/admin/accounts/alice", Some(&token), None)
+            .await
+            .0,
+        404
+    );
+
+    // Both changes are in the audit log, newest first, next to the CLI's.
+    let actions = audit_actions(addr, &token).await;
+    let dashboard = |action: &str, outcome: &str| {
+        (
+            "dashboard".to_owned(),
+            action.to_owned(),
+            outcome.to_owned(),
+        )
+    };
+    assert_eq!(actions[0], dashboard("account.delete", "ok"));
+    assert_eq!(actions[1], dashboard("account.session.revoke", "ok"));
+    assert_eq!(actions[2], dashboard("account.session.revoke", "not found"));
+    let (status, csv) = send(addr, "GET", "/admin/audit.csv", Some(&token), None).await;
+    assert_eq!(status, 200);
+    assert!(
+        csv.starts_with("id,time,actor,action,target,outcome\n"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains(r#""dashboard","account.delete","alice","ok""#),
+        "{csv}"
+    );
+    metrics.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn dashboard_invites_open_sign_up_until_revoked() {
+    let (instance, metrics, token) = dashboard_instance().await;
+    let addr = metrics.addr;
+    let (status, body) = send(
+        addr,
+        "POST",
+        "/admin/invites",
+        Some(&token),
+        Some(r#"{"maxBytes":1073741824,"expiresInSeconds":3600}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let created: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["emailed"], false);
+    let url = created["url"].as_str().unwrap();
+    let (_, link_token) = url.split_once("/signup#").unwrap();
+
+    // The link's token opens sign-up through the API.
+    let config = instance.client_config();
+    let offer: Value =
+        post_unauthenticated(&config, "x/v1/signup/check", &json!({"Token": link_token}))
+            .await
+            .unwrap();
+    assert_eq!(offer["MaxSpace"], 1_i64 << 30);
+
+    let (_, body) = send(addr, "GET", "/admin/invites", Some(&token), None).await;
+    let invites: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(invites[0]["state"], "open");
+    // The listing never repeats the link.
+    assert!(!body.contains(link_token));
+
+    // Email needs [smtp]; long invites are refused.
+    let (status, _) = send(
+        addr,
+        "POST",
+        "/admin/invites",
+        Some(&token),
+        Some(r#"{"expiresInSeconds":3600,"email":"bob@example.test"}"#),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let (status, _) = send(
+        addr,
+        "POST",
+        "/admin/invites",
+        Some(&token),
+        Some(r#"{"expiresInSeconds":99999999}"#),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let id = created["id"].as_str().unwrap();
+    let path = format!(
+        "/admin/invites/{}",
+        id.replace('/', "%2F")
+            .replace('+', "%2B")
+            .replace('=', "%3D")
+    );
+    assert_eq!(send(addr, "DELETE", &path, Some(&token), None).await.0, 204);
+    assert!(
+        post_unauthenticated::<_, Value>(
+            &config,
+            "x/v1/signup/check",
+            &json!({"Token": link_token})
+        )
+        .await
+        .is_err()
+    );
+    let actions = audit_actions(addr, &token).await;
+    assert_eq!(actions[0].1, "invite.revoke");
+    assert_eq!(actions[1].1, "invite.create");
+    metrics.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn dashboard_health_reports_the_store_and_jobs() {
+    let (_instance, metrics, token) = dashboard_instance().await;
+    // The purge and sweep jobs run once at startup; wait for the sweep.
+    let mut health = Value::Null;
+    for _ in 0..50 {
+        let (status, body) = send(metrics.addr, "GET", "/admin/health", Some(&token), None).await;
+        assert_eq!(status, 200, "{body}");
+        health = serde_json::from_str(&body).unwrap();
+        if health["jobs"]["block_sweep"].is_object() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(health["mount"], "local");
+    assert_eq!(health["database"]["ok"], true);
+    assert!(health["smtp"].is_null());
+    assert!(
+        health["jobs"]["block_sweep"]["runs"].as_u64() >= Some(1),
+        "{health}"
+    );
+    let (status, config) = send(metrics.addr, "GET", "/admin/config", Some(&token), None).await;
+    assert_eq!(status, 200);
+    assert!(config.contains("MetricsConfig"), "{config}");
+    // Monitoring stays open on loopback; configuration does not.
+    assert_eq!(
+        send(metrics.addr, "GET", "/admin/config", None, None)
+            .await
+            .0,
+        401
+    );
+    metrics.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_public_dashboard_needs_the_token_for_everything() {
+    let mut config = Config::default();
+    config.metrics.dashboard_public = true;
+    let instance = Instance::start_with(config).await;
+    let addr = instance.running.addr;
+    let token = instance.services.issue_admin_token().unwrap();
+    let page = fetch(addr, "drive.example.test", "/admin/").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    for path in [
+        "/admin/traffic",
+        "/admin/diagnostics",
+        "/admin/accounts",
+        "/admin/health",
+    ] {
+        assert_eq!(send(addr, "GET", path, None, None).await.0, 401, "{path}");
+        assert_eq!(
+            send(addr, "GET", path, Some(&token), None).await.0,
+            200,
+            "{path}"
+        );
+    }
+    let (_, body) = send(addr, "GET", "/admin/health", Some(&token), None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["mount"],
+        "public"
+    );
+    // Not served when the option is off.
+    let other = Instance::start().await;
+    assert!(
+        !fetch(other.running.addr, "localhost", "/admin/")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
 }

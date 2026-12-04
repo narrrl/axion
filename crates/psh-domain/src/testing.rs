@@ -11,10 +11,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crate::Result;
 use crate::ids::{AddressId, AddressKeyId, HandshakeId, InviteId, SessionUid, UserId, UserKeyId};
 use crate::model::{
-    Address, AddressKey, Handshake, Invite, NewAccount, PasswordChange, Session, SrpCredential,
-    User, UserKey,
+    Address, AddressKey, AuditEntry, Handshake, Invite, NewAccount, PasswordChange, Session,
+    SrpCredential, User, UserKey,
 };
-use crate::ports::{AccountStore, SessionStore};
+use crate::ports::{AccountStore, AuditStore, SessionStore};
 use crate::secret::TokenHash;
 use crate::time::UnixTime;
 
@@ -25,6 +25,7 @@ struct State {
     handshakes: Vec<Handshake>,
     sessions: Vec<Session>,
     invites: Vec<Invite>,
+    audit: Vec<AuditEntry>,
 }
 
 #[derive(Debug, Default)]
@@ -325,6 +326,38 @@ impl AccountStore for MemoryStore {
 }
 
 #[async_trait]
+impl AuditStore for MemoryStore {
+    async fn append_audit(&self, entry: &AuditEntry) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        let id = state.audit.last().map_or(1, |last| last.id + 1);
+        state.audit.push(AuditEntry {
+            id,
+            ..entry.clone()
+        });
+        Ok(())
+    }
+
+    async fn audit(&self, before: Option<i64>, limit: u32) -> Result<Vec<AuditEntry>> {
+        let state = self.0.lock().unwrap();
+        Ok(state
+            .audit
+            .iter()
+            .rev()
+            .filter(|entry| before.is_none_or(|before| entry.id < before))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
+    async fn prune_audit(&self, cutoff: UnixTime) -> Result<u64> {
+        let mut state = self.0.lock().unwrap();
+        let before = state.audit.len();
+        state.audit.retain(|entry| entry.at >= cutoff);
+        Ok((before - state.audit.len()) as u64)
+    }
+}
+
+#[async_trait]
 impl SessionStore for MemoryStore {
     async fn put_handshake(&self, handshake: &Handshake) -> Result<()> {
         self.0.lock().unwrap().handshakes.push(handshake.clone());
@@ -380,6 +413,18 @@ impl SessionStore for MemoryStore {
         let before = state.sessions.len();
         state.sessions.retain(|s| &s.user_id != user);
         Ok((before - state.sessions.len()) as u64)
+    }
+
+    async fn user_sessions(&self, user: &UserId, now: UnixTime) -> Result<Vec<Session>> {
+        let state = self.0.lock().unwrap();
+        let mut sessions: Vec<Session> = state
+            .sessions
+            .iter()
+            .filter(|s| &s.user_id == user && s.refresh_expires_at > now)
+            .cloned()
+            .collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.last_seen_at));
+        Ok(sessions)
     }
 
     async fn purge_expired(&self, now: UnixTime) -> Result<u64> {

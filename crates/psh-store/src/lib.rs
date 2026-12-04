@@ -18,6 +18,7 @@
 
 mod accounts;
 mod albums;
+mod audit;
 mod devices;
 mod diagnostics;
 mod drive;

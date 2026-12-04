@@ -135,6 +135,25 @@ impl Invite {
     }
 }
 
+/// One operator action in the audit log.
+///
+/// Entries name accounts by username and invites by ID. They never hold
+/// tokens, passwords, keys, or file and folder names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// Assigned by the store; ignored when appending.
+    pub id: i64,
+    pub at: UnixTime,
+    /// Who acted: `cli`, `dashboard`, or another operator surface.
+    pub actor: String,
+    /// What was done, e.g. `account.delete` or `invite.create`.
+    pub action: String,
+    /// The account or invite acted on, when there is one.
+    pub target: Option<String>,
+    /// `ok`, or the kind of failure: `not found`, `invalid` or `failed`.
+    pub outcome: String,
+}
+
 /// Everything created when an account is provisioned, written atomically.
 #[derive(Debug, Clone)]
 pub struct NewAccount {

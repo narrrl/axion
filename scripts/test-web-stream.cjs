@@ -138,7 +138,7 @@ test("Drive previews, file operations and dashboard unlock in Chromium", { timeo
   const adminPage = await context.newPage();
   const origin = `http://${admin}`;
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
-  await adminPage.goto(origin + "/admin/");
+  await adminPage.goto(origin + "/admin/#/accounts");
   const token = execFileSync("target/debug/psh", ["admin", "token"], {
     env, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8",
   }).trim();

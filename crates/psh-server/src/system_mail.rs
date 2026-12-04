@@ -1,15 +1,21 @@
 //! Authenticated outbound submission for operator-issued system messages.
+use crate::config::{SmtpConfig, SubmissionTls};
 use anyhow::{Context, Result, ensure};
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
-use psh_server::config::{SmtpConfig, SubmissionTls};
 use zeroize::Zeroizing;
 
 pub struct Submission {
     smtp: SmtpTransport,
     from: Mailbox,
     recipient: Mailbox,
+}
+
+impl std::fmt::Debug for Submission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Submission").finish_non_exhaustive()
+    }
 }
 
 impl Submission {

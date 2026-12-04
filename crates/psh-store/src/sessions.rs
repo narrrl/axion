@@ -162,6 +162,19 @@ impl SessionStore for SqlStore {
         Ok(result.rows_affected())
     }
 
+    async fn user_sessions(&self, user: &UserId, now: UnixTime) -> Result<Vec<Session>> {
+        let rows = query(
+            "SELECT * FROM sessions WHERE user_id = ? AND refresh_expires_at > ? \
+             ORDER BY last_seen_at DESC",
+        )
+        .bind(user.as_str())
+        .bind(now.0)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(rows.iter().map(session_from_row).collect())
+    }
+
     async fn purge_expired(&self, now: UnixTime) -> Result<u64> {
         let sessions = query("DELETE FROM sessions WHERE refresh_expires_at <= ?")
             .bind(now.0)
