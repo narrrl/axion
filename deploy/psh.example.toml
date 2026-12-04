@@ -61,6 +61,15 @@ default_quota = "50 GiB"
 # stay until the user deletes them. The dashboard can override it.
 # retention = "30days"
 
+[backup]
+# Back up into one directory this often, as `psh backup` does: only new
+# blocks are copied, and the database snapshots of the last `keep` runs stay
+# in `history/`. Unset, the server makes no backups itself. Back up to
+# another disk; with PostgreSQL or S3, use their own tooling for those parts.
+# interval = "1day"
+# dir = "/backups"
+# keep = 7
+
 [jobs]
 # How often background jobs run.
 # purge_interval = "10m"   # expired sessions, old events and audit entries

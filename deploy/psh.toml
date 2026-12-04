@@ -1,0 +1,4 @@
+# Settings for the Compose deployment, mounted at /etc/psh/psh.toml.
+# Copy sections from psh.example.toml as needed; the environment in
+# compose.yaml sets the domain, the trusted proxy range and the backup
+# directory. An empty file keeps every default.

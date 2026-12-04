@@ -129,8 +129,9 @@ password_file = "/run/secrets/psh_smtp_password"
 
 With implicit TLS use port 465 and `tls = "implicit"`. Supply the provider’s
 SMTP credential or app password as the contents of the password file.
-For Docker Compose, mount the configuration and secret into the psh service,
-set `PSH_CONFIG` to the mounted TOML file and grant the container user read
+For Docker Compose, `deploy/compose.yaml` already mounts `deploy/psh.toml`
+as the configuration (`PSH_CONFIG=/etc/psh/psh.toml`); add settings there,
+mount the secret into the psh service and grant the container user read
 access. All settings also accept environment overrides such as
 `PSH_SMTP__HOST` and `PSH_SMTP__PASSWORD_FILE`.
 
@@ -242,6 +243,21 @@ backup then holds only the database.
 
 With Compose, mount a host directory and run
 `docker compose -f deploy/compose.yaml exec psh psh backup /backup`.
+
+### Scheduled backups
+
+Set `backup.interval` (for example `"1day"`) and the server backs up by
+itself, as `psh backup` does, into `backup.dir` (`backups/` under the data
+directory when unset). Each run copies only new blocks and replaces
+`psh.sqlite`; the previous snapshot moves to
+`history/psh-<unix seconds>.sqlite`, and only the newest `backup.keep`
+(default 7) stay. Blocks are never removed from the backup, so every kept
+snapshot restores: copy it over `psh.sqlite` in the backup, then run
+`psh restore`. The backup grows with everything ever uploaded; start a
+fresh directory now and then to drop deleted files' blocks. The
+dashboard's overview shows the last run. The shipped `deploy/compose.yaml`
+writes them to the `psh-backups` volume; back that volume up to another
+disk. With PostgreSQL or S3 the same caveats as above apply.
 
 Backups hold the same end-to-end encrypted data as the server: names and
 contents stay encrypted, but account metadata, sizes and the session table

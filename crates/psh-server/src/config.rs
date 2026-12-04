@@ -26,6 +26,7 @@ pub struct Config {
     pub smtp: Option<SmtpConfig>,
     pub trash: TrashConfig,
     pub jobs: JobsConfig,
+    pub backup: BackupConfig,
 }
 
 /// How long the trash keeps items. The dashboard can override it.
@@ -36,6 +37,47 @@ pub struct TrashConfig {
     /// them until the user deletes them.
     #[serde(with = "humantime_serde", skip_serializing_if = "Option::is_none")]
     pub retention: Option<Duration>,
+}
+
+/// Scheduled backups into one directory, as `psh backup` makes them. Each
+/// run copies only new blocks; the database snapshot of the last `keep`
+/// runs stays under `history/`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BackupConfig {
+    /// How often to back up. Unset, the server makes no backups itself.
+    #[serde(with = "humantime_serde", skip_serializing_if = "Option::is_none")]
+    pub interval: Option<Duration>,
+    /// Where backups go; `backups` under the data directory when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+    /// Earlier database snapshots to keep besides the latest.
+    pub keep: u32,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            interval: None,
+            dir: None,
+            keep: 7,
+        }
+    }
+}
+
+impl BackupConfig {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self
+            .interval
+            .is_some_and(|interval| interval < Duration::from_secs(60))
+        {
+            bail!("backup.interval must be at least one minute");
+        }
+        if self.keep > 1000 {
+            bail!("backup.keep must be at most 1000");
+        }
+        Ok(())
+    }
 }
 
 /// How often the background jobs run.
@@ -638,6 +680,14 @@ impl Config {
 
     pub fn blocks_path(&self) -> PathBuf {
         self.storage.data_dir.join("blocks")
+    }
+
+    /// Where scheduled backups go.
+    pub fn backup_path(&self) -> PathBuf {
+        self.backup
+            .dir
+            .clone()
+            .unwrap_or_else(|| self.storage.data_dir.join("backups"))
     }
 }
 

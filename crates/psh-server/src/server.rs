@@ -76,6 +76,8 @@ pub struct Services {
     push: psh_api::push::EventPush,
     event_retention: Duration,
     jobs_config: crate::config::JobsConfig,
+    /// The configuration, for scheduled backups.
+    config: Arc<Config>,
 }
 
 impl Services {
@@ -100,6 +102,7 @@ impl Services {
         auth_config.handshake_ttl = config.auth.handshake_ttl;
         auth_config.password_scope_ttl = config.auth.password_scope_ttl;
         config.jobs.validate()?;
+        config.backup.validate()?;
 
         let storage_key: [u8; 32] = store
             .instance_secret("storage_token_key", || random_bytes(32))
@@ -255,6 +258,7 @@ impl Services {
             push: psh_api::push::EventPush::default(),
             event_retention: config.storage.event_retention,
             jobs_config: config.jobs.clone(),
+            config: Arc::new(config.clone()),
             settings: settings.clone(),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
                 .with_moduli(moduli.clone())
@@ -503,6 +507,36 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
             }
         }
     });
+
+    if let Some(interval) = services.config.backup.interval {
+        let config = services.config.clone();
+        let store = services.store.clone();
+        let backup_jobs = services.jobs.clone();
+        let mut backup_stopped = stopped.clone();
+        tokio::spawn(async move {
+            let target = config.backup_path();
+            let mut tick = tokio::time::interval(interval);
+            // The first tick fires at once; back up one interval after start.
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        match crate::backup::scheduled(&config, &store, &target, config.backup.keep).await {
+                            Ok(report) => {
+                                tracing::info!(copied = report.copied, bytes = report.bytes, "scheduled backup done");
+                                backup_jobs.record("backup", Some(report.copied));
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %format!("{error:#}"), "scheduled backup failed");
+                                backup_jobs.record("backup", None);
+                            }
+                        }
+                    },
+                    _ = backup_stopped.changed() => break,
+                }
+            }
+        });
+    }
 
     let running = serve(services.router(), listener, shutdown, stopped)?;
     tracing::info!(addr = %running.addr, "listening");

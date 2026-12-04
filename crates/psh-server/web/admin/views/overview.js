@@ -13,6 +13,8 @@ const JOB_LABELS = {
   audit_prune: "Old audit entry cleanup",
   block_sweep: "Deleted block cleanup",
   invite_mail: "Invite email",
+  trash_retention: "Expired trash cleanup",
+  backup: "Scheduled backup",
 };
 
 export class Overview {

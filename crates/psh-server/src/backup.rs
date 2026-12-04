@@ -25,6 +25,7 @@ use crate::config::Config;
 const MANIFEST: &str = "backup.json";
 const DATABASE: &str = "psh.sqlite";
 const BLOCKS: &str = "blocks";
+const HISTORY: &str = "history";
 const FORMAT: u32 = 1;
 
 /// `backup.json`: what a backup holds.
@@ -89,6 +90,59 @@ pub async fn backup(config: &Config, store: &SqlStore, target: &Path) -> anyhow:
         &serde_json::to_vec_pretty(&manifest)?,
     )?;
     Ok(report)
+}
+
+/// A scheduled backup: [`backup`] into `target`, after moving the previous
+/// database snapshot to `history/psh-<unix seconds>.sqlite` and keeping
+/// only the newest `keep` of those. Blocks are never removed from the
+/// backup, so every kept snapshot stays restorable: copy it over
+/// `psh.sqlite` first.
+pub async fn scheduled(
+    config: &Config,
+    store: &SqlStore,
+    target: &Path,
+    keep: u32,
+) -> anyhow::Result<Report> {
+    let current = target.join(DATABASE);
+    let manifest = target.join(MANIFEST);
+    if keep > 0 && current.exists() {
+        let created = fs::read(&manifest)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+            .map_or_else(now, |manifest| manifest.created_at);
+        let history = target.join(HISTORY);
+        fs::create_dir_all(&history).with_context(|| format!("creating {}", history.display()))?;
+        fs::copy(&current, history.join(format!("psh-{created}.sqlite")))
+            .context("keeping the previous snapshot")?;
+    }
+    let report = backup(config, store, target).await?;
+    prune_history(&target.join(HISTORY), keep)?;
+    Ok(report)
+}
+
+/// Deletes all but the newest `keep` snapshots in `history`.
+fn prune_history(history: &Path, keep: u32) -> anyhow::Result<()> {
+    let mut snapshots: Vec<(i64, PathBuf)> = match fs::read_dir(history) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let time = name
+                    .strip_prefix("psh-")?
+                    .strip_suffix(".sqlite")?
+                    .parse()
+                    .ok()?;
+                Some((time, entry.path()))
+            })
+            .collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("listing backup history"),
+    };
+    snapshots.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+    for (_, path) in snapshots.into_iter().skip(keep as usize) {
+        remove_if_present(&path)?;
+    }
+    Ok(())
 }
 
 /// Restore the backup in `source` into the data directory of `config`. The
@@ -232,6 +286,48 @@ mod tests {
         let mut config = Config::default();
         config.storage.data_dir = dir.to_owned();
         config
+    }
+
+    #[tokio::test]
+    async fn scheduled_backups_keep_the_newest_snapshots() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config(&temp.path().join("data"));
+        let services = Services::open(&config).await.unwrap();
+        let target = temp.path().join("backups");
+        for created in [100, 200, 300, 400] {
+            scheduled(&config, &services.store, &target, 2)
+                .await
+                .unwrap();
+            // Each run's manifest names when its snapshot was taken.
+            let manifest = Manifest {
+                format: FORMAT,
+                created_at: created,
+                server_version: String::new(),
+                database: true,
+                blocks: true,
+            };
+            fs::write(
+                target.join(MANIFEST),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+        }
+        scheduled(&config, &services.store, &target, 2)
+            .await
+            .unwrap();
+        let mut kept: Vec<String> = fs::read_dir(target.join(HISTORY))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["psh-300.sqlite", "psh-400.sqlite"]);
+        assert!(target.join(DATABASE).exists());
+
+        // keep = 0 keeps no history at all.
+        scheduled(&config, &services.store, &target, 0)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_dir(target.join(HISTORY)).unwrap().count(), 0);
     }
 
     #[tokio::test]
