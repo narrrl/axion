@@ -76,7 +76,7 @@ h1:focus { outline: none; }
 .cell-title { display: grid; gap: 2px; }
 .cell-title strong { font-weight: var(--weight-semibold); }
 .cell-title span { color: var(--text-muted); font-size: var(--text-xs); }
-.usage { display: grid; gap: 6px; min-width: 140px; }
+.usage { display: grid; gap: 6px; min-width: 140px; align-content: start; }
 .usage span { font-size: var(--text-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .usage .btn { justify-self: start; }
 .empty { padding: var(--space-8) var(--space-5); text-align: center; color: var(--text-muted); }
@@ -90,7 +90,7 @@ h1:focus { outline: none; }
 
 .toolbar { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
 .toolbar input[type="search"], .toolbar select { height: var(--control-height); }
-.toolbar input[type="search"] { width: auto; min-width: 200px; flex: 1; max-width: 360px; }
+.toolbar input[type="search"] { width: auto; min-width: 280px; flex: 1; max-width: 400px; }
 .toolbar select { width: auto; }
 .toolbar .count { color: var(--text-muted); font-size: var(--text-sm); margin-inline-start: auto; }
 .segmented { display: inline-flex; padding: 3px; gap: 2px; background: var(--surface-sunken); border-radius: var(--radius-md); }

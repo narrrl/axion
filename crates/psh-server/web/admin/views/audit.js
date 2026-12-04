@@ -18,6 +18,8 @@ const ACTIONS = {
   "account.totp.disable": "Removed two-factor",
   "invite.create": "Created invite",
   "invite.revoke": "Revoked invite",
+  "account.signup": "Signed up with invite",
+  "settings.update": "Changed settings",
 };
 
 export class Audit {
@@ -71,7 +73,7 @@ export class Audit {
       h("td", { title: date(entry.at), text: ago(entry.at) }),
       h("td", { text: ACTIONS[entry.action] ?? entry.action }),
       h("td", { class: entry.action.startsWith("invite") ? "mono" : "", text: entry.target ? (entry.action.startsWith("invite") ? entry.target.slice(0, 12) : entry.target) : "—" }),
-      h("td", { text: entry.actor === "cli" ? "psh command" : entry.actor === "dashboard" ? "Dashboard" : entry.actor }),
+      h("td", { text: entry.actor === "cli" ? "psh command" : entry.actor === "dashboard" ? "Dashboard" : entry.actor === "invite" ? "Invite link" : entry.actor }),
       h("td", {}, entry.outcome === "ok" ? pill("Done", "ok") : pill(entry.outcome, "bad")))));
     this.empty.hidden = entries.length > 0;
     this.empty.textContent = this.entries.length ? "No entry matches." : "Nothing recorded yet.";

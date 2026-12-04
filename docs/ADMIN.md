@@ -63,7 +63,8 @@ password. The option is off by default.
   can be revoked, and used or expired ones removed from the list.
 - **Audit log** records every account and invite change made from the
   dashboard or the `psh` command: when, what, which account or invite, who
-  (dashboard or command) and whether it worked. It never holds tokens,
+  (dashboard or command) and whether it worked. Accounts created through
+  an invite link appear as "Signed up with invite". It never holds tokens,
   passwords, keys or file names. Entries are kept for 400 days. **Export
   CSV** downloads the log.
 - **Settings** changes the instance at runtime, without a restart: the

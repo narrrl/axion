@@ -103,6 +103,12 @@ async fn an_invite_creates_an_account_the_sdk_signs_into() {
     .await
     .unwrap();
     assert_eq!(created["Email"], format!("carol@{domain}"));
+    // The operator's audit log records the sign-up.
+    let audit = instance.services.admin.audit(None, 10).await.unwrap();
+    assert!(audit.iter().any(|entry| entry.action == "account.signup"
+        && entry.actor == "invite"
+        && entry.target.as_deref() == Some("carol")
+        && entry.outcome == "ok"));
 
     // The invite is used up.
     assert_eq!(

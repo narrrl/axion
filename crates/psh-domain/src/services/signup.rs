@@ -16,7 +16,9 @@ use psh_srp::{AUTH_VERSION, BYTE_LENGTH, Moduli, SALT_LENGTH};
 use zeroize::Zeroizing;
 
 use crate::ids::{AddressId, AddressKeyId, InviteId, UserId, UserKeyId};
-use crate::model::{Address, AddressKey, Invite, NewAccount, SrpCredential, User, UserKey};
+use crate::model::{
+    Address, AddressKey, AuditEntry, Invite, NewAccount, SrpCredential, User, UserKey,
+};
 use crate::ports::Store;
 use crate::secret::{TokenHash, new_token};
 use crate::services::admin::validate_username;
@@ -184,6 +186,19 @@ impl SignupService {
         tracing::info!(
             user = %account.user.id, invite = %invite.id, "account created from invite"
         );
+        // Operators see sign-ups next to the invites that allowed them. A
+        // failed audit write does not undo the sign-up.
+        let entry = AuditEntry {
+            id: 0,
+            at: now,
+            actor: "invite".to_owned(),
+            action: "account.signup".to_owned(),
+            target: Some(account.user.username.clone()),
+            outcome: "ok".to_owned(),
+        };
+        if let Err(error) = self.store.append_audit(&entry).await {
+            tracing::warn!(%error, "writing the audit log failed");
+        }
         Ok(account.user)
     }
 

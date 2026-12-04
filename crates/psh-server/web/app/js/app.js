@@ -3,7 +3,7 @@
 
 import { h, $, $$, announce } from "./dom.js";
 import { icon } from "./icons.js";
-import { bytes, percentText, plural } from "./format.js";
+import { bytes, dateTime, percentText, plural } from "./format.js";
 import { startWorker, modulusKey } from "./worker-client.js";
 import { toast, modal, promptName, openMenu, closeMenu, errorText } from "./ui.js";
 import { Transfers } from "./transfers.js";
@@ -162,7 +162,7 @@ class App {
       const offer = await this.call("signupCheck", { token: this.inviteToken });
       $("#signup-domain").textContent = `@${offer.domain}`;
       $("#auth-description").textContent =
-        `You’re invited to ${bytes(offer.maxSpace)} of end-to-end encrypted storage. This link works once, until ${new Date(offer.expires * 1000).toLocaleString()}.`;
+        `You’re invited to ${bytes(offer.maxSpace)} of end-to-end encrypted storage. This link works once, until ${dateTime(offer.expires)}.`;
       $("#signup-button").disabled = false;
       focusIfIdle($("#signup-username"));
     } catch (error) {
