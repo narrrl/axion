@@ -176,7 +176,8 @@ The link opens `/urls/{token}`, a page of its own. It reads the password
 from the URL fragment, which the browser never sends, runs the SRP
 handshake on `drive/urls/{token}`, unlocks the share key and lists the
 shared folder or file through `drive/unauth/`. Downloads use the same
-sinks as the app. As in the SDK's public link client, a visitor cannot
+sinks as the app; **Download all** saves the open folder, subfolders
+included, as one ZIP file. As in the SDK's public link client, a visitor cannot
 look up the owner's public keys, so block hashes are checked but the
 manifest signature only when the file was uploaded anonymously. The
 anonymous session lasts an hour; reload the page to continue after that.

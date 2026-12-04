@@ -49,9 +49,9 @@ function render() {
   const files = items.filter(item => !item.folder && item.name);
   const single = items.length === 1 && !items[0].folder && listing.crumbs.length === 0;
   const tools = h("div", { class: "view-tools" });
-  if (files.length && !single) {
-    tools.append(h("button", { type: "button", class: "btn primary", onclick: () => downloadAll(files) }, icon("download"),
-      h("span", { text: files.length === 1 ? "Download" : `Download ${files.length} files` })));
+  if (items.length && !single) {
+    tools.append(h("button", { type: "button", class: "btn primary", onclick: () => downloadAll(items) }, icon("download"),
+      h("span", { text: "Download all" })));
   }
   const header = h("div", { class: "view-header" }, title, tools);
   const body = h("div", { class: "explorer" });
@@ -118,8 +118,14 @@ function download(item) {
   });
 }
 
-function downloadAll(files) {
-  for (const item of files) download(item);
+/// Everything in the open folder, subfolders included, as one ZIP file.
+function downloadAll(items) {
+  const name = `${listing.title}.zip`;
+  const destination = chooseDestination(name);
+  transfers.add({
+    name, kind: "archive", item: { name },
+    run: (signal, onProgress) => save(call, "archive", { ids: items.map(item => item.id), name }, destination, { signal, onProgress }),
+  });
 }
 
 async function unlock(custom) {

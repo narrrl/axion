@@ -598,11 +598,18 @@ impl Client {
                             .collect()
                     })
                     .map_err(|_| DATA)?;
-                let (drive, account) = self
-                    .drive_and_account(text(payload, "space").as_deref())
-                    .await?;
-                let volume_path = drive.volume_path();
-                let entries = drive.walk(&mut account.session, &ids).await?;
+                let (volume_path, entries) = if let Some(visitor) = self.visitor.as_mut() {
+                    let (drive, session) = visitor.folder()?;
+                    (drive.volume_path(), drive.walk(session, &ids).await?)
+                } else {
+                    let (drive, account) = self
+                        .drive_and_account(text(payload, "space").as_deref())
+                        .await?;
+                    (
+                        drive.volume_path(),
+                        drive.walk(&mut account.session, &ids).await?,
+                    )
+                };
                 let mut rows = Vec::with_capacity(entries.len());
                 for entry in entries {
                     let token = entry.file.map(|(entry, link, parent)| {
@@ -624,11 +631,30 @@ impl Client {
                     .ok()
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
-                let download = if let Some(visitor) = self.visitor.as_mut() {
+                let token = number(payload, "token");
+                let download = if let (Some(visitor), Some(token)) = (self.visitor.as_mut(), token)
+                {
+                    // A file of a visitor's folder archive.
+                    let Some(Job::Pending(pending)) = self.jobs.take(token as u32) else {
+                        return Err(DATA);
+                    };
+                    let (volume_path, entry, link, parent) = *pending;
+                    let fetched = prepare(
+                        &mut visitor.session,
+                        &volume_path,
+                        &entry,
+                        &link,
+                        &parent,
+                        None,
+                    )
+                    .await?;
+                    fetched.verify_anonymous(false)?;
+                    fetched
+                } else if let Some(visitor) = self.visitor.as_mut() {
                     visitor
                         .prepare(&text(payload, "id").ok_or(DATA)?, progressive)
                         .await?
-                } else if let Some(token) = number(payload, "token") {
+                } else if let Some(token) = token {
                     let Some(Job::Pending(pending)) = self.jobs.take(token as u32) else {
                         return Err(DATA);
                     };

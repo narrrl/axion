@@ -176,6 +176,14 @@ impl Visitor {
         }
     }
 
+    /// The shared folder's drive, for walking it into an archive.
+    pub(super) fn folder(&mut self) -> Result<(&mut Drive, &mut Session)> {
+        match &mut self.root {
+            Root::Folder(drive) => Ok((drive, &mut self.session)),
+            Root::File(_) => Err(DATA),
+        }
+    }
+
     /// Pins the revision of `id` for a block-by-block download.
     pub async fn prepare(&mut self, id: &str, progressive: bool) -> Result<Download> {
         let fetched = match &self.root {

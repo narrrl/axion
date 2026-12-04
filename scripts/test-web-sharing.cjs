@@ -152,6 +152,8 @@ test("Sharing with people and protected links in Chromium", { timeout: 240_000 }
   await linkDialog.getByRole("button", { name: "Done", exact: true }).click();
   const visitor = await (await browser.newContext()).newPage();
   visitor.on("pageerror", error => errors.push(`visitor: ${error}`));
+  // Save through a link, which the test can catch, not a save dialog.
+  await visitor.addInitScript(() => { delete window.showSaveFilePicker; });
   await visitor.goto(url);
   await visitor.locator("#link-password").fill("wrong guess");
   await visitor.keyboard.press("Enter");
@@ -160,6 +162,15 @@ test("Sharing with people and protected links in Chromium", { timeout: 240_000 }
   await visitor.locator("#link-password").fill("open sesame");
   await visitor.keyboard.press("Enter");
   await visitor.getByText("reply.txt").waitFor();
+  // Download all saves the folder as one ZIP file.
+  const [archive] = await Promise.all([
+    visitor.waitForEvent("download"),
+    visitor.getByRole("button", { name: "Download all" }).click(),
+  ]);
+  assert.equal(archive.suggestedFilename(), "Team.zip");
+  const zip = await require("node:fs/promises").readFile(await archive.path());
+  assert.equal(zip.readUInt32LE(0), 0x04034b50);
+  assert.ok(zip.includes(Buffer.from("reply.txt")) && zip.includes(Buffer.from("plan.txt")));
 
   // Bob leaves; the folder disappears from his list.
   await bob.locator('.nav-item[data-route="shared"]').click();
