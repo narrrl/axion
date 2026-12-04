@@ -17,6 +17,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("{0}")]
     Message(&'static str),
+    #[error("{0}")]
+    Owned(String),
     #[error("The server rejected the request ({code}).")]
     Api { status: u16, code: u64 },
     #[error("The server returned an unexpected response.")]

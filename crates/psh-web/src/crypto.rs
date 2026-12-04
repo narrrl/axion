@@ -6,6 +6,7 @@ mod encrypt;
 mod errors;
 mod keys;
 mod messages;
+mod sharing;
 mod srp;
 mod time;
 
@@ -18,5 +19,6 @@ pub(crate) use encrypt::{
 pub(crate) use errors::CryptoError;
 pub(crate) use keys::PrivateKey;
 pub(crate) use messages::decrypt_armored_with_password;
+pub(crate) use sharing::{PublicKey, accept_invitation, encrypt_invitation};
 pub(crate) use srp::{DEFAULT_BIT_LENGTH, generate_proofs_trusting, generate_verifier_trusting};
 pub(crate) use time::note_server_date;

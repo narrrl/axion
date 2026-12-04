@@ -8,6 +8,7 @@ import { startWorker, modulusKey } from "./worker-client.js";
 import { toast, modal, promptName, openMenu, closeMenu, errorText } from "./ui.js";
 import { Transfers } from "./transfers.js";
 import { Explorer } from "./explorer.js";
+import { renderShared } from "./shared.js";
 import { renderSettings, initial, THEMES, currentTheme, setTheme } from "./settings.js";
 
 class App {
@@ -218,7 +219,7 @@ class App {
   }
 
   buildShell() {
-    const navIcons = { files: ["drive", "My files"], recent: ["clock", "Recent"], trash: ["trash", "Trash"], settings: ["settings", "Settings"] };
+    const navIcons = { files: ["drive", "My files"], shared: ["users", "Shared"], recent: ["clock", "Recent"], trash: ["trash", "Trash"], settings: ["settings", "Settings"] };
     for (const link of $$(".nav-item")) {
       const [name, label] = navIcons[link.dataset.route];
       link.replaceChildren(icon(name), h("span", { text: label }));
@@ -281,7 +282,7 @@ class App {
   }
 
   newMenuItems() {
-    const inFiles = this.route.name === "files";
+    const inFiles = this.route.name === "files" || this.inFolder();
     return [
       { label: "New folder", icon: "folder-plus", hint: "⇧N", run: () => this.createFolder(), disabled: !inFiles },
       "-",
@@ -336,6 +337,13 @@ class App {
       case "trash":
         await explorer.load("trash");
         break;
+      case "shared": {
+        // `#/shared`, `#/shared/by-me`, or `#/shared/{share}[/{folder}]`.
+        const [share, folder] = location.hash.split("/").slice(2).map(decodeURIComponent);
+        if (!share || share === "by-me") await renderShared(this, share === "by-me" ? "by-me" : "with-me");
+        else await explorer.load("files", { share, id: folder });
+        break;
+      }
       case "recent":
         await explorer.load("recent");
         break;
@@ -370,22 +378,29 @@ class App {
       return;
     }
     if (key.toLowerCase() === "u" && !event.shiftKey) { this.pickFiles(); event.preventDefault(); return; }
-    if (key === "N" && event.shiftKey && this.route.name === "files") { this.createFolder(); event.preventDefault(); return; }
+    if (key === "N" && event.shiftKey && this.inFolder()) { this.createFolder(); event.preventDefault(); return; }
     if (this.isExplorer() && this.explorer.shortcut(event)) event.preventDefault();
   }
 
   isExplorer() {
+    if (this.route.name === "shared") return Boolean(this.explorer.share) && location.hash.split("/").length > 2 && !location.hash.endsWith("/by-me");
     return ["files", "trash", "recent", "search"].includes(this.route.name);
   }
 
   // ---- Creating and uploading -------------------------------------------
 
+  /// Whether the explorer shows a folder that accepts new items.
+  inFolder() {
+    return ["files", "shared"].includes(this.route.name) && this.explorer.mode === "files"
+      && Boolean(this.explorer.listing) && this.explorer.writable;
+  }
+
   async createFolder() {
-    if (this.route.name !== "files") await this.navigate("#/files");
+    if (!this.inFolder()) await this.navigate("#/files");
     await promptName({
       title: "New folder", value: "", submit: "Create",
       action: async name => {
-        await this.call("mkdir", { name });
+        await this.explorer.call("mkdir", { name });
         toast(`Folder “${name}” created.`, { kind: "success" });
         await this.explorer.refresh();
       },
@@ -412,7 +427,7 @@ class App {
     addEventListener("dragenter", event => {
       if (!external(event) || !this.profile) return;
       depth++;
-      if (this.route.name === "files") this.dropHint(null);
+      if (this.inFolder()) this.dropHint(null);
     });
     addEventListener("dragleave", event => {
       if (!external(event)) return;
@@ -422,14 +437,14 @@ class App {
     addEventListener("dragover", event => {
       if (!external(event) || !this.profile) return;
       event.preventDefault();
-      event.dataTransfer.dropEffect = this.route.name === "files" ? "copy" : "none";
+      event.dataTransfer.dropEffect = this.inFolder() ? "copy" : "none";
     });
     addEventListener("drop", event => {
       depth = 0;
       this.dropHint(undefined);
       if (!external(event)) return;
       event.preventDefault();
-      if (this.route.name === "files" && this.profile) this.uploadDrop(event.dataTransfer, {});
+      if (this.inFolder() && this.profile) this.uploadDrop(event.dataTransfer, {});
       else if (this.profile) toast("Open My files to upload there.");
     });
   }
@@ -472,13 +487,15 @@ class App {
     if (!files.length) return;
     const listing = this.explorer.mode === "files" ? this.explorer.listing : null;
     let base = folderId ?? listing?.id;
-    if (!base) {
-      toast("Open a folder in My files to upload.", { kind: "error" });
+    if (!base || !this.explorer.writable) {
+      toast(this.explorer.writable ? "Open a folder in My files to upload." : "You can only view this shared item.", { kind: "error" });
       return;
     }
+    // Uploads go to the space on screen when they start.
+    const call = this.explorer.call;
     if (parentName) {
       try {
-        base = (await this.call("ensureFolder", { parent: listing.id, name: parentName })).id;
+        base = (await call("ensureFolder", { parent: listing.id, name: parentName })).id;
       } catch (error) {
         toast(errorText(error), { kind: "error" });
         return;
@@ -499,7 +516,7 @@ class App {
       const slash = path.lastIndexOf("/");
       const parent = slash < 0 ? "" : path.slice(0, slash);
       const name = path.slice(slash + 1);
-      const promise = ensure(parent).then(parentId => this.call("ensureFolder", { parent: parentId, name }).then(result => result.id));
+      const promise = ensure(parent).then(parentId => call("ensureFolder", { parent: parentId, name }).then(result => result.id));
       promise.catch(() => folders.delete(path));
       folders.set(path, promise);
       return promise;
@@ -525,7 +542,7 @@ class App {
         name, size: file.size, kind: "upload", item: { name, mime: file.type },
         run: async (signal, onProgress) => {
           const folder = await ensure(dir);
-          return this.call("upload", { file, folder, name, replace }, { signal, onProgress });
+          return call("upload", { file, folder, name, replace }, { signal, onProgress });
         },
         onDone: () => this.scheduleRefresh(),
       });
@@ -555,7 +572,7 @@ class App {
   scheduleRefresh() {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
-      if (this.route.name === "files") this.explorer.refresh();
+      if (this.route.name === "files" || (this.route.name === "shared" && this.isExplorer())) this.explorer.refresh();
       this.refreshAccount();
     }, 600);
   }

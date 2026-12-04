@@ -78,10 +78,10 @@ async function thumbnail(file) {
 
 // ---- Uploads -----------------------------------------------------------
 
-async function upload(id, { file, folder, name, replace }, signal) {
+async function upload(id, { file, folder, name, replace, space }, signal) {
   const handle = await exec("uploadStart", {
     name: name || file.name, size: file.size, mime: file.type, modified: file.lastModified,
-    folder, replace, thumbnail: await thumbnail(file),
+    folder, replace, space, thumbnail: await thumbnail(file),
   }, true);
   try {
     for (let start = 0; start < file.size; start += BLOCK) {
@@ -158,8 +158,8 @@ async function produceFile(id, payload, write, signal, scale = [0, 1]) {
 }
 
 /// Writes the items `ids` and everything below them into a ZIP archive.
-async function produceArchive(id, { ids, name }, write, signal) {
-  const entries = await exec("treeStart", { ids, signal }, true);
+async function produceArchive(id, { ids, name, space }, write, signal) {
+  const entries = await exec("treeStart", { ids, signal, space }, true);
   const zip = new ZipWriter(write);
   const files = entries.filter(entry => entry.token != null).length || 1;
   let done = 0;
@@ -253,7 +253,7 @@ async function handle(id, command, payload) {
       case "archive": return await download(id, payload, signal,
         write => produceArchive(id, payload, write, signal));
       default: return await download(id, payload, signal,
-        write => produceFile(id, { id: payload.id, revision: payload.revision, progressive: command === "stream" }, write, signal));
+        write => produceFile(id, { id: payload.id, revision: payload.revision, space: payload.space, progressive: command === "stream" }, write, signal));
     }
   } finally {
     controllers.delete(id);

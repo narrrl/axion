@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use pgp::composed::{
     ArmorOptions, DetachedSignature, EncryptionCaps, KeyType, MessageBuilder,
-    SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
+    SecretKeyParamsBuilder, SignedPublicKey, SignedSecretKey, SubkeyParamsBuilder,
 };
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
@@ -62,6 +62,28 @@ pub(crate) fn recipient_encryption_key<Op: RecipientOp>(
     }
     Err(CryptoError::Encrypt(
         "key has no encryption-capable (sub)key".into(),
+    ))
+}
+
+/// [`recipient_encryption_key`] for someone else's public key.
+pub(crate) fn recipient_encryption_key_public<Op: RecipientOp>(
+    key: &SignedPublicKey,
+    op: Op,
+) -> Result<Op::Out, CryptoError> {
+    if key.primary_key.algorithm().can_encrypt() {
+        return op
+            .run(&key.primary_key)
+            .map_err(|e| CryptoError::Encrypt(format!("encrypt to primary key: {e}")));
+    }
+    for sub in &key.public_subkeys {
+        if sub.key.algorithm().can_encrypt() {
+            return op
+                .run(&sub.key)
+                .map_err(|e| CryptoError::Encrypt(format!("encrypt to subkey: {e}")));
+        }
+    }
+    Err(CryptoError::Encrypt(
+        "public key has no encryption-capable (sub)key".into(),
     ))
 }
 
@@ -402,6 +424,54 @@ pub(crate) fn sign_detached(signer: &PrivateKey, data: &[u8]) -> Result<String, 
     DetachedSignature::new(signature)
         .to_armored_string(ArmorOptions::default())
         .map_err(|e| CryptoError::Encrypt(format!("armor signature: {e}")))
+}
+
+/// The `context@proton.ch` notation name of a GopenPGP signature context.
+const SIGNATURE_CONTEXT_NOTATION: &[u8] = b"context@proton.ch";
+
+/// Like [`sign_detached`] with a critical signature context, returning the
+/// binary signature packet. Ported from the SDK's
+/// `sign_detached_binary_with_context`; sharing endpoints carry these as
+/// base64 of the packet.
+pub(crate) fn sign_detached_binary_with_context(
+    signer: &PrivateKey,
+    data: &[u8],
+    context: &str,
+) -> Result<Vec<u8>, CryptoError> {
+    let mut rng = rand_08::thread_rng();
+    let key = &signer.key().primary_key;
+    let pw = signer.password();
+
+    let mut config = SignatureConfig::from_key(&mut rng, key, SignatureType::Binary)
+        .map_err(|e| CryptoError::Encrypt(format!("signature config: {e}")))?;
+    config.hashed_subpackets = vec![
+        Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))
+            .map_err(|e| CryptoError::Encrypt(format!("issuer fingerprint subpacket: {e}")))?,
+        Subpacket::regular(SubpacketData::SignatureCreationTime(
+            pgp::types::Timestamp::now(),
+        ))
+        .map_err(|e| CryptoError::Encrypt(format!("creation-time subpacket: {e}")))?,
+        Subpacket::critical(SubpacketData::Notation(pgp::packet::Notation {
+            readable: true,
+            name: Bytes::from_static(SIGNATURE_CONTEXT_NOTATION),
+            value: Bytes::copy_from_slice(context.as_bytes()),
+        }))
+        .map_err(|e| CryptoError::Encrypt(format!("context notation subpacket: {e}")))?,
+    ];
+    if key.version() <= KeyVersion::V4 {
+        config.unhashed_subpackets = vec![
+            Subpacket::regular(SubpacketData::IssuerKeyId(key.legacy_key_id()))
+                .map_err(|e| CryptoError::Encrypt(format!("issuer subpacket: {e}")))?,
+        ];
+    }
+
+    let signature = config
+        .sign(key, &pw, data)
+        .map_err(|e| CryptoError::Encrypt(format!("detached sign: {e}")))?;
+    let mut bytes = Vec::new();
+    pgp::ser::Serialize::to_writer(&DetachedSignature::new(signature), &mut bytes)
+        .map_err(|e| CryptoError::Encrypt(format!("serialize signature: {e}")))?;
+    Ok(bytes)
 }
 
 /// Inline encrypt-and-sign against a selected recipient public key.

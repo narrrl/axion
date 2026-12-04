@@ -450,3 +450,13 @@ the generated password from the URL fragment followed by the custom
 password, as upstream `getSharedLinkPassword` joins them. `GET
 drive/urls/{token}/info` reveals the flag before the handshake, so a
 visitor page can ask for the custom part only when it is needed.
+
+### Share passphrases carry several key packets
+
+A standard share's `Passphrase` is encrypted to the shared node's key first
+and to an address key second. For a member, the server splices the
+member's invitation key packet in after the node's packet. A client that
+recovers the session key from the first PKESK only, as a quick path for
+node passphrases does, fails for both the owner and members; it has to try
+every key packet in the message.
+

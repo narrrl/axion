@@ -22,9 +22,10 @@ use pgp::types::{
     DecryptionKey, EncryptionKey, EskType, Password, PkeskVersion, Seipdv1ReadMode, StringToKey,
 };
 
-use super::encrypt::{RecipientOp, recipient_encryption_key};
+use super::encrypt::{RecipientOp, recipient_encryption_key, recipient_encryption_key_public};
 use super::errors::CryptoError;
 use super::keys::PrivateKey;
+use super::sharing::PublicKey;
 
 /// The AEAD algorithm Proton uses for SEIPDv2 content blocks: AES-256-GCM.
 /// Encrypted v6 session keys carry no algorithm info, so it is fixed here (the
@@ -123,6 +124,26 @@ impl ContentKey {
         packet
             .to_writer_with_header(&mut out)
             .map_err(|e| CryptoError::Encrypt(format!("serialize content key packet: {e}")))?;
+        Ok(out)
+    }
+
+    /// Encrypt this session key to someone else's public key as one PKESK
+    /// packet: a sharing invitation's `KeyPacket`. Mirrors the SDK's
+    /// `ContentKey::to_packet_for_public`.
+    pub fn to_packet_for_public(&self, recipient: &PublicKey) -> Result<Vec<u8>, CryptoError> {
+        let (sym_alg, key) = self.session_parts()?;
+        let packet = if self.is_aead() {
+            recipient_encryption_key_public(recipient.signed(), ContentKeyPacketV6Op { key })?
+        } else {
+            recipient_encryption_key_public(
+                recipient.signed(),
+                ContentKeyPacketOp { sym_alg, key },
+            )?
+        };
+        let mut out = Vec::new();
+        packet
+            .to_writer_with_header(&mut out)
+            .map_err(|e| CryptoError::Encrypt(format!("serialize session key packet: {e}")))?;
         Ok(out)
     }
 
@@ -309,6 +330,35 @@ impl PrivateKey {
         std::io::Read::read_to_end(&mut dearmor, &mut raw)
             .map_err(|e| CryptoError::Parse(format!("de-armor message: {e}")))?;
         self.decrypt_content_key(&raw)
+    }
+
+    /// Like [`Self::recover_message_session_key`], trying every PKESK of
+    /// the message, not just the first. A share passphrase is encrypted to
+    /// the node key first and then to an address key (the owner's, or a
+    /// member's packet the server splices in).
+    pub fn recover_any_session_key(
+        &self,
+        armored_message: &str,
+    ) -> Result<ContentKey, CryptoError> {
+        let mut raw = Vec::new();
+        let mut dearmor = Dearmor::new(Cursor::new(armored_message.as_bytes()));
+        std::io::Read::read_to_end(&mut dearmor, &mut raw)
+            .map_err(|e| CryptoError::Parse(format!("de-armor message: {e}")))?;
+        let mut last = CryptoError::Decrypt("message has no session key packet".into());
+        for packet in PacketParser::new(Cursor::new(&raw[..])) {
+            let Ok(Packet::PublicKeyEncryptedSessionKey(pkesk)) = packet else {
+                break;
+            };
+            let mut bytes = Vec::new();
+            pkesk
+                .to_writer_with_header(&mut bytes)
+                .map_err(|e| CryptoError::Parse(format!("session key packet: {e}")))?;
+            match self.decrypt_content_key(&bytes) {
+                Ok(key) => return Ok(key),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
     }
 
     pub fn rewrap_message_to(

@@ -142,10 +142,35 @@ sinks as the app. As in the SDK's public link client, a visitor cannot
 look up the owner's public keys, so block hashes are checked but the
 manifest signature only when the file was uploaded anonymously. The
 anonymous session lasts an hour; reload the page to continue after that.
-A link with a custom password (made by another client) asks for it; the
-page joins the generated and custom passwords as upstream
-`getSharedLinkPassword` does. The page cannot upload to an editable link
-yet.
+The link dialog can add an extra password (up to 50 characters, upstream
+`MAX_SHARED_URL_PASSWORD_LENGTH`) and an expiry date. Changing either
+seals the link again under the generated password followed by the extra
+one, as upstream `getSharedLinkPassword` joins them, and sends the whole
+link with `PUT drive/shares/{sid}/urls/{id}` (SDK
+`UpdatePublicLinkRequest`); updating a link ends its visitor sessions. A
+link with an extra password asks the visitor for it. Links stay view-only:
+the page cannot upload to an editable link yet.
+
+## Sharing with people
+
+**Share with people** in an item's menu invites addresses on this
+instance as viewers or editors, as the SDK's `share_node` does: the
+worker looks up the invitee's key with `core/v4/keys/all`, encrypts the
+share passphrase's session key to it and signs the key packet under the
+`drive.share-member.inviter` context. The same dialog lists members and
+pending invitations, changes roles, withdraws invitations, removes
+members, sets **Editors can share** and stops sharing altogether
+(`DELETE shares/{sid}?Force=1`). Shared items carry a **Shared** badge.
+
+**Shared** in the sidebar lists invitations to accept or decline,
+**Shared with me** and **Shared by me**. Accepting signs the session key
+from the invitation under the `drive.share-member.member` context, as
+the SDK's `accept_invitation` does. Opening a shared item gives it its
+own drive in the worker, rooted at the share: the share key opens the
+shared node's passphrase and name through the key packets the server
+splices in, so members never need the owner's parent folders. Editors
+upload, create folders, rename and delete inside it; viewers only read.
+Members can leave a share from its menu.
 
 Links made here open in the SDK, and links made through the SDK open
 here.

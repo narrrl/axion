@@ -414,3 +414,35 @@
   .public-main { padding: 0; }
   .public-main > .main { border-radius: 0; border-left: 0; border-right: 0; }
 }
+
+/* Sharing */
+.link-settings { display: grid; gap: var(--space-3); padding: var(--space-4) 0 var(--space-2); border-top: 1px solid var(--border); margin-top: var(--space-3); }
+.link-settings > input { margin-inline-start: 28px; max-width: 280px; }
+.invite-row { display: flex; gap: var(--space-2); }
+.invite-row input { flex: 1; min-width: 0; }
+.invite-row select { width: auto; }
+.section-label { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--text-muted); margin-top: var(--space-5); }
+.people { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; }
+.person { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.person:last-child { border-bottom: 0; }
+.person-main { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.person-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--weight-medium); }
+.person-main small { color: var(--text-muted); font-size: var(--text-xs); }
+.person select { width: auto; }
+.avatar.small { width: 32px; height: 32px; font-size: var(--text-sm); flex-shrink: 0; }
+.shared-tabs { margin-bottom: var(--space-2); }
+.shared-body { padding-bottom: var(--space-8); }
+.shared-body > .invitations { padding: var(--space-4) var(--space-6) var(--space-2); }
+.shared-table th:first-child, .shared-table td:first-child { width: auto; padding-left: var(--space-6); padding-right: var(--space-3); }
+.shared-table th.col-who { width: 260px; }
+.shared-table .cell-stack { display: grid; gap: 2px; min-width: 0; }
+.shared-table .cell-stack small { color: var(--text-muted); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .shared-table th.col-who { width: 140px; } }
+.invitations { display: grid; gap: var(--space-2); }
+.invitation { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--primary-soft); }
+.invitation .person-main { flex: 1; }
+.invitation-actions { display: flex; gap: var(--space-2); }
+@media (max-width: 600px) {
+  .invite-row { flex-wrap: wrap; }
+  .invitation { flex-wrap: wrap; }
+}

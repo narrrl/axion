@@ -90,6 +90,7 @@ pub(super) fn annotate(item: &mut Value, entry: &Value) {
             .into();
     }
     item["link"] = entry["Sharing"]["ShareURLID"].is_string().into();
+    item["shared"] = entry["Sharing"]["ShareID"].is_string().into();
 }
 
 /// A listing row.
@@ -117,6 +118,8 @@ pub struct Drive {
     /// For folders the user has left, the chain of folder IDs below the
     /// root that led to them, so Back can return there.
     chains: HashMap<String, Vec<String>>,
+    /// Set when the drive is one shared file: the root lists only it.
+    single: Option<String>,
 }
 
 impl Drive {
@@ -180,6 +183,7 @@ impl Drive {
             entries: HashMap::new(),
             opened: HashMap::new(),
             chains: HashMap::new(),
+            single: None,
         })
     }
 
@@ -194,7 +198,46 @@ impl Drive {
             entries: HashMap::new(),
             opened: HashMap::new(),
             chains: HashMap::new(),
+            single: None,
         }
+    }
+
+    /// A drive rooted at a standard share: its folder, or a pseudo folder
+    /// holding just its file. Members read and write through the owner's
+    /// volume with their own address, as `drive/shares/{id}` names it.
+    pub(super) fn shared(
+        volume: String,
+        share: String,
+        address: String,
+        root: Folder,
+        file: Option<(String, Value)>,
+    ) -> Self {
+        let mut entries = HashMap::new();
+        let single = file.map(|(id, entry)| {
+            entries.insert(id.clone(), entry);
+            id
+        });
+        Self {
+            prefix: "/drive",
+            volume,
+            share,
+            address,
+            folders: vec![root],
+            entries,
+            opened: HashMap::new(),
+            chains: HashMap::new(),
+            single,
+        }
+    }
+
+    /// Whether `id` is the item this share-rooted drive opens at.
+    pub(super) fn is_share_root(&self, id: &str) -> bool {
+        self.single.as_deref() == Some(id) || (self.single.is_none() && self.root().id == id)
+    }
+
+    /// The share this drive is rooted at.
+    pub(super) fn share_id(&self) -> &str {
+        &self.share
     }
 
     pub(super) fn path(&self) -> String {
@@ -228,6 +271,18 @@ impl Drive {
                 }
                 next = Some(Folder::open(entry, &parent.key, link.name(&parent.key)?)?);
             }
+        }
+        if let Some(id) = self.single.as_ref().filter(|_| next.is_none()) {
+            let root = self.root();
+            let fresh = self.details(session, std::slice::from_ref(id)).await?;
+            let items: Vec<_> = fresh
+                .values()
+                .filter_map(|entry| listed(entry, &root.key))
+                .collect();
+            let listing = json!({"id": root.id, "title": root.name, "items": items,
+                "crumbs": [{"id": root.id, "name": root.name}]});
+            self.entries.extend(fresh);
+            return Ok(listing);
         }
         let folder = next.as_ref().unwrap_or(&self.folders[depth - 1]);
         let ids = self.children(session, &folder.id).await?;
@@ -314,6 +369,10 @@ impl Drive {
 
     /// The key of the folder `link` is in, when this session opened it.
     pub(super) fn parent_key(&self, link: &Link) -> Result<&PrivateKey> {
+        // A shared file's key opens with the share key; members see no parent.
+        if self.single.as_deref() == Some(&link.id) {
+            return Ok(&self.root().key);
+        }
         Ok(&self.known_folder(link.parent.as_deref().ok_or(DATA)?)?.key)
     }
 

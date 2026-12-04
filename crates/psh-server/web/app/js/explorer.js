@@ -8,7 +8,7 @@ import { bytes, collator, date, dateTime, when, plural, kindOf, KIND_LABELS } fr
 import { toast, modal, promptName, confirmAction, openMenu, errorText } from "./ui.js";
 import { fileIcon, openPreview } from "./preview.js";
 import { chooseDestination, save } from "./worker-client.js";
-import { linkDialog, versionsDialog } from "./dialogs.js";
+import { linkDialog, accessDialog, versionsDialog } from "./dialogs.js";
 
 const stored = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(`psh.${key}`)) ?? fallback; } catch { return fallback; }
@@ -20,7 +20,13 @@ const store = (key, value) => {
 export class Explorer {
   constructor(app) {
     this.app = app;
-    this.call = app.call;
+    // "mine" is My files; "shared" is a share opened from the Shared view,
+    // which the worker keeps apart.
+    this.space = "mine";
+    this.share = null;
+    this.shareRole = null;
+    this.call = (command, payload = {}, options) =>
+      app.call(command, this.space === "shared" ? { ...payload, space: "shared" } : payload, options);
     this.mode = "files";
     this.listing = null;
     this.selected = new Set();
@@ -40,9 +46,14 @@ export class Explorer {
 
   // ---- Loading ---------------------------------------------------------
 
-  async load(mode, { id, query } = {}) {
-    const changedPlace = mode !== this.mode || (mode === "files" && id !== this.listing?.id) || query !== this.query;
+  async load(mode, { id, query, share } = {}) {
+    const space = mode === "files" && share ? "shared" : "mine";
+    const reopen = space === "shared" && share !== this.share;
+    const changedPlace = mode !== this.mode || space !== this.space || reopen
+      || (mode === "files" && id !== this.listing?.id) || query !== this.query;
     this.mode = mode;
+    this.space = space;
+    if (space === "mine") { this.share = null; this.shareRole = null; }
     this.query = query;
     if (changedPlace) {
       this.selected.clear();
@@ -57,7 +68,12 @@ export class Explorer {
       if (mode === "trash") this.listing = await this.call("trash");
       else if (mode === "search") this.listing = { title: `Results for “${query}”`, crumbs: [], ...await this.call("search", { query }) };
       else if (mode === "recent") this.listing = { title: "Recent", crumbs: [], ...await this.call("recent") };
-      else this.listing = await this.call("browse", { id });
+      else if (reopen) {
+        this.listing = await this.call("openShare", { share });
+        this.share = share;
+        this.shareRole = this.app.shareRoles?.get(share) ?? null;
+        if (id && id !== this.listing.id) this.listing = await this.call("browse", { id });
+      } else this.listing = await this.call("browse", { id });
     } catch (error) {
       this.error = errorText(error);
       this.listing = null;
@@ -72,7 +88,20 @@ export class Explorer {
   }
 
   refresh() {
-    return this.load(this.mode, { id: this.listing?.id, query: this.query });
+    return this.load(this.mode, { id: this.listing?.id, query: this.query, share: this.space === "shared" ? this.share : undefined });
+  }
+
+  /// The address of folder `id` in the current space.
+  folderHash(id) {
+    return this.space === "shared"
+      ? `#/shared/${encodeURIComponent(this.share)}/${encodeURIComponent(id)}`
+      : `#/files/${encodeURIComponent(id)}`;
+  }
+
+  /// Whether the current place accepts changes: My files, or a share the
+  /// user may edit.
+  get writable() {
+    return this.space === "mine" || this.shareRole !== "viewer";
   }
 
   /// Shows `item` from a search or recent result in its folder.
@@ -139,7 +168,7 @@ export class Explorer {
         if (index) nav.append(h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })));
         const node = current
           ? h("h1", { class: "crumb current", tabIndex: -1, id: "page-title", "aria-current": "page", text: crumb.name })
-          : h("button", { type: "button", class: "crumb", text: crumb.name, onclick: () => this.app.navigate(`#/files/${encodeURIComponent(crumb.id)}`) });
+          : h("button", { type: "button", class: "crumb", text: crumb.name, onclick: () => this.app.navigate(this.folderHash(crumb.id)) });
         if (!current) this.dropTarget(node, crumb.id);
         nav.append(node);
       });
@@ -325,7 +354,8 @@ export class Explorer {
       onclick: event => { event.stopPropagation(); this.toggle(item); } });
     const nameCell = h("div", { class: "name-cell" }, fileIcon(item, 18),
       h("div", { class: "name-stack" }, h("span", { class: "name-text", text: name, title: name })),
-      item.link ? h("span", { class: "badge", title: "Anyone with the link can open this" }, icon("link", { size: 12 }), "Link") : null);
+      item.link ? h("span", { class: "badge", title: "Anyone with the link can open this" }, icon("link", { size: 12 }), "Link") : null,
+      item.shared && !item.link && this.space === "mine" ? h("span", { class: "badge", title: "Shared with people" }, icon("users", { size: 12 }), "Shared") : null);
     const more = h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Actions for ${name}`, "aria-haspopup": "menu", tabIndex: -1,
       onclick: event => { event.stopPropagation(); this.menuFor(item, event.currentTarget); } }, icon("more"));
     row.append(...[
@@ -503,7 +533,7 @@ export class Explorer {
       if ((key === "Delete" || (key === "Backspace" && mod)) && selection.length) { this.trash(selection); return true; }
       if (key === "F2" && selection.length === 1) { this.rename(selection[0]); return true; }
       if ((key === "Backspace" || (key === "ArrowUp" && event.altKey)) && this.listing?.crumbs?.length > 1) {
-        this.app.navigate(`#/files/${encodeURIComponent(this.listing.crumbs.at(-2).id)}`);
+        this.app.navigate(this.folderHash(this.listing.crumbs.at(-2).id));
         return true;
       }
     }
@@ -535,11 +565,13 @@ export class Explorer {
   open(item) {
     if (this.mode === "search" || this.mode === "recent") return this.reveal(item);
     if (this.mode === "trash" || !item.name) return;
-    if (item.folder) return this.app.navigate(`#/files/${encodeURIComponent(item.id)}`);
+    if (item.folder) return this.app.navigate(this.folderHash(item.id));
     const files = this.items.filter(candidate => !candidate.folder && candidate.name);
     openPreview(this.call, item, {
       items: files,
-      actions: target => [h("button", { type: "button", class: "btn secondary", onclick: () => linkDialog(this, target) }, icon("link"), h("span", { text: "Share" }))],
+      actions: target => this.space === "mine"
+        ? [h("button", { type: "button", class: "btn secondary", onclick: () => linkDialog(this, target) }, icon("link"), h("span", { text: "Share" }))]
+        : [],
     });
   }
 
@@ -565,9 +597,12 @@ export class Explorer {
     const actions = [];
     if (one && !toolbar) actions.push({ label: one.folder ? "Open" : "Preview", icon: one.folder ? "folder" : "eye", run: () => this.open(one), disabled: !one.name });
     if (named) actions.push({ label: "Download", icon: "download", run: () => this.download(items) });
-    if (one && named) actions.push({ label: one.link ? "Manage link" : "Share link", icon: "link", run: () => linkDialog(this, one) });
+    const mine = this.space === "mine";
+    if (one && named && mine) actions.push({ label: one.link ? "Manage link" : "Share link", icon: "link", run: () => linkDialog(this, one) });
+    if (one && named && mine) actions.push({ label: "Share with people", icon: "users", run: () => accessDialog(this, one) });
+    if (!this.writable) return actions;
     if (!toolbar) actions.push("-");
-    if (named) {
+    if (named && mine) {
       actions.push({ label: "Move to…", icon: "move", run: () => this.startMove("move", items) });
       if (!toolbar) actions.push({ label: "Make a copy…", icon: "copy", run: () => this.startMove("copy", items) });
     }
@@ -827,7 +862,7 @@ export class Explorer {
         item.created ? detail("Created", dateTime(item.created)) : null,
         item.path ? detail("Location", ["My files", ...item.path].join(" / "))
           : this.mode === "files" ? detail("Location", this.listing.crumbs.map(crumb => crumb.name).join(" / ")) : null,
-        this.mode === "files" ? detail("Sharing", item.link ? "Public link active" : "Private") : null,
+        this.mode === "files" && this.space === "mine" ? detail("Sharing", item.link ? "Public link active" : item.shared ? "Shared with people" : "Private") : null,
         detail("Encryption", "End-to-end encrypted")));
     if (this.mode === "files" && item.name) {
       const actions = h("div", { class: "details-actions" });

@@ -1,5 +1,6 @@
 mod account;
 mod drive;
+mod members;
 mod public;
 mod search;
 mod sharing;
@@ -27,6 +28,9 @@ struct Client {
     pending: Option<Pending>,
     account: Option<Account>,
     drive: Option<Drive>,
+    /// A share opened from Shared with me or Shared by me; commands with
+    /// `space: "shared"` act on it.
+    shared: Option<Drive>,
     /// Set instead of an account on a public link page.
     visitor: Option<Visitor>,
     /// Built or loaded on the first search.
@@ -150,6 +154,7 @@ impl Client {
             "logout" => {
                 self.jobs = Jobs::default();
                 self.drive = None;
+                self.shared = None;
                 self.search = None;
                 if let Some(mut account) = self.account.take() {
                     account.session.call("DELETE", "/auth/v4", None).await?;
@@ -234,8 +239,48 @@ impl Client {
                 let chain = search.location(&drive.root().id, id)?;
                 js_json(&drive.reveal(&mut account.session, &chain).await?)
             }
+            "sharedWithMe" | "invitations" | "invitationAccept" | "invitationReject"
+            | "leaveShare" | "openShare" | "sharedByMe" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                match command {
+                    "sharedWithMe" => js_json(&members::shared_with_me(account).await?),
+                    "sharedByMe" => {
+                        let drive = open_drive(&mut self.drive, account).await?;
+                        js_json(&members::shared_by_me(account, drive).await?)
+                    }
+                    "invitations" => js_json(&members::invitations(account).await?),
+                    "invitationAccept" => {
+                        members::accept(account, field(&data, "id")?).await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "invitationReject" => {
+                        members::reject(account, field(&data, "id")?).await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "leaveShare" => {
+                        members::leave(
+                            account,
+                            field(&data, "share")?,
+                            field(&data, "membership")?,
+                        )
+                        .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    _ => {
+                        let mut drive =
+                            members::open_share(account, field(&data, "share")?).await?;
+                        let listing = drive.browse(&mut account.session, None).await?;
+                        self.shared = Some(drive);
+                        js_json(&listing)
+                    }
+                }
+            }
             command => {
-                let (drive, account) = self.drive_and_account().await?;
+                let shared = data["space"].as_str() == Some("shared");
+                let (drive, account) = self.drive_and_account(shared).await?;
                 match command {
                     "browse" => js_json(
                         &drive
@@ -248,6 +293,25 @@ impl Client {
                             .create_public_link(account, field(&data, "id")?)
                             .await?,
                     ),
+                    "linkUpdate" => js_json(
+                        &drive
+                            .update_public_link(account, field(&data, "id")?, &data)
+                            .await?,
+                    ),
+                    "members" => js_json(&drive.members(account, &data).await?),
+                    "invite" => js_json(&drive.invite(account, &data).await?),
+                    "memberChange" => {
+                        drive.change_member(account, &data).await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "editorsCanShare" => {
+                        drive.set_editors_can_share(account, &data).await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "unshare" => {
+                        drive.unshare(account, &data).await?;
+                        Ok(JsValue::NULL)
+                    }
                     "linkDelete" => {
                         drive
                             .delete_public_link(account, field(&data, "id")?)
@@ -334,7 +398,9 @@ impl Client {
                         .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok())
                         .map(|bytes| bytes.to_vec()),
                 };
-                let (drive, account) = self.drive_and_account().await?;
+                let (drive, account) = self
+                    .drive_and_account(text(payload, "space").as_deref() == Some("shared"))
+                    .await?;
                 let upload = drive.upload_start(account, spec).await?;
                 let id = self.jobs.add(Job::Upload(Box::new(upload)));
                 JsValue::from_f64(f64::from(id))
@@ -388,7 +454,9 @@ impl Client {
                             .collect()
                     })
                     .map_err(|_| DATA)?;
-                let (drive, account) = self.drive_and_account().await?;
+                let (drive, account) = self
+                    .drive_and_account(text(payload, "space").as_deref() == Some("shared"))
+                    .await?;
                 let volume_path = drive.volume_path();
                 let entries = drive.walk(&mut account.session, &ids).await?;
                 let mut rows = Vec::with_capacity(entries.len());
@@ -439,7 +507,9 @@ impl Client {
                 } else {
                     let id = text(payload, "id").ok_or(DATA)?;
                     let revision = text(payload, "revision");
-                    let (drive, account) = self.drive_and_account().await?;
+                    let (drive, account) = self
+                        .drive_and_account(text(payload, "space").as_deref() == Some("shared"))
+                        .await?;
                     let fetched = drive
                         .prepare_download(&mut account.session, &id, revision.as_deref())
                         .await?;
@@ -477,11 +547,18 @@ impl Client {
         Ok(Some(value))
     }
 
-    async fn drive_and_account(&mut self) -> Result<(&mut Drive, &mut Account)> {
+    async fn drive_and_account(&mut self, shared: bool) -> Result<(&mut Drive, &mut Account)> {
         let account = self
             .account
             .as_mut()
             .ok_or(Error::Message("Sign in to continue."))?;
+        if shared {
+            let drive = self
+                .shared
+                .as_mut()
+                .ok_or(Error::Message("Open the shared item again."))?;
+            return Ok((drive, account));
+        }
         Ok((open_drive(&mut self.drive, account).await?, account))
     }
 }
