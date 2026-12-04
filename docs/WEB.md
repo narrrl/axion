@@ -25,36 +25,71 @@ client served by their instance, including its configured SRP modulus signer.
 Password sign-in, encrypted key unlocking and TOTP all use the same endpoints
 as native clients. Reloading the page starts a fresh browser session.
 
-## Implementation plan
+## Layout
 
-1. **Browser runtime.** Build a Rust/WebAssembly client with a dedicated worker.
-   Reuse the SDK's crypto routines and the server's existing wire protocol.
-   Hold credentials and unlocked keys in worker memory for the session.
-2. **Personal Drive.** Bootstrap My Files, paginate folder contents, and decrypt
-   names locally. Support folder creation, rename, encrypted upload and
-   download, and Trash with restore and permanent deletion. Upload reads files
-   in 4 MiB blocks. Downloads pin the revision manifest before fetching payloads, then check
-   each block against its pinned hash before decryption (see
-   [Downloads](#downloads)).
-3. **Account.** Add a profile and storage view with authenticator status,
-   display-name editing, password change and sign-out. The operator CLI
-   provisions accounts and manages authenticator enrollment.
-4. **Public links.** Make, show and remove a view-only link on any item
-   (see [Public links](#public-links)); open any link in the browser.
-5. **Search.** Find items anywhere in My files by name (see
-   [Search](#search)).
-6. **Next milestones.** Move browser transport support and shared crypto
-   into the SDK, then add sharing with other users, custom link passwords
-   and expiry, Photos and devices. Account security work still needs
-   authenticator enrollment and session management in the browser.
+The page code is plain ES modules with no build step, embedded into the
+binary from `crates/psh-server/web/` by `build.rs` and served with ETags:
 
-The browser client currently uses the normal block upload path for every
-file, including empty files. The filter field narrows the current listing;
-the search field in the top bar searches the whole drive. Sharing with other users and Photos have separate SDK/API flows.
+- `web/app/index.html` and `js/app.js`: sign-in, sign-up, the workspace
+  shell, hash routing and uploads.
+- `js/explorer.js`: the file views (My files, Recent, Trash, Search).
+- `js/settings.js`, `js/dialogs.js`, `js/preview.js`, `js/transfers.js`
+  and `js/ui.js`: settings, link and version dialogs, previews, the
+  transfer panel, and toasts, dialogs and menus.
+- `public.html` and `js/public.js`: the public link page.
+- `css/tokens.css`: design tokens with light and dark values. The theme
+  (system, light or dark) and the density are stored in `localStorage` and
+  applied by `js/theme.js` before the first paint.
+- `web/admin/`: the operator dashboard.
+
+The strict CSP stays as before, with `manifest-src 'self'` added for the web
+app manifest. Routes are `#/files[/{linkId}]`, `#/recent`, `#/trash`,
+`#/search/{query}` and `#/settings`, so Back and Forward work.
+
+## Worker and transfers
+
+The worker runs one command at a time, but transfers are split into steps:
+`uploadStart`, `uploadBlock` and `uploadFinish` (or `uploadAbort`), and
+`downloadStart`, `downloadBlock` and `downloadEnd`. `worker.js` queues
+interactive commands ahead of transfer steps, so browsing stays responsive
+while large files move. Each transfer can be cancelled; a cancelled upload
+deletes its draft or revision.
+
+The worker remembers folders it has opened, so queued uploads keep their
+target folder when the user navigates elsewhere.
+
+## Drive features
+
+- **List and grid**, sortable by name, modified time or size, with a filter
+  for the current folder and a details panel (`I`).
+- **Selection**: click, Ctrl or Shift click, `Ctrl+A`, and the keyboard
+  (arrows, Home, End, Enter, Space). Bulk download, move, trash, restore
+  and delete use the Drive endpoints that take lists of links, in batches of
+  100.
+- **Uploads** from the picker, a folder picker, or drag and drop of files
+  and folders onto the page, a folder row or a breadcrumb. Folders are
+  created as needed. A name clash offers **Replace**, which adds a revision,
+  **Keep both**, which renames the copy, or **Skip**.
+- **Thumbnails**: images get a JPEG thumbnail (at most 512 px) made in the
+  worker with `OffscreenCanvas`, encrypted with the file's content key and
+  uploaded first in the manifest, as in the SDK. Grid view decrypts them
+  into `blob:` URLs.
+- **Version history**: list, download, restore or delete revisions.
+- **Folder and multi-file downloads** stream into a ZIP64 archive (stored
+  entries, no compression) written in the worker.
+- **Trash**: restore, delete permanently, and empty the trash.
+- **Recent** lists the newest files from the search index.
+- **Settings**: display name, storage, password change, authenticator
+  status, theme, density and default view.
+- **Shortcuts**: `/` search, `U` upload, `Shift+N` new folder, `F2`
+  rename, `Del` trash, `I` details, `Backspace` parent folder.
+
+Reloading the page still starts a fresh browser session.
 
 ## Previews
 
-Select a supported file name in Drive or on a public link to open its preview.
+Double-click a file, or press Enter, in Drive or on a public link to open
+its preview. The arrow keys move to the previous or next file.
 Raster images, PDFs and text open after download. Text previews show up to
 1 MiB. Audio and video use native browser controls. Supported WebM and
 fragmented MP4 files can play while downloading. Other playable formats open
@@ -88,14 +123,14 @@ disk-backed download holds revision metadata and about one payload block in memo
 
 ## Public links
 
-An item's menu has **Create public link**. The worker shares the item
+An item's menu has **Share link**. The worker shares the item
 (a standard share whose passphrase is encrypted to the node and the
 owner's address key) and adds a view-only link with a random 12-character
 password, sealed the way the SDK's `create_public_link` seals it: the
 share's session key wrapped under the bcrypt-derived password, the
 password encrypted to the owner's address key, and an SRP verifier. The
 URL is `<instance>/urls/{token}#{password}`. Items with a link carry a
-**Link** badge; **Public link** shows the URL again, read back from the
+**Link** badge; **Share link** shows the URL again, read back from the
 stored password, and **Remove link** deletes the link and the share, unless
 members added from another client still use it.
 
@@ -107,8 +142,10 @@ sinks as the app. As in the SDK's public link client, a visitor cannot
 look up the owner's public keys, so block hashes are checked but the
 manifest signature only when the file was uploaded anonymously. The
 anonymous session lasts an hour; reload the page to continue after that.
-Links with a custom password are listed but cannot be opened on this page
-yet, and the page cannot upload to an editable link.
+A link with a custom password (made by another client) asks for it; the
+page joins the generated and custom passwords as upstream
+`getSharedLinkPassword` does. The page cannot upload to an editable link
+yet.
 
 Links made here open in the SDK, and links made through the SDK open
 here.
@@ -128,7 +165,7 @@ photos volume, which the photo apps need and cannot make.
 
 ## Password change
 
-**Change password** on the Account view asks for the current password (and
+**Change password** in Settings asks for the current password (and
 the authenticator code when one is set) and the new one twice. The worker
 proves the current password with a fresh SRP exchange to
 `PUT core/v4/users/password`, which grants the `password` scope. It then
@@ -149,8 +186,8 @@ records each item's parent, name, folder flag, modify time and media type,
 plus the volume's latest event ID read before the walk. Later searches in
 the session pull the volume events since that cursor and re-read only the
 links they name, unlocking a parent's key through its ancestors when the
-walk did not see it. A cursor past event retention, or `Refresh`, rebuilds
-the index.
+walk did not see it. A cursor past event retention, or **Rebuild index**,
+rebuilds the index.
 
 The index is stored on the server through `x/v1/search-indexes` as two
 blobs: a base snapshot, `web-names-v1-{volume}`, and a log of the items
@@ -187,8 +224,9 @@ when the SDK has an independent browser-compatible crypto crate or transport.
 
 ### Move and copy
 
-In My files, open an item's actions and choose **Move to…** or **Copy to…**.
-Navigate to the destination using folders and breadcrumbs, select **Move here**
-or **Copy here**, and confirm the name. Copies include folder descendants.
+In My files, open an item's actions and choose **Move to…** or **Make a
+copy…**, or drag items onto a folder or breadcrumb. Navigate to the
+destination, then select **Move here** or **Copy here**. A copy in the same
+folder is named "Copy of …". Copies include folder descendants.
 The client rewraps the name and node passphrase locally and submits the
 existing Drive mutation. File content stays on the server.

@@ -1,20 +1,25 @@
 //! Static same-origin browser assets. All account and Drive traffic goes
 //! through the existing Proton routes with the same scope checks.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::Path as FsPath;
+use std::sync::Arc;
 
 use anyhow::Context;
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::Path;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use sha2::{Digest, Sha256};
 
+include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
 const CSP: &str = concat!(
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; ",
     "img-src 'self' blob:; media-src blob:; connect-src 'self'; worker-src 'self'; ",
-    "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 );
 
 #[derive(Debug, Clone, Default)]
@@ -40,16 +45,7 @@ impl CachedWasm {
     }
 
     fn serve(self, headers: &HeaderMap) -> Response {
-        let etag = self.etag.to_str().expect("ETag is ASCII");
-        let matches = headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
-            value.to_str().is_ok_and(|list| {
-                list.split(',').map(str::trim).any(|tag| {
-                    let tag = tag.strip_prefix("W/").unwrap_or(tag);
-                    tag == etag || tag == "*"
-                })
-            })
-        });
-        let mut response = if matches {
+        let mut response = if etag_matches(headers, &self.etag) {
             (
                 StatusCode::NOT_MODIFIED,
                 [(header::CACHE_CONTROL, "no-cache")],
@@ -64,8 +60,8 @@ impl CachedWasm {
 }
 
 impl Assets {
-    pub fn load(configured: Option<&Path>) -> anyhow::Result<Self> {
-        let path = configured.unwrap_or_else(|| Path::new("target/web"));
+    pub fn load(configured: Option<&FsPath>) -> anyhow::Result<Self> {
+        let path = configured.unwrap_or_else(|| FsPath::new("target/web"));
         if configured.is_none() && !path.join("psh_web_bg.wasm").is_file() {
             return Ok(Self::default());
         }
@@ -85,95 +81,29 @@ impl Assets {
 
 pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
     let signer = modulus_signer.map(|key| Bytes::copy_from_slice(key.as_bytes()));
+    let app = Arc::new(Embedded::new(APP_ASSETS));
     let mut router = Router::new();
     if let Some(path) = assets.pdf_assets {
         router = router.nest_service("/web/pdfjs", tower_http::services::ServeDir::new(path));
     }
+    let page = |name: &'static str| {
+        let app = app.clone();
+        get(move |headers: HeaderMap| async move { app.serve(name, &headers) })
+    };
+    let files = app.clone();
     router
         .route("/", get(|| async { Redirect::temporary("/web/") }))
         .route("/web", get(|| async { Redirect::temporary("/web/") }))
-        .route(
-            "/web/",
-            get(|| async {
-                asset(
-                    "text/html; charset=utf-8",
-                    include_bytes!("../web/index.html").as_slice().into(),
-                )
-            }),
-        )
-        .route(
-            "/web/app.css",
-            get(|| async {
-                asset(
-                    "text/css; charset=utf-8",
-                    include_bytes!("../web/app.css").as_slice().into(),
-                )
-            }),
-        )
-        .route(
-            "/web/app.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_bytes!("../web/app.js").as_slice().into(),
-                )
-            }),
-        )
-        .route(
-            "/web/client.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_bytes!("../web/client.js").as_slice().into(),
-                )
-            }),
-        )
-        .route(
-            "/web/public.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_bytes!("../web/public.js").as_slice().into(),
-                )
-            }),
-        )
+        .route("/web/", page("index.html"))
         // An invite link. The token after # never reaches the server.
-        .route(
-            "/signup",
-            get(|| async {
-                asset(
-                    "text/html; charset=utf-8",
-                    include_bytes!("../web/index.html").as_slice().into(),
-                )
-            }),
-        )
+        .route("/signup", page("index.html"))
         // A public link's URL. The token is read by the page; the password
         // after # never reaches the server.
+        .route("/urls/{token}", page("public.html"))
         .route(
-            "/urls/{token}",
-            get(|| async {
-                asset(
-                    "text/html; charset=utf-8",
-                    include_bytes!("../web/public.html").as_slice().into(),
-                )
-            }),
-        )
-        .route(
-            "/web/worker.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_bytes!("../web/worker.js").as_slice().into(),
-                )
-            }),
-        )
-        .route(
-            "/web/drive.svg",
-            get(|| async {
-                asset(
-                    "image/svg+xml",
-                    include_bytes!("../web/drive.svg").as_slice().into(),
-                )
+            "/web/{*path}",
+            get(move |Path(path): Path<String>, headers: HeaderMap| async move {
+                files.serve(&path, &headers)
             }),
         )
         .route(
@@ -195,6 +125,69 @@ pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
                 }
             }),
         )
+}
+
+/// Files compiled into the binary by `build.rs`, each with a content ETag
+/// so browsers revalidate instead of downloading again.
+pub(crate) struct Embedded {
+    files: HashMap<&'static str, (Bytes, HeaderValue)>,
+}
+
+impl Embedded {
+    pub(crate) fn new(table: &'static [(&'static str, &'static [u8])]) -> Self {
+        let files = table
+            .iter()
+            .map(|(name, bytes)| {
+                let etag = format!("\"{}\"", hex::encode(&Sha256::digest(bytes)[..16]));
+                let etag = HeaderValue::from_str(&etag).expect("hex is a valid ETag");
+                (*name, (Bytes::from_static(bytes), etag))
+            })
+            .collect();
+        Self { files }
+    }
+
+    pub(crate) fn serve(&self, name: &str, headers: &HeaderMap) -> Response {
+        let Some((bytes, etag)) = self.files.get(name) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mut response = if etag_matches(headers, etag) {
+            (
+                StatusCode::NOT_MODIFIED,
+                [(header::CACHE_CONTROL, "no-cache")],
+            )
+                .into_response()
+        } else {
+            asset(content_type(name), bytes.clone())
+        };
+        response.headers_mut().insert(header::ETAG, etag.clone());
+        response
+    }
+}
+
+pub(crate) fn content_type(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+fn etag_matches(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let etag = etag.to_str().expect("ETag is ASCII");
+    headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
+        value.to_str().is_ok_and(|list| {
+            list.split(',').map(str::trim).any(|tag| {
+                let tag = tag.strip_prefix("W/").unwrap_or(tag);
+                tag == etag || tag == "*"
+            })
+        })
+    })
 }
 
 async fn optional(kind: &'static str, bytes: Option<Bytes>) -> Response {

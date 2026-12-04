@@ -1,0 +1,105 @@
+/* Design tokens. Colours use light-dark(), so a theme is chosen with the
+   color-scheme property alone: the system's by default, or the one saved
+   in Settings through data-theme on the root element. */
+
+:root {
+  color-scheme: light dark;
+
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.25rem;
+
+  --weight-regular: 400;
+  --weight-medium: 550;
+  --weight-semibold: 620;
+  --weight-bold: 700;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
+
+  --control-height: 36px;
+  --control-height-lg: 44px;
+  --row-height: 52px;
+  --sidebar-width: 248px;
+  --topbar-height: 64px;
+
+  --duration-fast: 100ms;
+  --duration: 160ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --bg: light-dark(#f6f5fa, #14111b);
+  --surface: light-dark(#ffffff, #1c1825);
+  --surface-raised: light-dark(#ffffff, #241f30);
+  --surface-sunken: light-dark(#f0eef6, #110e17);
+  --surface-hover: light-dark(#f1eff8, #2a2437);
+  --surface-active: light-dark(#e8e4f5, #332c44);
+  --border: light-dark(#e6e2ef, #312a3f);
+  --border-strong: light-dark(#d3cde2, #463d58);
+
+  --text: light-dark(#1b1629, #f0ecf8);
+  --text-muted: light-dark(#5c5570, #aca4bf);
+  --text-faint: light-dark(#8b84a0, #7d7592);
+
+  --primary: light-dark(#6d4aff, #8f75ff);
+  --primary-hover: light-dark(#5a35f0, #a38fff);
+  --primary-active: light-dark(#4b27d8, #b6a6ff);
+  --primary-soft: light-dark(#f0ecff, #2b2350);
+  --primary-soft-hover: light-dark(#e4ddff, #362c63);
+  --on-primary: #ffffff;
+  --selection: light-dark(#ebe5ff, #2f2655);
+
+  --danger: light-dark(#c11c46, #ff7896);
+  --danger-hover: light-dark(#a3123a, #ff96ae);
+  --danger-soft: light-dark(#fdebf0, #3a1824);
+  --success: light-dark(#18805a, #5bd39d);
+  --success-soft: light-dark(#e6f6ee, #15301f);
+  --warning: light-dark(#9a5a00, #f2b65e);
+  --warning-soft: light-dark(#fdf3e1, #33260f);
+  --info-soft: light-dark(#eef1ff, #1f2340);
+
+  --overlay: light-dark(rgb(24 16 48 / 0.34), rgb(0 0 0 / 0.6));
+  --shadow-sm: 0 1px 2px light-dark(rgb(28 20 50 / 0.06), rgb(0 0 0 / 0.4));
+  --shadow-md: 0 4px 14px light-dark(rgb(28 20 50 / 0.1), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(28 20 50 / 0.06), rgb(0 0 0 / 0.3));
+  --shadow-lg: 0 18px 50px light-dark(rgb(28 20 50 / 0.18), rgb(0 0 0 / 0.6)), 0 2px 8px light-dark(rgb(28 20 50 / 0.08), rgb(0 0 0 / 0.35));
+  --focus-ring: 0 0 0 3px light-dark(rgb(109 74 255 / 0.32), rgb(143 117 255 / 0.45));
+
+  --kind-folder: var(--primary);
+  --kind-image: light-dark(#1f9a62, #4fd093);
+  --kind-video: light-dark(#d4500d, #ff9a5c);
+  --kind-audio: light-dark(#c0266a, #ff7cb4);
+  --kind-pdf: light-dark(#d32f2f, #ff7b7b);
+  --kind-doc: light-dark(#1d6fd6, #6aaaff);
+  --kind-sheet: light-dark(#23853d, #62d17e);
+  --kind-archive: light-dark(#9a6500, #f0b850);
+  --kind-text: light-dark(#5b4ac4, #a99cff);
+  --kind-code: light-dark(#0f7c8c, #52cbdc);
+  --kind-file: var(--text-muted);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+:root[data-density="compact"] {
+  --row-height: 42px;
+  --control-height: 32px;
+}

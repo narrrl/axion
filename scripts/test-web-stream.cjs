@@ -64,10 +64,13 @@ test("Drive previews, file operations and dashboard unlock in Chromium", { timeo
   await page.locator("#username").fill("preview");
   await page.locator("#password").fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector("#workspace").hidden && !document.querySelector("#upload").disabled);
-  await page.locator("#files").setInputFiles(file);
-  const open = page.getByRole("button", { name: "Preview stream.webm", exact: true });
+  await page.waitForFunction(() => !document.querySelector("#workspace").hidden && document.querySelector("#main .empty-state, #main .file-table"));
+  const row = name => page.locator(".file-row").filter({ has: page.locator(".name-text").getByText(name, { exact: true }) });
+  const settled = () => page.waitForFunction(() => !document.querySelector(".transfer.running, .transfer.queued"));
+  await page.locator("#file-input").setInputFiles(file);
+  const open = row("stream.webm");
   await open.waitFor();
+  await settled();
 
   // Use Chromium itself to produce a real two-page PDF. Disable reliance on
   // its built-in PDF viewer by asserting on the application's rendered canvas.
@@ -75,53 +78,62 @@ test("Drive previews, file operations and dashboard unlock in Chromium", { timeo
   await source.setContent('<p style="break-after:page">First sheet</p><p>Second sheet</p>');
   const pdf = await source.pdf();
   await source.close();
-  await page.waitForFunction(() => !document.querySelector("#upload").disabled);
-  await page.locator("#files").setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: pdf });
-  const preview = page.getByRole("button", { name: "Preview notes.pdf", exact: true });
-  const viewer = page.locator(".file-preview");
-  async function checkPdf() {
-    await preview.click();
+  await page.locator("#file-input").setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: pdf });
+  await row("notes.pdf").waitFor();
+  await settled();
+  const viewer = page.locator("dialog.preview");
+  async function checkPdf(name = "notes.pdf") {
+    await row(name).dblclick();
     await viewer.getByText("Page 1 of 2").waitFor();
     await viewer.getByLabel("Page zoom").selectOption("2");
     await page.waitForFunction(() => {
       const sheet = document.querySelector(".pdf-sheet");
       return sheet.scrollWidth > sheet.clientWidth;
     });
-    await viewer.getByRole("button", { name: "Next", exact: true }).click();
+    await viewer.getByRole("button", { name: "Next page", exact: true }).click();
     await viewer.getByText("Page 2 of 2").waitFor();
     await viewer.getByRole("button", { name: "Read text" }).click();
     await viewer.getByText("Second sheet").waitFor();
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => !document.querySelector("#upload").disabled);
+    await viewer.waitFor({ state: "detached" });
   }
   await checkPdf();
-  await page.locator("#new-folder").click();
-  await page.locator("#dialog-name").fill("Archive");
-  await page.locator("#dialog-submit").click();
-  const archive = page.getByRole("button", { name: "Archive", exact: true });
-  await archive.waitFor();
-  for (const action of ["Copy", "Move"]) {
-    await page.getByLabel("Actions for notes.pdf", { exact: true }).click();
-    await page.getByRole("button", { name: action + " to…" }).click();
-    await (action === "Copy" ? archive : page.locator("#breadcrumbs").getByRole("button", { name: "My files" })).click();
-    await page.locator("#paste-item").click();
-    if (action === "Move") await page.locator("#dialog-name").fill("returned.pdf");
-    await page.locator("#dialog-submit").click();
-    await page.locator("#dialog").waitFor({ state: "hidden" });
-    if (action === "Copy") await checkPdf();
-    else await page.getByRole("button", { name: "Preview returned.pdf" }).waitFor();
-  }
+  await page.getByRole("button", { name: "New folder", exact: true }).click();
+  await page.locator("dialog.modal input").fill("Archive");
+  await page.locator("dialog.modal").getByRole("button", { name: "Create", exact: true }).click();
+  await row("Archive").waitFor();
+  await page.getByLabel("Actions for notes.pdf", { exact: true }).click();
+  await page.getByRole("menuitem", { name: "Make a copy…" }).click();
+  await row("Archive").dblclick();
+  await page.getByRole("button", { name: "Copy here", exact: true }).click();
+  await page.getByText("Item copied.").waitFor();
+  await checkPdf();
+  await page.locator(".breadcrumbs").getByRole("button", { name: "My files" }).click();
+  await row("Archive").waitFor();
+  await page.getByLabel("Actions for notes.pdf", { exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  await page.locator("dialog.modal input").fill("returned.pdf");
+  await page.locator("dialog.modal").getByRole("button", { name: "Rename", exact: true }).click();
+  await row("returned.pdf").waitFor();
+  await page.getByLabel("Actions for returned.pdf", { exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move to…" }).click();
+  await row("Archive").dblclick();
+  await page.getByRole("button", { name: "Move here", exact: true }).click();
+  await page.getByText("Item moved.").waitFor();
+  await row("returned.pdf").waitFor();
 
   await page.getByLabel("Actions for returned.pdf", { exact: true }).click();
-  await page.getByRole("button", { name: "Create public link" }).click();
-  await page.locator("#link-create").click();
-  await page.waitForFunction(() => document.querySelector("#link-url").value.includes("#"));
+  await page.getByRole("menuitem", { name: "Share link" }).click();
+  await page.locator("dialog.modal").getByRole("button", { name: "Create link", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector(".link-box input")?.value.includes("#"));
   const shared = await context.newPage();
-  await shared.goto(await page.locator("#link-url").inputValue());
-  await shared.getByRole("button", { name: "Preview returned.pdf" }).click();
+  await shared.goto(await page.locator(".link-box input").inputValue());
+  await shared.getByRole("button", { name: "Preview", exact: true }).click();
   await shared.getByText("Page 1 of 2").waitFor();
   await shared.close();
-  await page.locator("#link-close").click();
+  await page.locator("dialog.modal").getByRole("button", { name: "Done", exact: true }).click();
+  await page.locator(".breadcrumbs").getByRole("button", { name: "My files" }).click();
+  await open.waitFor();
 
   const adminPage = await context.newPage();
   const origin = `http://${admin}`;
@@ -162,23 +174,23 @@ test("Drive previews, file operations and dashboard unlock in Chromium", { timeo
   });
   for (mode of ["manifest", "corrupt", "expired", "slow"]) {
     blocks = 0;
-    await open.click();
-    const dialog = page.locator(".file-preview");
+    await open.dblclick();
+    const dialog = viewer;
     if (mode === "manifest" || mode === "corrupt") {
       await dialog.getByText("This file failed its integrity check.").waitFor();
       assert.equal(blocks, mode === "manifest" ? 0 : 1);
     } else {
       try {
-        await page.waitForFunction(() => document.querySelector(".file-preview video")?.readyState >= 2);
+        await page.waitForFunction(() => document.querySelector("dialog.preview video")?.readyState >= 2);
         if (mode === "expired") assert.equal(refreshes, 1);
         if (mode === "slow") {
           await dialog.locator("video").evaluate(video => video.play());
-          await page.waitForFunction(() => document.querySelector(".file-preview video").currentTime > 0);
+          await page.waitForFunction(() => document.querySelector("dialog.preview video").currentTime > 0);
           assert.equal(blocks, 2);
         }
       } finally { release?.(); }
     }
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => !document.querySelector("#upload").disabled);
+    await viewer.waitFor({ state: "detached" });
   }
 });

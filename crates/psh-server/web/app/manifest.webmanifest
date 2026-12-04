@@ -1,0 +1,10 @@
+{
+  "name": "Drive",
+  "short_name": "Drive",
+  "start_url": "/web/",
+  "scope": "/web/",
+  "display": "standalone",
+  "background_color": "#f7f6fb",
+  "theme_color": "#6d4aff",
+  "icons": [{ "src": "/web/drive.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

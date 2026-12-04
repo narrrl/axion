@@ -107,7 +107,7 @@ async fn a_visitor_reads_a_public_folder_with_the_url_alone() {
     // the fragment; the server never sees it.
     let (status, page) = get_page(&url).await;
     assert_eq!(status, 200);
-    assert!(page.contains("/web/public.js"), "{page}");
+    assert!(page.contains("/web/js/public.js"), "{page}");
 
     // Nothing outside the shared folder is reachable.
     assert!(visitor.get_node(&private).await.unwrap_or(None).is_none());

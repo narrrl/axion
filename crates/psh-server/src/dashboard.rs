@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::{net::IpAddr, time::Instant};
 
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -23,6 +23,7 @@ use psh_domain::time::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
 
 use crate::admin_token::{self, Check};
+use crate::web::{ADMIN_ASSETS, Embedded};
 
 #[derive(Clone)]
 pub(crate) struct Dashboard {
@@ -45,42 +46,20 @@ pub(crate) fn routes(dashboard: Dashboard) -> Router {
             dashboard.clone(),
             require_token,
         ));
+    let assets = Arc::new(Embedded::new(ADMIN_ASSETS));
+    let files = assets.clone();
     Router::new()
         .route(
             "/admin/",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                    include_str!("../web/admin.html"),
-                )
-            }),
+            get(move |headers: HeaderMap| async move { assets.serve("index.html", &headers) }),
         )
         .route(
-            "/admin/style.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../web/admin.css"),
-                )
-            }),
-        )
-        .route(
-            "/admin/app.js",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../web/admin.js"),
-                )
-            }),
-        )
-        .route(
-            "/admin/drive.svg",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "image/svg+xml")],
-                    include_str!("../web/drive.svg"),
-                )
-            }),
+            "/admin/assets/{*path}",
+            get(
+                move |Path(path): Path<String>, headers: HeaderMap| async move {
+                    files.serve(&path, &headers)
+                },
+            ),
         )
         .route("/admin/traffic", get(traffic))
         .route("/admin/diagnostics", get(diagnostics_snapshot))
@@ -142,7 +121,8 @@ async fn local_dashboard(request: Request, next: Next) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = next.run(request).await;
-    response.headers_mut().extend([
+    let headers = response.headers_mut();
+    for (name, value) in [
         (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         (
             header::X_CONTENT_TYPE_OPTIONS,
@@ -159,7 +139,9 @@ async fn local_dashboard(request: Request, next: Next) -> Response {
                 "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )),
         ),
-    ]);
+    ] {
+        headers.insert(name, value);
+    }
     response
 }
 

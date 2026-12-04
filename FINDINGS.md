@@ -429,3 +429,24 @@ the recovered name session key.
 A sandboxed iframe can disable the browser’s native PDF viewer. Rendering
 decrypted bytes with a same-origin PDF.js worker avoids the plugin restriction
 and lets the same document open from an account or a public share.
+
+### Responsive browser transfers
+
+A wasm worker that runs one command at a time freezes the page while one
+large transfer runs. Splitting a transfer into one-block steps and queueing
+interactive commands ahead of them keeps browsing responsive with no
+shared-state concurrency in the wasm client. The SDK would benefit from
+the same split: a block-level upload and download API that callers can
+schedule themselves.
+
+Uploaded thumbnails must be the first entry in the manifest. The browser
+can make them with `OffscreenCanvas` inside the worker, so no image data
+crosses back to the page.
+
+### Custom link passwords
+
+A link with `Flags` 3 (generated plus custom password) authenticates with
+the generated password from the URL fragment followed by the custom
+password, as upstream `getSharedLinkPassword` joins them. `GET
+drive/urls/{token}/info` reveals the flag before the handshake, so a
+visitor page can ask for the custom part only when it is needed.

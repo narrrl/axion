@@ -1,0 +1,612 @@
+// The Drive app: sign-in and sign-up, the workspace shell, routing,
+// uploads and shortcuts. Views live in explorer.js and settings.js.
+
+import { h, $, $$, announce } from "./dom.js";
+import { icon } from "./icons.js";
+import { bytes, plural } from "./format.js";
+import { startWorker, modulusKey } from "./worker-client.js";
+import { toast, modal, promptName, openMenu, closeMenu, errorText } from "./ui.js";
+import { Transfers } from "./transfers.js";
+import { Explorer } from "./explorer.js";
+import { renderSettings, initial, THEMES, currentTheme, setTheme } from "./settings.js";
+
+class App {
+  constructor() {
+    this.client = null;
+    this.ready = false;
+    this.profile = null;
+    this.rootId = null;
+    this.route = { name: "files" };
+    this.instanceName = "Drive";
+    this.call = (...args) => this.client.call(...args);
+    this.explorer = new Explorer(this);
+    this.transfers = new Transfers({ onSettled: () => this.afterTransfers() });
+    // A sign-up link is /signup#{token}; the token never reaches the server's logs.
+    this.inviteToken = location.pathname === "/signup" ? decodeURIComponent(location.hash.slice(1)) : "";
+    this.newAccount = false;
+    this.refreshTimer = null;
+  }
+
+  // ---- Worker ----------------------------------------------------------
+
+  async launchWorker() {
+    this.client?.terminate();
+    this.ready = false;
+    this.client = startWorker({
+      onFatal: message => {
+        this.ready = false;
+        $("#login-button").disabled = true;
+        $("#signup-button").disabled = true;
+        this.authError(message);
+      },
+    });
+    await this.client.ready;
+    this.ready = true;
+  }
+
+  // ---- Sign-in ---------------------------------------------------------
+
+  authError(message = "") {
+    $("#auth-error").textContent = message;
+    $("#auth-error").hidden = !message;
+  }
+
+  authStep(step) {
+    $("#login").hidden = step !== "login";
+    $("#totp").hidden = step !== "totp";
+    $("#signup").hidden = step !== "signup";
+    const copy = {
+      login: ["Sign in", `to continue to ${this.instanceName}`],
+      totp: ["Two-factor authentication", "Enter the code from your authenticator app."],
+      signup: ["Create your account", "Checking your invite…"],
+    }[step];
+    $("#auth-title").textContent = copy[0];
+    $("#auth-description").textContent = copy[1];
+  }
+
+  async signIn(event, secondFactor) {
+    event?.preventDefault();
+    const submit = secondFactor ? $("#totp-button") : $("#login-button");
+    if (submit.classList.contains("loading")) return;
+    submit.classList.add("loading");
+    submit.disabled = true;
+    this.authError();
+    try {
+      const password = $("#password").value;
+      $("#password").value = "";
+      const result = secondFactor
+        ? await this.call("totp", { code: $("#code").value.trim() })
+        : await this.call("login", { username: $("#username").value, password, modulusKey: await modulusKey });
+      if (result.totp && !result.username) {
+        this.authStep("totp");
+        $("#code").focus();
+        return;
+      }
+      $("#code").value = "";
+      this.setProfile(result);
+      if (this.newAccount) {
+        this.newAccount = false;
+        // The photo apps need a photos volume and cannot make one.
+        await this.call("photosVolume").catch(() => {});
+      }
+      this.enterWorkspace();
+    } catch (error) {
+      this.authStep("login");
+      this.authError(errorText(error));
+      $("#password").focus();
+    } finally {
+      submit.classList.remove("loading");
+      submit.disabled = !this.ready;
+    }
+  }
+
+  async startSignup() {
+    this.authStep("signup");
+    if (!this.inviteToken) {
+      $("#auth-description").textContent = "";
+      this.authError("This invite link is incomplete. Ask for the full link again.");
+      return;
+    }
+    try {
+      const offer = await this.call("signupCheck", { token: this.inviteToken });
+      $("#signup-domain").textContent = `@${offer.domain}`;
+      $("#auth-description").textContent =
+        `You’re invited to ${bytes(offer.maxSpace)} of end-to-end encrypted storage. This link works once, until ${new Date(offer.expires * 1000).toLocaleString()}.`;
+      $("#signup-button").disabled = false;
+      $("#signup-username").focus();
+    } catch (error) {
+      $("#auth-description").textContent = "";
+      this.authError(errorText(error));
+    }
+  }
+
+  async signUp(event) {
+    event.preventDefault();
+    if ($("#signup-password").value !== $("#signup-confirm").value) {
+      this.authError("The passwords do not match.");
+      $("#signup-confirm").focus();
+      return;
+    }
+    const submit = $("#signup-button");
+    submit.classList.add("loading");
+    submit.disabled = true;
+    this.authError();
+    let created;
+    try {
+      created = await this.call("signup", {
+        token: this.inviteToken,
+        username: $("#signup-username").value,
+        displayName: $("#signup-name").value,
+        password: $("#signup-password").value,
+        modulusKey: await modulusKey,
+      });
+    } catch (error) {
+      this.authError(errorText(error));
+    } finally {
+      submit.classList.remove("loading");
+      submit.disabled = false;
+    }
+    if (!created) return;
+    history.replaceState(null, "", "/web/");
+    $("#username").value = $("#signup-username").value.trim().toLowerCase();
+    $("#password").value = $("#signup-password").value;
+    $("#signup").reset();
+    this.newAccount = true;
+    this.authStep("login");
+    await this.signIn(null, false);
+  }
+
+  passwordStrength() {
+    const value = $("#signup-password").value;
+    let score = 0;
+    if (value.length >= 8) score++;
+    if (value.length >= 12) score++;
+    if (/[a-z]/.test(value) && /[A-Z]/.test(value)) score++;
+    if (/\d/.test(value) && /[^A-Za-z0-9]/.test(value) || value.length >= 16) score++;
+    $(".strength").dataset.score = value ? String(Math.max(1, score)) : "0";
+    $("#strength-hint").textContent = !value ? "At least 8 characters. A long passphrase is best."
+      : ["Too short.", "Weak. Add length.", "Fair. Longer is better.", "Good.", "Strong."][value.length < 8 ? 0 : score];
+  }
+
+  async signOut() {
+    if (this.transfers.active) {
+      const ok = await modal({ title: "Sign out?", description: "Transfers in progress will stop.", submit: "Sign out", danger: true, action: () => true });
+      if (!ok) return;
+      this.transfers.cancelAll();
+    }
+    let failed = false;
+    try { await this.call("logout"); } catch { failed = true; }
+    this.explorer.reset();
+    this.transfers.jobs = [];
+    this.transfers.render();
+    this.profile = null;
+    this.rootId = null;
+    $("#workspace").hidden = true;
+    $("#auth").hidden = false;
+    $("#main").replaceChildren();
+    history.replaceState(null, "", "/web/");
+    document.title = this.instanceName;
+    this.authStep("login");
+    this.authError(failed ? "Signed out here. The server could not confirm that the session ended." : "");
+    await this.launchWorker();
+    $("#login-button").disabled = false;
+    $("#username").focus();
+  }
+
+  // ---- Workspace -------------------------------------------------------
+
+  enterWorkspace() {
+    $("#auth").hidden = true;
+    $("#workspace").hidden = false;
+    if (!location.hash.startsWith("#/")) history.replaceState(null, "", "#/files");
+    this.routeChanged();
+    $("#main").focus();
+  }
+
+  setProfile(profile) {
+    this.profile = profile;
+    $("#avatar").textContent = initial(profile.displayName);
+    const percent = profile.quota ? Math.min(100, (100 * profile.used) / profile.quota) : 0;
+    $("#storage-meter").style.width = `${percent}%`;
+    $("#storage-meter").parentElement.className = `meter${percent > 95 ? " full" : percent > 80 ? " warn" : ""}`;
+    $("#storage-text").textContent = `${bytes(profile.used)} of ${bytes(profile.quota)} used`;
+    $("#storage-percent").textContent = `${Math.round(percent)}%`;
+  }
+
+  async refreshAccount() {
+    try { this.setProfile(await this.call("account")); } catch { /* the next change refreshes it */ }
+  }
+
+  buildShell() {
+    const navIcons = { files: ["drive", "My files"], recent: ["clock", "Recent"], trash: ["trash", "Trash"], settings: ["settings", "Settings"] };
+    for (const link of $$(".nav-item")) {
+      const [name, label] = navIcons[link.dataset.route];
+      link.replaceChildren(icon(name), h("span", { text: label }));
+    }
+    $("#new-button").replaceChildren(icon("plus"), h("span", { text: "New" }));
+    $("#new-button").onclick = event => openMenu(event.currentTarget, this.newMenuItems(), { label: "New", align: "start" });
+    $("#menu-button").replaceChildren(icon("menu"));
+    $("#sidebar-close").replaceChildren(icon("x"));
+    $(".search-icon").replaceChildren(icon("search"));
+    $("#drop-icon").replaceChildren(icon("upload", { size: 32 }));
+    this.updateThemeButton();
+    $("#theme-button").onclick = () => {
+      const order = THEMES.map(([value]) => value);
+      setTheme(order[(order.indexOf(currentTheme()) + 1) % order.length]);
+      this.updateThemeButton();
+      if (this.route.name === "settings") renderSettings(this);
+    };
+    $("#account-button").onclick = event => openMenu(event.currentTarget, [
+      { label: this.profile?.displayName ?? "", icon: "user", disabled: true, run: () => {} },
+      "-",
+      { label: "Settings", icon: "settings", run: () => this.navigate("#/settings") },
+      { label: "Sign out", icon: "logout", run: () => this.signOut() },
+    ], { label: "Account" });
+    $("#menu-button").onclick = () => this.toggleSidebar(true);
+    $("#sidebar-close").onclick = () => this.toggleSidebar(false);
+    $("#scrim").onclick = () => this.toggleSidebar(false);
+    for (const link of $$(".nav-item")) link.addEventListener("click", () => this.toggleSidebar(false));
+    $("#search").onsubmit = event => {
+      event.preventDefault();
+      const query = $("#search-input").value.trim();
+      if (query) this.navigate(`#/search/${encodeURIComponent(query)}`);
+    };
+    $("#file-input").onchange = () => {
+      const files = [...$("#file-input").files].map(file => ({ file, path: file.name }));
+      $("#file-input").value = "";
+      this.upload(files, {});
+    };
+    $("#folder-input").onchange = () => {
+      const files = [...$("#folder-input").files].map(file => ({ file, path: file.webkitRelativePath || file.name }));
+      $("#folder-input").value = "";
+      this.upload(files, {});
+    };
+    addEventListener("hashchange", () => this.routeChanged());
+    addEventListener("keydown", event => this.keydown(event));
+    this.windowDrop();
+  }
+
+  updateThemeButton() {
+    const [, label, name] = THEMES.find(([value]) => value === currentTheme());
+    $("#theme-button").replaceChildren(icon(name));
+    $("#theme-button").setAttribute("aria-label", `Theme: ${label}. Change theme`);
+    $("#theme-button").title = `Theme: ${label}`;
+  }
+
+  toggleSidebar(open) {
+    $("#sidebar").classList.toggle("open", open);
+    $("#scrim").hidden = !open;
+    $("#menu-button").setAttribute("aria-expanded", String(open));
+    if (open) $(".nav-item").focus();
+  }
+
+  newMenuItems() {
+    const inFiles = this.route.name === "files";
+    return [
+      { label: "New folder", icon: "folder-plus", hint: "⇧N", run: () => this.createFolder(), disabled: !inFiles },
+      "-",
+      { label: "Upload files", icon: "upload", hint: "U", run: () => this.pickFiles() },
+      { label: "Upload folder", icon: "folder-up", run: () => this.pickFolder() },
+    ];
+  }
+
+  // ---- Routing ---------------------------------------------------------
+
+  /// Goes to `hash`, adding a history entry.
+  navigate(hash) {
+    if (location.hash === hash) this.routeChanged();
+    else location.hash = hash;
+  }
+
+  /// Records `hash` as the current place without loading it.
+  setRoute(hash) {
+    history.pushState(null, "", hash);
+    this.markNav();
+  }
+
+  parseRoute() {
+    const [, name = "files", ...rest] = location.hash.split("/");
+    const value = rest.length ? decodeURIComponent(rest.join("/")) : undefined;
+    return { name, value };
+  }
+
+  markNav() {
+    const { name } = this.parseRoute();
+    const section = name === "search" ? null : name;
+    for (const link of $$(".nav-item")) {
+      if (link.dataset.route === section) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+
+  async routeChanged() {
+    if (!this.profile) return;
+    closeMenu();
+    const route = this.parseRoute();
+    this.route = route;
+    this.markNav();
+    if (route.name !== "search") $("#search-input").value = "";
+    else $("#search-input").value = route.value ?? "";
+    const explorer = this.explorer;
+    switch (route.name) {
+      case "settings":
+        await this.refreshAccount();
+        renderSettings(this);
+        break;
+      case "trash":
+        await explorer.load("trash");
+        break;
+      case "recent":
+        await explorer.load("recent");
+        break;
+      case "search":
+        if (route.value) await explorer.load("search", { query: route.value });
+        break;
+      default: {
+        const listing = await explorer.load("files", { id: route.value ?? this.rootId ?? undefined });
+        if (listing && !this.rootId) this.rootId = listing.crumbs?.[0]?.id ?? listing.id;
+      }
+    }
+    requestAnimationFrame(() => $("#page-title")?.focus({ preventScroll: true }));
+  }
+
+  // ---- Keyboard --------------------------------------------------------
+
+  keydown(event) {
+    if ($("#workspace").hidden || document.querySelector("dialog[open]") || document.querySelector(".menu")) return;
+    const typing = event.target.closest("input, textarea, select, [contenteditable]");
+    if (typing) {
+      if (event.key === "Escape" && event.target.id === "search-input") event.target.blur();
+      return;
+    }
+    const key = event.key;
+    if (key === "/" && !event.ctrlKey && !event.metaKey) {
+      $("#search-input").focus();
+      event.preventDefault();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      if (this.isExplorer() && this.explorer.shortcut(event)) event.preventDefault();
+      return;
+    }
+    if (key.toLowerCase() === "u" && !event.shiftKey) { this.pickFiles(); event.preventDefault(); return; }
+    if (key === "N" && event.shiftKey && this.route.name === "files") { this.createFolder(); event.preventDefault(); return; }
+    if (this.isExplorer() && this.explorer.shortcut(event)) event.preventDefault();
+  }
+
+  isExplorer() {
+    return ["files", "trash", "recent", "search"].includes(this.route.name);
+  }
+
+  // ---- Creating and uploading -------------------------------------------
+
+  async createFolder() {
+    if (this.route.name !== "files") await this.navigate("#/files");
+    await promptName({
+      title: "New folder", value: "", submit: "Create",
+      action: async name => {
+        await this.call("mkdir", { name });
+        toast(`Folder “${name}” created.`, { kind: "success" });
+        await this.explorer.refresh();
+      },
+    });
+  }
+
+  pickFiles() {
+    $("#file-input").click();
+  }
+
+  pickFolder() {
+    $("#folder-input").click();
+  }
+
+  dropHint(name) {
+    $("#drop-overlay").hidden = name === undefined;
+    $("#drop-target").textContent = name ? `into “${name}”` : this.explorer.listing ? `into “${this.explorer.listing.title}”` : "";
+  }
+
+  /// Uploads files dragged in from outside the browser, anywhere on the page.
+  windowDrop() {
+    let depth = 0;
+    const external = event => event.dataTransfer?.types.includes("Files") && !event.dataTransfer.types.includes("application/x-psh-items");
+    addEventListener("dragenter", event => {
+      if (!external(event) || !this.profile) return;
+      depth++;
+      if (this.route.name === "files") this.dropHint(null);
+    });
+    addEventListener("dragleave", event => {
+      if (!external(event)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) this.dropHint(undefined);
+    });
+    addEventListener("dragover", event => {
+      if (!external(event) || !this.profile) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = this.route.name === "files" ? "copy" : "none";
+    });
+    addEventListener("drop", event => {
+      depth = 0;
+      this.dropHint(undefined);
+      if (!external(event)) return;
+      event.preventDefault();
+      if (this.route.name === "files" && this.profile) this.uploadDrop(event.dataTransfer, {});
+      else if (this.profile) toast("Open My files to upload there.");
+    });
+  }
+
+  /// Reads dropped files and folders, keeping their relative paths.
+  async uploadDrop(dataTransfer, target) {
+    const entries = [...dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
+    const files = [];
+    if (!entries.length) {
+      for (const file of dataTransfer.files) files.push({ file, path: file.name });
+    } else {
+      const readAll = reader => new Promise((resolve, reject) => {
+        const all = [];
+        const step = () => reader.readEntries(batch => batch.length ? (all.push(...batch), step()) : resolve(all), reject);
+        step();
+      });
+      const walk = async (entry, prefix) => {
+        if (entry.isFile) {
+          const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+          files.push({ file, path: prefix + entry.name });
+        } else if (entry.isDirectory) {
+          const children = await readAll(entry.createReader());
+          if (!children.length) files.push({ folder: true, path: `${prefix}${entry.name}` });
+          for (const child of children) await walk(child, `${prefix}${entry.name}/`);
+        }
+      };
+      try {
+        for (const entry of entries) await walk(entry, "");
+      } catch (error) {
+        toast(`Could not read the dropped items: ${errorText(error)}`, { kind: "error" });
+        return;
+      }
+    }
+    this.upload(files, target);
+  }
+
+  /// Queues uploads. `files` are `{ file, path }` with `/`-separated paths
+  /// relative to the target; `{ folder: true, path }` marks an empty folder.
+  async upload(files, { folderId, parentName }) {
+    if (!files.length) return;
+    const listing = this.explorer.mode === "files" ? this.explorer.listing : null;
+    let base = folderId ?? listing?.id;
+    if (!base) {
+      toast("Open a folder in My files to upload.", { kind: "error" });
+      return;
+    }
+    if (parentName) {
+      try {
+        base = (await this.call("ensureFolder", { parent: listing.id, name: parentName })).id;
+      } catch (error) {
+        toast(errorText(error), { kind: "error" });
+        return;
+      }
+    }
+    // Name clashes are only known for the folder on screen.
+    const existing = new Map(base === listing?.id ? listing.items.map(item => [item.name, item]) : []);
+    const clashes = files.filter(entry => !entry.folder && !entry.path.includes("/") && existing.has(entry.path) && !existing.get(entry.path).folder);
+    let resolution = "replace";
+    if (clashes.length) {
+      resolution = await this.askClash(clashes);
+      if (!resolution) return;
+    }
+    const taken = new Set(existing.keys());
+    const folders = new Map([["", Promise.resolve(base)]]);
+    const ensure = path => {
+      if (folders.has(path)) return folders.get(path);
+      const slash = path.lastIndexOf("/");
+      const parent = slash < 0 ? "" : path.slice(0, slash);
+      const name = path.slice(slash + 1);
+      const promise = ensure(parent).then(parentId => this.call("ensureFolder", { parent: parentId, name }).then(result => result.id));
+      promise.catch(() => folders.delete(path));
+      folders.set(path, promise);
+      return promise;
+    };
+    let queued = 0;
+    for (const entry of files) {
+      const slash = entry.path.lastIndexOf("/");
+      const dir = slash < 0 ? "" : entry.path.slice(0, slash);
+      if (entry.folder) {
+        ensure(entry.path).catch(error => toast(errorText(error), { kind: "error" }));
+        continue;
+      }
+      let name = entry.path.slice(slash + 1);
+      let replace;
+      if (!dir && existing.has(name) && !existing.get(name).folder) {
+        if (resolution === "skip") continue;
+        if (resolution === "replace") replace = existing.get(name).id;
+        else name = freeName(name, taken);
+      }
+      taken.add(name);
+      const file = entry.file;
+      this.transfers.add({
+        name, size: file.size, kind: "upload", item: { name, mime: file.type },
+        run: async (signal, onProgress) => {
+          const folder = await ensure(dir);
+          return this.call("upload", { file, folder, name, replace }, { signal, onProgress });
+        },
+        onDone: () => this.scheduleRefresh(),
+      });
+      queued++;
+    }
+    if (queued) announce(`Uploading ${plural(queued, "file")}.`);
+    else this.scheduleRefresh();
+  }
+
+  askClash(clashes) {
+    let choice;
+    const pick = value => event => { choice = value; event.currentTarget.closest("form").requestSubmit(); };
+    return modal({
+      title: clashes.length === 1 ? "File already exists" : `${clashes.length} files already exist`,
+      description: clashes.length === 1
+        ? `“${clashes[0].path}” is already in this folder.`
+        : "Some files have the same names as files in this folder.",
+      cancel: null,
+      content: [h("div", { class: "stack" },
+        h("button", { type: "button", class: "btn secondary block", onclick: pick("replace") }, icon("history"), h("span", { text: "Replace (keeps the old one as a version)" })),
+        h("button", { type: "button", class: "btn secondary block", onclick: pick("keep") }, icon("copy"), h("span", { text: "Keep both" })),
+        h("button", { type: "button", class: "btn ghost block", onclick: pick("skip") }, h("span", { text: clashes.length === 1 ? "Skip this file" : "Skip these files" })))],
+      action: () => choice,
+    });
+  }
+
+  scheduleRefresh() {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      if (this.route.name === "files") this.explorer.refresh();
+      this.refreshAccount();
+    }, 600);
+  }
+
+  afterTransfers() {
+    this.scheduleRefresh();
+  }
+
+  // ---- Start -----------------------------------------------------------
+
+  start() {
+    this.buildShell();
+    $("#login").addEventListener("submit", event => this.signIn(event, false));
+    $("#totp").addEventListener("submit", event => this.signIn(event, true));
+    $("#signup").addEventListener("submit", event => this.signUp(event));
+    $("#signup-password").addEventListener("input", () => this.passwordStrength());
+    $("#cancel-login").onclick = async () => {
+      await this.call("logout").catch(() => {});
+      this.authStep("login");
+      $("#username").focus();
+    };
+    for (const toggle of $$("[data-reveal]")) {
+      toggle.onclick = () => {
+        const input = $(`#${toggle.dataset.reveal}`);
+        const shown = input.type === "text";
+        input.type = shown ? "password" : "text";
+        toggle.textContent = shown ? "Show" : "Hide";
+        toggle.setAttribute("aria-pressed", String(!shown));
+        toggle.setAttribute("aria-label", shown ? "Show password" : "Hide password");
+      };
+    }
+    if (!window.isSecureContext) {
+      this.authError("Open Drive over HTTPS or on localhost to sign in securely.");
+      return;
+    }
+    this.launchWorker().then(() => {
+      $("#login-button").disabled = false;
+      if (this.inviteToken || location.pathname === "/signup") return this.startSignup();
+      $("#username").focus();
+    }).catch(error => this.authError(errorText(error)));
+  }
+}
+
+function freeName(name, taken) {
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  for (let n = 1; ; n++) {
+    const candidate = `${stem} (${n})${extension}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+new App().start();
