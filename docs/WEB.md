@@ -42,7 +42,8 @@ Serve `/web/`, the Proton API and `/storage/blocks/` on the same origin.
 The browser requires HTTPS outside localhost. Browser users trust the web
 client served by their instance, including its configured SRP modulus signer.
 Password sign-in, encrypted key unlocking and TOTP all use the same endpoints
-as native clients. Reloading the page starts a fresh browser session.
+as native clients. A reload keeps the tab signed in; see
+[Staying signed in](#staying-signed-in).
 
 ## Layout
 
@@ -104,7 +105,24 @@ target folder when the user navigates elsewhere.
 - **Shortcuts**: `/` search, `U` upload, `Shift+N` new folder, `F2`
   rename, `Del` trash, `I` details, `Backspace` parent folder.
 
-Reloading the page still starts a fresh browser session.
+## Staying signed in
+
+A reload, or reopening the address of a folder, keeps the tab signed in and
+returns to the same place. After sign-in and after every token refresh the
+WebAssembly client hands the worker the session UID, the refresh token and
+the user keys' passphrases (never the password). The worker seals them with
+AES-GCM under a key it generated as non-extractable and keeps in the
+origin's IndexedDB; the page stores only the sealed copy, in
+`sessionStorage`. On load the page gives the sealed copy back, the worker
+opens it, refreshes the session and unlocks the keys again.
+
+The copy lives as long as the tab: a new tab or window signs in afresh,
+closing the tab forgets it, and signing out removes it. A password change
+or 2FA change re-saves it. The trade-off: script running in this origin
+while the tab is open could ask the worker to open the sealed copy, which
+the strict content security policy guards against. A reload during the
+moment a refreshed token is being saved can leave a stale copy, in which
+case the page asks for the password.
 
 ## Previews
 

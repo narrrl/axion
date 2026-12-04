@@ -11,9 +11,16 @@ use crate::crypto::{self, PrivateKey};
 
 pub struct Pending {
     session: Session,
-    password: Zeroizing<String>,
+    secret: KeySecret,
     trusted_modulus: Vec<String>,
     pub totp: bool,
+}
+
+/// What unlocks the user keys: the password at sign-in, or the passphrases
+/// derived from it when a saved session resumes.
+enum KeySecret {
+    Password(Zeroizing<String>),
+    Passphrases(Vec<(String, Zeroizing<Vec<u8>>)>),
 }
 
 pub struct Address {
@@ -33,6 +40,9 @@ pub struct Account {
     pub primary: usize,
     /// Every user key with its ID, kept to re-lock them on a password change.
     user_keys: Vec<(String, PrivateKey)>,
+    /// The passphrase of each unlocked user key, kept so the session can be
+    /// saved for a reload without the password.
+    key_passphrases: Vec<(String, Zeroizing<Vec<u8>>)>,
     /// Whether every user key unlocked at sign-in.
     all_user_keys: bool,
     username: String,
@@ -106,7 +116,7 @@ impl Pending {
         }
         Ok(Self {
             session: Session::from_json(&auth)?,
-            password,
+            secret: KeySecret::Password(password),
             trusted_modulus: trusted,
             totp: auth["2FA"]["TOTP"].as_u64() == Some(1),
         })
@@ -139,19 +149,22 @@ impl Pending {
     pub async fn unlock(self) -> Result<Account> {
         let result = self.unlock_keys().await;
         match result {
-            Ok((addresses, primary, user, user_keys, all_user_keys)) => Ok(Account {
-                session: self.session,
-                trusted_modulus: self.trusted_modulus,
-                addresses,
-                primary,
-                user_keys,
-                all_user_keys,
-                totp: self.totp,
-                username: user["Name"].as_str().unwrap_or_default().into(),
-                display_name: user["DisplayName"].as_str().unwrap_or_default().into(),
-                used: user["UsedSpace"].as_u64().unwrap_or(0),
-                quota: user["MaxSpace"].as_u64().unwrap_or(0),
-            }),
+            Ok((addresses, primary, user, (user_keys, key_passphrases), all_user_keys)) => {
+                Ok(Account {
+                    session: self.session,
+                    trusted_modulus: self.trusted_modulus,
+                    addresses,
+                    primary,
+                    user_keys,
+                    key_passphrases,
+                    all_user_keys,
+                    totp: self.totp,
+                    username: user["Name"].as_str().unwrap_or_default().into(),
+                    display_name: user["DisplayName"].as_str().unwrap_or_default().into(),
+                    used: user["UsedSpace"].as_u64().unwrap_or(0),
+                    quota: user["MaxSpace"].as_u64().unwrap_or(0),
+                })
+            }
             Err(error) => {
                 self.cancel().await;
                 Err(error)
@@ -162,35 +175,55 @@ impl Pending {
     #[allow(clippy::type_complexity)]
     async fn unlock_keys(
         &self,
-    ) -> Result<(Vec<Address>, usize, Value, Vec<(String, PrivateKey)>, bool)> {
-        let salts = self
-            .session
-            .locked("GET", "/core/v4/keys/salts", None)
-            .await?;
+    ) -> Result<(
+        Vec<Address>,
+        usize,
+        Value,
+        (Vec<(String, PrivateKey)>, Vec<(String, Zeroizing<Vec<u8>>)>),
+        bool,
+    )> {
+        let salts = match self.secret {
+            KeySecret::Password(_) => {
+                self.session
+                    .locked("GET", "/core/v4/keys/salts", None)
+                    .await?
+            }
+            KeySecret::Passphrases(_) => Value::Null,
+        };
         let mut user = self.session.locked("GET", "/core/v4/users", None).await?["User"].take();
         let address_data = self
             .session
             .locked("GET", "/core/v4/addresses", None)
             .await?;
         let mut user_keys = Vec::new();
+        let mut passphrases = Vec::new();
         let mut all_user_keys = true;
         for key in array(&user, "Keys")? {
             let id = field(key, "ID")?;
-            if let Some(salt) = array(&salts, "KeySalts")?
-                .iter()
-                .find(|salt| salt["ID"].as_str() == Some(id))
-                .and_then(|salt| salt["KeySalt"].as_str())
-            {
-                let passphrase = Zeroizing::new(crypto::derive_key_passphrase(
-                    self.password.as_bytes(),
-                    &decode(salt)?,
-                )?);
-                if let Ok(unlocked) =
+            let passphrase = match &self.secret {
+                KeySecret::Password(password) => salts["KeySalts"]
+                    .as_array()
+                    .and_then(|list| list.iter().find(|salt| salt["ID"].as_str() == Some(id)))
+                    .and_then(|salt| salt["KeySalt"].as_str())
+                    .map(|salt| -> Result<_> {
+                        Ok(crypto::derive_key_passphrase(
+                            password.as_bytes(),
+                            &decode(salt)?,
+                        )?)
+                    })
+                    .transpose()?,
+                KeySecret::Passphrases(known) => known
+                    .iter()
+                    .find(|(known, _)| known == id)
+                    .map(|(_, passphrase)| passphrase.clone()),
+            };
+            if let Some(passphrase) = passphrase
+                && let Ok(unlocked) =
                     PrivateKey::from_armored(field(key, "PrivateKey")?, &passphrase)
-                {
-                    user_keys.push((id.to_owned(), unlocked));
-                    continue;
-                }
+            {
+                user_keys.push((id.to_owned(), unlocked));
+                passphrases.push((id.to_owned(), passphrase));
+                continue;
             }
             all_user_keys = false;
         }
@@ -234,13 +267,72 @@ impl Pending {
                 "Could not unlock the account’s primary address key.",
             ))?,
             user,
-            user_keys,
+            (user_keys, passphrases),
             all_user_keys,
         ))
     }
 }
 
 impl Account {
+    /// What a reload needs to resume this session without the password:
+    /// the session's refresh token and the user keys' passphrases. The
+    /// worker encrypts it before it leaves the WebAssembly client.
+    pub fn saved(&self) -> Zeroizing<String> {
+        let keys: Vec<Value> = self
+            .key_passphrases
+            .iter()
+            .map(|(id, passphrase)| json!([id, BASE64.encode(passphrase.as_slice())]))
+            .collect();
+        Zeroizing::new(
+            json!({
+                "uid": self.session.uid, "refresh": self.session.refresh_token(),
+                "modulus": self.trusted_modulus, "totp": self.totp, "keys": keys,
+            })
+            .to_string(),
+        )
+    }
+
+    /// Brings back a session saved by [`saved`](Self::saved).
+    pub async fn resume(saved: &Value) -> Result<Account> {
+        let mut session = Session::resumed(
+            field(saved, "uid")?.to_owned(),
+            Zeroizing::new(field(saved, "refresh")?.to_owned()),
+        );
+        session.refresh().await?;
+        let keys = array(saved, "keys")?
+            .iter()
+            .map(|pair| {
+                Ok((
+                    pair[0].as_str().ok_or(DATA)?.to_owned(),
+                    Zeroizing::new(decode(pair[1].as_str().ok_or(DATA)?)?),
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let pending = Pending {
+            session,
+            secret: KeySecret::Passphrases(keys),
+            trusted_modulus: serde_json::from_value(saved["modulus"].clone())?,
+            totp: saved["totp"].as_bool().unwrap_or(false),
+        };
+        // A failed resume must not end the session: another tab may hold it.
+        let (addresses, primary, user, (user_keys, key_passphrases), all_user_keys) =
+            pending.unlock_keys().await?;
+        Ok(Account {
+            session: pending.session,
+            trusted_modulus: pending.trusted_modulus,
+            addresses,
+            primary,
+            user_keys,
+            key_passphrases,
+            all_user_keys,
+            totp: pending.totp,
+            username: user["Name"].as_str().unwrap_or_default().into(),
+            display_name: user["DisplayName"].as_str().unwrap_or_default().into(),
+            used: user["UsedSpace"].as_u64().unwrap_or(0),
+            quota: user["MaxSpace"].as_u64().unwrap_or(0),
+        })
+    }
+
     pub fn primary(&self) -> &Address {
         &self.addresses[self.primary]
     }
@@ -320,6 +412,11 @@ impl Account {
         self.session
             .call("PUT", "/core/v4/keys/private", Some(&body))
             .await?;
+        self.key_passphrases = self
+            .user_keys
+            .iter()
+            .map(|(id, _)| (id.clone(), Zeroizing::new(passphrase.to_vec())))
+            .collect();
         Ok(())
     }
 

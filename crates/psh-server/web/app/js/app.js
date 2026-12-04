@@ -38,6 +38,10 @@ class App {
     this.client?.terminate();
     this.ready = false;
     this.client = startWorker({
+      onSession: sealed => {
+        // Only a signed-in worker sends one; sign-out removes it.
+        if (sealed) sessionStorage.setItem(SESSION_KEY, sealed);
+      },
       onFatal: message => {
         this.ready = false;
         $("#login-button").disabled = true;
@@ -129,6 +133,21 @@ class App {
     }
   }
 
+  /// Resumes the session this tab saved before a reload. Returns whether
+  /// it worked; if not, the saved copy is dropped and sign-in shows.
+  async resume(sealed) {
+    try {
+      this.setProfile(await this.call("resume", { sealed }));
+      this.enterWorkspace();
+      return true;
+    } catch {
+      sessionStorage.removeItem(SESSION_KEY);
+      this.profile = null;
+      this.authStep("login");
+      return false;
+    }
+  }
+
   async startSignup() {
     this.authStep("signup");
     if (!this.inviteToken) {
@@ -203,6 +222,7 @@ class App {
       if (!ok) return;
       this.transfers.cancelAll();
     }
+    sessionStorage.removeItem(SESSION_KEY);
     let failed = false;
     try { await this.call("logout"); } catch { failed = true; }
     this.explorer.reset();
@@ -660,13 +680,19 @@ class App {
       return;
     }
     this.loadInstance();
-    this.launchWorker().then(() => {
+    const sealed = !this.inviteToken && location.pathname !== "/signup" && sessionStorage.getItem(SESSION_KEY);
+    if (sealed) $("#auth-description").textContent = "Restoring your session…";
+    this.launchWorker().then(async () => {
+      if (sealed && await this.resume(sealed)) return;
       $("#login-button").disabled = false;
       if (this.inviteToken || location.pathname === "/signup") return this.startSignup();
       $("#username").focus();
     }).catch(error => this.authError(errorText(error)));
   }
 }
+
+/// Where this tab keeps its sealed session (see worker.js).
+const SESSION_KEY = "psh.session";
 
 function freeName(name, taken) {
   const dot = name.lastIndexOf(".");

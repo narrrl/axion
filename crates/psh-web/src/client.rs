@@ -38,6 +38,8 @@ struct Client {
     /// Built or loaded on the first search.
     search: Option<Search>,
     jobs: Jobs,
+    /// The session generation last handed out by [`session_to_save`].
+    saved_generation: Option<u32>,
 }
 
 thread_local! {
@@ -54,6 +56,22 @@ pub async fn execute(command: String, payload: JsValue) -> std::result::Result<J
     let result = client.execute(&command, payload).await;
     CLIENT.with_borrow_mut(|current| *current = Some(client));
     result.map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+/// The signed-in session to save for a reload, when it changed since the
+/// last call: after sign-in and after every token refresh. `None` while a
+/// command runs, or when nothing changed.
+#[wasm_bindgen]
+pub fn session_to_save() -> Option<String> {
+    CLIENT.with_borrow_mut(|client| {
+        let client = client.as_mut()?;
+        let account = client.account.as_ref()?;
+        if client.saved_generation == Some(account.session.generation) {
+            return None;
+        }
+        client.saved_generation = Some(account.session.generation);
+        Some(account.saved().to_string())
+    })
 }
 
 impl Client {
@@ -144,6 +162,19 @@ impl Client {
                 self.account = Some(pending.unlock().await?);
                 js_json(&self.account.as_ref().ok_or(DATA)?.profile())
             }
+            "resume" => {
+                if self.pending.is_some() || self.account.is_some() {
+                    return Err(DATA);
+                }
+                let saved = match data["saved"].take() {
+                    Value::String(saved) => zeroize::Zeroizing::new(saved),
+                    _ => return Err(DATA),
+                };
+                let saved: Value = serde_json::from_str(&saved)?;
+                self.saved_generation = None;
+                self.account = Some(Account::resume(&saved).await?);
+                js_json(&self.account.as_ref().ok_or(DATA)?.profile())
+            }
             "totp" => {
                 let pending = self
                     .pending
@@ -154,6 +185,7 @@ impl Client {
                 js_json(&self.account.as_ref().ok_or(DATA)?.profile())
             }
             "logout" => {
+                self.saved_generation = None;
                 self.jobs = Jobs::default();
                 self.drive = None;
                 self.shared = None;
@@ -191,6 +223,8 @@ impl Client {
                 account
                     .change_password(&current, &new, data["code"].as_str())
                     .await?;
+                // The saved session holds the old key passphrases.
+                self.saved_generation = None;
                 Ok(JsValue::NULL)
             }
             "security"
@@ -200,6 +234,9 @@ impl Client {
             | "sessions"
             | "sessionRevoke"
             | "sessionRevokeOthers" => {
+                if command.starts_with("totp") {
+                    self.saved_generation = None;
+                }
                 let account = self
                     .account
                     .as_mut()

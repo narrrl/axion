@@ -2,7 +2,7 @@
 // commands; the worker schedules them, so the page may send several at
 // once. Shared by the Drive app and the public link page.
 
-export function startWorker({ onFatal } = {}) {
+export function startWorker({ onFatal, onSession } = {}) {
   const worker = new Worker("/web/worker.js", { type: "module" });
   const pending = new Map();
   let sequence = 0;
@@ -16,6 +16,7 @@ export function startWorker({ onFatal } = {}) {
     worker.onmessage = ({ data }) => {
       if (data.fatal) return fail(data.fatal);
       if (data.ready) return resolve();
+      if ("session" in data) return onSession?.(data.session);
       const call = pending.get(data.id);
       if (!call) return;
       if (typeof data.progress === "number") {

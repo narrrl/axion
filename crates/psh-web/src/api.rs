@@ -71,6 +71,9 @@ pub struct Session {
     pub uid: String,
     access: Zeroizing<String>,
     refresh: Zeroizing<String>,
+    /// Counts token refreshes, so the worker knows when the saved copy of
+    /// the refresh token is stale.
+    pub generation: u32,
 }
 
 impl Session {
@@ -79,7 +82,45 @@ impl Session {
             uid: field(json, "UID")?.to_owned(),
             access: Zeroizing::new(field(json, "AccessToken")?.to_owned()),
             refresh: Zeroizing::new(field(json, "RefreshToken")?.to_owned()),
+            generation: 0,
         })
+    }
+
+    /// A saved session to bring back with [`refresh`](Self::refresh).
+    pub fn resumed(uid: String, refresh: Zeroizing<String>) -> Self {
+        Self {
+            uid,
+            access: Zeroizing::default(),
+            refresh,
+            generation: 0,
+        }
+    }
+
+    pub fn refresh_token(&self) -> &str {
+        &self.refresh
+    }
+
+    /// Trades the refresh token for new tokens.
+    pub async fn refresh(&mut self) -> Result<()> {
+        let refreshed = json_request(
+            "POST",
+            "/auth/v4/refresh",
+            Some(&json!({"GrantType": "refresh_token", "RefreshToken": self.refresh.as_str()})),
+            Some(&self.uid),
+            None,
+        )
+        .await
+        .map_err(|error| {
+            if error.status(401) || error.status(422) {
+                Error::Message("Your session expired. Sign out and sign in again.")
+            } else {
+                error
+            }
+        })?;
+        let generation = self.generation + 1;
+        *self = Self::from_json(&refreshed)?;
+        self.generation = generation;
+        Ok(())
     }
 
     /// A public link visitor's session. It has no refresh token; the
@@ -89,6 +130,7 @@ impl Session {
             uid: field(json, "UID")?.to_owned(),
             access: Zeroizing::new(field(json, "AccessToken")?.to_owned()),
             refresh: Zeroizing::default(),
+            generation: 0,
         })
     }
 
@@ -100,22 +142,7 @@ impl Session {
                     "This link’s session ended. Reload the page to open it again.",
                 ));
             }
-            let refreshed = json_request(
-                "POST",
-                "/auth/v4/refresh",
-                Some(&json!({"GrantType": "refresh_token", "RefreshToken": self.refresh.as_str()})),
-                Some(&self.uid),
-                None,
-            )
-            .await
-            .map_err(|error| {
-                if error.status(401) || error.status(422) {
-                    Error::Message("Your session expired. Sign out and sign in again.")
-                } else {
-                    error
-                }
-            })?;
-            *self = Self::from_json(&refreshed)?;
+            self.refresh().await?;
             return json_request(method, path, body, Some(&self.uid), Some(&self.access)).await;
         }
         response

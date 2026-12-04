@@ -272,6 +272,23 @@ impl Drive {
     }
 
     pub async fn browse(&mut self, session: &mut Session, target: Option<&str>) -> Result<Value> {
+        // A folder this drive has not listed yet, such as the address of a
+        // page reloaded inside a folder: walk up to the root, then open the
+        // chain down to it.
+        if let Some(id) = target
+            && self.single.is_none()
+            && !self.entries.contains_key(id)
+            && !self.chains.contains_key(id)
+            && !self.folders.iter().any(|folder| folder.id == id)
+        {
+            let chain = self.ancestry(session, id).await?;
+            return self.reveal(session, &chain).await;
+        }
+        self.list(session, target).await
+    }
+
+    /// Lists `target`, a folder in the current chain or listed in it.
+    async fn list(&mut self, session: &mut Session, target: Option<&str>) -> Result<Value> {
         let mut next = None;
         let mut depth = self.folders.len();
         if let Some(id) = target {
@@ -322,6 +339,29 @@ impl Drive {
 
     /// Opens the folder chain `ids`, which starts below the root, and lists
     /// its last folder. Search results use it to show where an item is.
+    /// The folders from below the root down to `id`, read upwards.
+    async fn ancestry(&self, session: &mut Session, id: &str) -> Result<Vec<String>> {
+        let root = &self.root().id;
+        let mut chain = vec![id.to_owned()];
+        loop {
+            if chain.len() > 128 {
+                return Err(STALE);
+            }
+            let current = chain.last().ok_or(DATA)?.clone();
+            let entries = self
+                .details(session, std::slice::from_ref(&current))
+                .await?;
+            let link: Link = value(&entries.get(&current).ok_or(STALE)?["Link"])?;
+            match link.parent {
+                Some(parent) if &parent == root => break,
+                Some(parent) => chain.push(parent),
+                None => return Err(STALE),
+            }
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
     pub async fn reveal(&mut self, session: &mut Session, ids: &[String]) -> Result<Value> {
         let entries = self.details(session, ids).await?;
         let mut chain: Vec<Folder> = Vec::with_capacity(ids.len());
@@ -338,7 +378,7 @@ impl Drive {
         }
         self.leave(1);
         self.folders.extend(chain);
-        self.browse(session, None).await
+        self.list(session, None).await
     }
 
     /// Every photo of this Photos drive, newest first, with its capture

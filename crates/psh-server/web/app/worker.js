@@ -4,8 +4,10 @@
 // so browsing stays responsive while files move.
 import { ZipWriter } from "./js/zip.js";
 
-const ready = import("./pkg/psh_web.js").then(async ({ default: init, execute }) => {
+let sessionToSave = () => null;
+const ready = import("./pkg/psh_web.js").then(async ({ default: init, execute, session_to_save }) => {
   await init();
+  sessionToSave = session_to_save;
   return execute;
 });
 ready.then(() => postMessage({ ready: true }), () => {
@@ -36,6 +38,7 @@ async function pump() {
       if (!execute) { job.reject("The browser client could not load."); continue; }
       try { job.resolve(await execute(job.command, job.payload)); }
       catch (error) { job.reject(error); }
+      saveSession();
     }
   } finally {
     running = false;
@@ -238,11 +241,80 @@ async function download(id, payload, signal, produce) {
   return { name, blob: new Blob(parts) };
 }
 
+// ---- Saved session -----------------------------------------------------
+
+// A reload resumes the session instead of asking for the password again.
+// The WebAssembly client hands out the refresh token and the user keys'
+// passphrases after sign-in and after every token refresh. They are sealed
+// here with an AES-GCM key that cannot be exported, kept in this origin's
+// IndexedDB, and only the sealed copy goes to the page, which keeps it in
+// sessionStorage: it lasts as long as the tab and is gone when it closes.
+
+function openKeys() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("psh-session", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("keys");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function sealingKey(create) {
+  const db = await openKeys();
+  try {
+    const stored = await new Promise((resolve, reject) => {
+      const request = db.transaction("keys").objectStore("keys").get("session");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (stored || !create) return stored ?? null;
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction("keys", "readwrite");
+      transaction.objectStore("keys").put(key, "session");
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error);
+    });
+    return key;
+  } finally {
+    db.close();
+  }
+}
+
+const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+const unbase64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+
+function saveSession() {
+  let saved;
+  try { saved = sessionToSave(); } catch { return; }
+  if (!saved) return;
+  (async () => {
+    const key = await sealingKey(true);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(saved));
+    postMessage({ session: `${base64(iv)}.${base64(sealed)}` });
+  })().catch(() => postMessage({ session: null }));
+}
+
+async function resume({ sealed }) {
+  const [iv, data] = String(sealed ?? "").split(".");
+  const key = await sealingKey(false);
+  if (!key || !iv || !data) throw "The saved session is no longer available.";
+  let saved;
+  try {
+    saved = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unbase64(iv) }, key, unbase64(data)));
+  } catch {
+    throw "The saved session is no longer available.";
+  }
+  return exec("resume", { saved });
+}
+
 // ---- Messages ----------------------------------------------------------
 
 const TRANSFERS = new Set(["upload", "download", "stream", "archive"]);
 
 async function handle(id, command, payload) {
+  if (command === "resume") return resume(payload);
   if (!TRANSFERS.has(command)) return exec(command, payload);
   const controller = new AbortController();
   controllers.set(id, controller);
