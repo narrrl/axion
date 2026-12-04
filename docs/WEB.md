@@ -105,6 +105,19 @@ target folder when the user navigates elsewhere.
 - **Shortcuts**: `/` search, `U` upload, `Shift+N` new folder, `F2`
   rename, `Del` trash, `I` details, `Backspace` parent folder.
 
+## Live updates
+
+While signed in, the worker reads `x/v1/events/stream` for the volumes it
+has open: My files, and Photos or a shared item once opened. The stream
+needs the session's headers, which `EventSource` cannot send, so the
+worker script reads it with `fetch`. It says only that a volume has new
+events; the page then lists again what is on screen (a folder, the trash,
+Recent, Shared, the Photos timeline or an album), waiting while a dialog
+or menu is open or items are selected. Photos redraw only when something
+shown changed, keeping the scroll position. The stream ends with the
+access token or after an hour, and the worker reconnects, refreshing the
+tokens first when the server refused them.
+
 ## Staying signed in
 
 A reload, or reopening the address of a folder, keeps the tab signed in and

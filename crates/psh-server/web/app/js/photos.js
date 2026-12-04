@@ -29,6 +29,8 @@ export class Photos {
 
   /// Renders the route `parts` (what follows `#/photos/`).
   async render(parts = []) {
+    // A newer render (a route change, a live refresh) wins over this one.
+    const ticket = this.ticket = (this.ticket ?? 0) + 1;
     const [tab = "all", album] = parts;
     const place = tab === "albums" && album ? `album:${album}` : tab;
     if (place !== this.place) this.selected.clear();
@@ -59,23 +61,58 @@ export class Photos {
     this.tab = tab;
     try {
       if (album) {
-        this.current = await this.call("album", { id: album });
+        const current = await this.call("album", { id: album });
+        if (ticket !== this.ticket) return;
+        this.current = current;
         this.albumTitle.textContent = this.current.title;
         document.title = `${this.current.title} · ${this.app.instanceName}`;
         this.drawPhotos();
       } else if (tab === "albums") {
-        this.albums ??= (await this.call("albums")).items;
+        const albums = this.albums ?? (await this.call("albums")).items;
+        if (ticket !== this.ticket) return;
+        this.albums = albums;
         this.drawAlbums();
       } else {
-        this.timeline ??= await this.call("timeline");
-        this.current = this.timeline;
+        const timeline = this.timeline ?? await this.call("timeline");
+        if (ticket !== this.ticket) return;
+        this.current = this.timeline = timeline;
         this.drawPhotos();
       }
     } catch (error) {
+      if (ticket !== this.ticket) return;
       this.toolbar.replaceChildren(this.tabs());
       body.replaceChildren(emptyState("alert", "Could not load photos", errorText(error),
         h("button", { type: "button", class: "btn secondary", text: "Try again", onclick: refresh })));
     }
+  }
+
+  /// Lists again after a change elsewhere, and redraws only if something
+  /// on screen differs, keeping the scroll position.
+  async refreshQuietly() {
+    const hash = location.hash;
+    const ticket = this.ticket;
+    const shape = list => JSON.stringify((list ?? []).map(item => [item.id, item.name, item.favorite, item.count, item.cover]));
+    try {
+      if (this.place.startsWith("album:")) {
+        const album = await this.call("album", { id: this.current.id });
+        if (shape(album.items) === shape(this.current.items)) return;
+      } else if (this.tab === "albums") {
+        const { items } = await this.call("albums");
+        if (shape(items) === shape(this.albums)) return;
+      } else {
+        const timeline = await this.call("timeline");
+        if (shape(timeline.items) === shape(this.timeline?.items)) return;
+      }
+    } catch {
+      return;
+    }
+    // The user moved on meanwhile; that render shows fresh data anyway.
+    if (location.hash !== hash || ticket !== this.ticket) return;
+    const scroll = this.body?.scrollTop ?? 0;
+    this.timeline = null;
+    this.albums = null;
+    await this.render(hash.split("/").slice(2).map(decodeURIComponent));
+    if (this.body) this.body.scrollTop = scroll;
   }
 
   get inAlbum() {

@@ -38,6 +38,7 @@ class App {
     this.client?.terminate();
     this.ready = false;
     this.client = startWorker({
+      onChange: () => this.remoteChange(),
       onSession: sealed => {
         // Only a signed-in worker sends one; sign-out removes it.
         if (sealed) sessionStorage.setItem(SESSION_KEY, sealed);
@@ -142,6 +143,8 @@ class App {
       return true;
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
+    this.watchKey = null;
+    this.watchedPhotos = false;
       this.profile = null;
       this.authStep("login");
       return false;
@@ -415,6 +418,7 @@ class App {
       }
     }
     requestAnimationFrame(() => $("#page-title")?.focus({ preventScroll: true }));
+    this.watchVolumes();
   }
 
   // ---- Keyboard --------------------------------------------------------
@@ -442,7 +446,7 @@ class App {
   }
 
   isExplorer() {
-    if (this.route.name === "shared") return Boolean(this.explorer.share) && location.hash.split("/").length > 2 && !location.hash.endsWith("/by-me");
+    if (this.route.name === "shared" || this.route.name === "computers") return Boolean(this.explorer.share) && location.hash.split("/").length > 2 && !location.hash.endsWith("/by-me");
     return ["files", "trash", "recent", "search"].includes(this.route.name);
   }
 
@@ -634,6 +638,33 @@ class App {
       if (this.route.name === "files" || (this.route.name === "shared" && this.isExplorer())) this.explorer.refresh();
       this.refreshAccount();
     }, 600);
+  }
+
+  /// Something changed on a watched volume, here or elsewhere: list again
+  /// what is on screen once the user is not in the middle of something.
+  remoteChange() {
+    clearTimeout(this.remoteTimer);
+    this.remoteTimer = setTimeout(() => {
+      if (!this.profile) return;
+      const busy = document.querySelector("dialog[open], .menu") || this.explorer.pendingMove || this.explorer.loading
+        || this.explorer.selected.size || this.photos.selected.size;
+      if (busy) { this.remoteChange(); return; }
+      const name = this.route?.name;
+      if (this.isExplorer() && ["files", "shared", "computers", "trash", "recent"].includes(name)) this.explorer.refresh();
+      else if (name === "shared") renderShared(this, location.hash.endsWith("/by-me") ? "by-me" : "with-me");
+      else if (name === "photos") this.photos.refreshQuietly();
+      this.refreshAccount();
+    }, 1_500);
+  }
+
+  /// Watches the volumes of the drives the worker has open. Opening a
+  /// shared item or Photos adds one, so the watch restarts then.
+  watchVolumes() {
+    const key = [this.explorer.space === "shared" ? this.explorer.share : "", this.route?.name === "photos" || this.watchedPhotos].join("|");
+    if (this.route?.name === "photos") this.watchedPhotos = true;
+    if (key === this.watchKey) return;
+    this.watchKey = key;
+    this.call("watch").catch(() => {});
   }
 
   afterTransfers() {

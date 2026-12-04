@@ -309,12 +309,89 @@ async function resume({ sealed }) {
   return exec("resume", { saved });
 }
 
+// ---- Live updates ------------------------------------------------------
+
+// `x/v1/events/stream` says when a watched volume has new events; the page
+// then lists again what it shows. The stream needs the session's headers,
+// which EventSource cannot send, so it is read here with fetch. It ends
+// when the access token does, or after an hour; then it reconnects.
+let watching = null;
+
+function watch() {
+  if (watching) {
+    watching.restart = true;
+    watching.controller.abort();
+    return null;
+  }
+  watching = { controller: new AbortController(), restart: false };
+  (async () => {
+    let fresh = false;
+    let delay = 2_000;
+    while (watching) {
+      watching.restart = false;
+      const { controller } = watching;
+      let opened = false;
+      try {
+        const target = await exec("streamTarget", { fresh });
+        if (!target.volumes.length) return;
+        const response = await fetch(`/x/v1/events/stream?Volumes=${target.volumes.map(encodeURIComponent).join(",")}`, {
+          headers: { "x-pm-uid": target.uid, authorization: `Bearer ${target.access}`, "x-pm-appversion": "web-psh@0.1.0", accept: "text/event-stream" },
+          cache: "no-store", credentials: "omit", signal: controller.signal,
+        });
+        fresh = response.status === 401;
+        if (!response.ok || !response.body) throw new Error(String(response.status));
+        opened = true;
+        delay = 2_000;
+        const seen = new Set();
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          let end;
+          while ((end = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            const data = frame.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).join("");
+            if (!/^event: ?volume$/m.test(frame) || !data) continue;
+            try {
+              const { VolumeID } = JSON.parse(data);
+              // The first frame per volume only says where events stand.
+              if (seen.has(VolumeID)) postMessage({ changed: VolumeID });
+              else seen.add(VolumeID);
+            } catch { /* A frame this client does not read. */ }
+          }
+        }
+      } catch {
+        // Closed, cancelled or offline; reconnect below.
+      }
+      if (!watching) return;
+      if (watching.restart) { watching.controller = new AbortController(); continue; }
+      if (!opened) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 60_000);
+      }
+      if (watching) watching.controller = new AbortController();
+    }
+  })();
+  return null;
+}
+
+function unwatch() {
+  watching?.controller.abort();
+  watching = null;
+  return null;
+}
+
 // ---- Messages ----------------------------------------------------------
 
 const TRANSFERS = new Set(["upload", "download", "stream", "archive"]);
 
 async function handle(id, command, payload) {
   if (command === "resume") return resume(payload);
+  if (command === "watch") return watch();
+  if (command === "unwatch") return unwatch();
   if (!TRANSFERS.has(command)) return exec(command, payload);
   const controller = new AbortController();
   controllers.set(id, controller);

@@ -67,22 +67,27 @@ export class Explorer {
     this.error = null;
     if (changedPlace) this.listing = null;
     this.render();
+    // A newer load (navigation, a live refresh) wins over this one.
+    const ticket = this.ticket = (this.ticket ?? 0) + 1;
+    let listing = null;
+    let failure = null;
     try {
-      if (mode === "trash") this.listing = await this.call("trash");
-      else if (mode === "search") this.listing = { title: `Results for “${query}”`, crumbs: [], ...await this.call("search", { query }) };
-      else if (mode === "recent") this.listing = { title: "Recent", crumbs: [], ...await this.call("recent") };
+      if (mode === "trash") listing = await this.call("trash");
+      else if (mode === "search") listing = { title: `Results for “${query}”`, crumbs: [], ...await this.call("search", { query }) };
+      else if (mode === "recent") listing = { title: "Recent", crumbs: [], ...await this.call("recent") };
       else if (reopen) {
-        this.listing = await this.call("openShare", { share });
+        listing = await this.call("openShare", { share });
         this.share = share;
         this.shareRole = this.app.shareRoles?.get(share) ?? null;
-        if (id && id !== this.listing.id) this.listing = await this.call("browse", { id });
-      } else this.listing = await this.call("browse", { id });
+        if (id && id !== listing.id) listing = await this.call("browse", { id });
+      } else listing = await this.call("browse", { id });
     } catch (error) {
-      this.error = errorText(error);
-      this.listing = null;
-    } finally {
-      this.loading = false;
+      failure = errorText(error);
     }
+    if (ticket !== this.ticket) return this.listing;
+    this.loading = false;
+    this.listing = listing;
+    this.error = failure;
     // Keep only selections that still exist.
     const ids = new Set(this.listing?.items.map(item => item.id));
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);

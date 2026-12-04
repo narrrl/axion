@@ -100,6 +100,10 @@ impl Session {
         &self.refresh
     }
 
+    pub fn access_token(&self) -> &str {
+        &self.access
+    }
+
     /// Trades the refresh token for new tokens.
     pub async fn refresh(&mut self) -> Result<()> {
         let refreshed = json_request(

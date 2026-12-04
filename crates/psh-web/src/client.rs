@@ -193,6 +193,29 @@ impl Client {
                 self.account = Some(pending.unlock().await?);
                 js_json(&self.account.as_ref().ok_or(DATA)?.profile())
             }
+            "streamTarget" => {
+                // What the worker script needs to open `x/v1/events/stream`
+                // for the drives open now. `fresh` first proves the tokens
+                // with a request, refreshing them when they expired.
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                if data["fresh"].as_bool() == Some(true) {
+                    account.session.call("GET", "/core/v4/users", None).await?;
+                }
+                let mut volumes: Vec<&str> = [&self.drive, &self.photos, &self.shared]
+                    .into_iter()
+                    .flatten()
+                    .map(|drive| drive.volume.as_str())
+                    .collect();
+                volumes.sort_unstable();
+                volumes.dedup();
+                js_json(&json!({
+                    "uid": account.session.uid, "access": account.session.access_token(),
+                    "volumes": volumes,
+                }))
+            }
             "resume" => {
                 if self.pending.is_some() || self.account.is_some() {
                     return Err(DATA);
