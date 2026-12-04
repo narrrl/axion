@@ -393,7 +393,9 @@ html:has(dialog.preview[open]) { overscroll-behavior-x: none; }
 .public-header .trust { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--text-muted); }
 .public-main { flex: 1; display: flex; flex-direction: column; width: min(100%, 1180px); margin: 0 auto; padding: var(--space-6); }
 .public-main > .main { margin: 0; flex: 1; }
-.public-unlock { width: min(100%, 400px); margin: 12vh auto 0; display: grid; gap: var(--space-4); padding: var(--space-8); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-md); }
+.public-unlock { width: min(100%, 400px); margin: 10vh auto 0; display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-6); }
+.public-unlock h1 { text-align: center; }
+.public-unlock > p.muted { text-align: center; }
 .public-unlock .empty-art { margin: 0 auto; }
 .public-footer { padding: var(--space-4) var(--space-6); text-align: center; color: var(--text-faint); font-size: var(--text-sm); }
 

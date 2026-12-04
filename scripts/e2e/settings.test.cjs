@@ -19,7 +19,7 @@ test("Dashboard settings reach the web app in Chromium", { timeout: 180_000 }, a
   await admin.getByText("Settings saved.").waitFor();
   await instance.shot(admin, "dashboard");
   await admin.goto(`http://${instance.admin}/admin/#/audit`);
-  await admin.getByText("settings.update").first().waitFor();
+  await admin.getByText("Changed settings").first().waitFor();
 
   const page = await instance.open("alice");
   await page.getByText("to continue to Family Cloud").waitFor();

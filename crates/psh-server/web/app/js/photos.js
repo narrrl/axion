@@ -50,7 +50,7 @@ export class Photos {
         h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })),
         this.albumTitle = h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Album" }));
     } else if (tab === "albums") {
-      tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.createAlbum() }, icon("plus"), h("span", { text: "New album" })));
+      tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.createAndOpenAlbum() }, icon("plus"), h("span", { text: "New album" })));
     } else {
       tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.pickUploads() }, icon("upload"), h("span", { class: "label-optional", text: "Upload" })));
     }
@@ -271,7 +271,7 @@ export class Photos {
     const albums = this.albums;
     if (!albums.length) {
       this.body.replaceChildren(emptyState("image", "No albums yet", "Group photos into albums. Albums share photos with the timeline and take no extra space.",
-        h("button", { type: "button", class: "btn primary", onclick: () => this.createAlbum() }, icon("plus"), h("span", { text: "New album" }))));
+        h("button", { type: "button", class: "btn primary", onclick: () => this.createAndOpenAlbum() }, icon("plus"), h("span", { text: "New album" }))));
       return;
     }
     this.body.replaceChildren(h("ul", { class: "album-grid" }, albums.map(album => {
@@ -323,6 +323,12 @@ export class Photos {
     this.albums = null;
     toast("Album created.", { kind: "success" });
     return id;
+  }
+
+  /// Creates an album and opens it, ready for photos.
+  async createAndOpenAlbum() {
+    const id = await this.createAlbum();
+    if (id) this.app.navigate(`#/photos/albums/${encodeURIComponent(id)}`);
   }
 
   async renameAlbum(album) {
@@ -457,6 +463,8 @@ export class Photos {
             button.setAttribute("aria-checked", String(chosen.has(item.id)));
             button.closest(".photo-tile").classList.toggle("selected", chosen.has(item.id));
             count.textContent = chosen.size ? `${chosen.size} selected` : "No photos selected";
+            const submit = button.closest("dialog")?.querySelector("button[type=submit]");
+            if (submit) submit.disabled = !chosen.size;
           } },
           image ? h("img", { src: image, alt: "", decoding: "async" }) : h("span", { class: "photo-placeholder" }, fileIcon(item, 24))));
     }));
@@ -465,7 +473,11 @@ export class Photos {
       title: `Add to “${album.title}”`, size: "wide", submit: "Add photos",
       content: candidates.length ? [count, grid] : [h("p", { text: "Every photo in your library is already in this album." })],
       action: () => candidates.filter(item => chosen.has(item.id)),
-      onOpen: () => this.loadThumbnails(candidates),
+      onOpen: dialog => {
+        const submit = dialog?.querySelector?.("button[type=submit]");
+        if (submit && candidates.length) submit.disabled = true;
+        this.loadThumbnails(candidates);
+      },
     });
     if (picked?.length) await this.addTo(album.id, album.title, picked);
   }

@@ -118,7 +118,10 @@ export class Transfers {
       this.summary.textContent = `${verb} ${plural(active.length, "item")}`;
     } else {
       const done = this.jobs.filter(job => job.state === "done").length;
-      this.summary.textContent = failed ? `${plural(failed, "transfer")} failed` : `${plural(done, "transfer")} complete`;
+      const cancelled = this.jobs.filter(job => job.state === "cancelled").length;
+      this.summary.textContent = failed ? `${plural(failed, "transfer")} failed`
+        : done ? `${plural(done, "transfer")} complete${cancelled ? `, ${cancelled} cancelled` : ""}`
+          : cancelled === 1 ? "Transfer cancelled" : `${plural(cancelled, "transfer")} cancelled`;
     }
     // Weight by size where known, so one big file is not a sliver.
     const weight = job => Math.max(job.size ?? 0, 256 * 1024);
