@@ -98,8 +98,9 @@ target folder when the user navigates elsewhere.
   entries, no compression) written in the worker.
 - **Trash**: restore, delete permanently, and empty the trash.
 - **Recent** lists the newest files from the search index.
-- **Settings**: display name, storage, password change, authenticator
-  status, theme, density and default view.
+- **Settings**: display name, storage, password change, two-factor
+  authentication with recovery codes, signed-in sessions, theme, density
+  and default view.
 - **Shortcuts**: `/` search, `U` upload, `Shift+N` new folder, `F2`
   rename, `Del` trash, `I` details, `Backspace` parent folder.
 
@@ -221,6 +222,28 @@ sessions. Address keys open through tokens encrypted to the user key, so
 they and everything below them, including the stored search index, keep
 working unchanged. The change is refused in the browser when a user key did
 not unlock at sign-in, since it could not be re-locked.
+
+## Two-factor authentication
+
+**Set up** in Settings asks for the password and proves it to
+`PUT core/v4/users/password` for the `password` scope. The worker then
+makes a 20-byte secret, builds the `otpauth://` URI and draws it as a QR
+code (the `qrcode` crate, rendered as SVG squares). Nothing is stored until
+the user types a code from the app: `POST core/v4/settings/2fa/totp`
+checks it against the secret and returns ten one-time recovery codes,
+shown once with Copy and Download. The server keeps only their SHA-256
+digests.
+
+At sign-in, **Use a recovery code instead** switches the code field to
+accept one. **Turn off** asks for the password and a code (or a recovery
+code), then sends `PUT core/v4/settings/2fa/totp`.
+
+## Sessions
+
+Settings lists the account's sessions from `GET auth/v4/sessions`, with
+the app, browser and system read from the user agent, and when each signed
+in and was last used. **Sign out** ends one (`DELETE auth/v4/sessions/{uid}`);
+**Sign out others** ends all but this browser (`DELETE auth/v4/sessions`).
 
 ## Search
 

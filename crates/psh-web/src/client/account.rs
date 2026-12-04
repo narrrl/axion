@@ -291,6 +291,42 @@ impl Account {
                 "Some account keys could not be unlocked, so the password cannot change here.",
             ));
         }
+        self.unlock_password(current, code).await?;
+
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).map_err(|_| DATA)?;
+        let passphrase = Zeroizing::new(crypto::derive_key_passphrase(new.as_bytes(), &salt)?);
+        let keys = self
+            .user_keys
+            .iter()
+            .map(|(id, key)| Ok(json!({"ID": id, "PrivateKey": key.armored_locked(&passphrase)?})))
+            .collect::<Result<Vec<_>>>()?;
+        let modulus = self.session.call("GET", "/auth/v4/modulus", None).await?;
+        let verifier = crypto::generate_verifier_trusting(
+            new.as_bytes(),
+            field(&modulus, "Modulus")?,
+            crypto::DEFAULT_BIT_LENGTH,
+            &self.trusted_modulus,
+        )
+        .map_err(|_| Error::Message("Could not verify this instance’s sign-in parameters."))?;
+        let body = json!({
+            "KeySalt": BASE64.encode(salt),
+            "UserKeys": keys,
+            "Auth": {
+                "Version": 4, "ModulusID": field(&modulus, "ModulusID")?,
+                "Salt": verifier.salt, "Verifier": verifier.verifier,
+            },
+        });
+        self.session
+            .call("PUT", "/core/v4/keys/private", Some(&body))
+            .await?;
+        Ok(())
+    }
+
+    /// Proves the password again, with the authenticator code when the
+    /// account has one, for the `password` scope that security changes
+    /// need.
+    async fn unlock_password(&mut self, current: &str, code: Option<&str>) -> Result<()> {
         if self.totp && code.is_none_or(str::is_empty) {
             return Err(Error::Message(
                 "Enter the code from your authenticator app.",
@@ -342,34 +378,81 @@ impl Account {
             return Err(Error::Message("The instance could not prove its identity."));
         }
 
-        let mut salt = [0u8; 16];
-        getrandom::fill(&mut salt).map_err(|_| DATA)?;
-        let passphrase = Zeroizing::new(crypto::derive_key_passphrase(new.as_bytes(), &salt)?);
-        let keys = self
-            .user_keys
-            .iter()
-            .map(|(id, key)| Ok(json!({"ID": id, "PrivateKey": key.armored_locked(&passphrase)?})))
-            .collect::<Result<Vec<_>>>()?;
-        let modulus = self.session.call("GET", "/auth/v4/modulus", None).await?;
-        let verifier = crypto::generate_verifier_trusting(
-            new.as_bytes(),
-            field(&modulus, "Modulus")?,
-            crypto::DEFAULT_BIT_LENGTH,
-            &self.trusted_modulus,
-        )
-        .map_err(|_| Error::Message("Could not verify this instance’s sign-in parameters."))?;
-        let body = json!({
-            "KeySalt": BASE64.encode(salt),
-            "UserKeys": keys,
-            "Auth": {
-                "Version": 4, "ModulusID": field(&modulus, "ModulusID")?,
-                "Salt": verifier.salt, "Verifier": verifier.verifier,
-            },
-        });
-        self.session
-            .call("PUT", "/core/v4/keys/private", Some(&body))
-            .await?;
         Ok(())
+    }
+
+    /// Starts setting up an authenticator app: proves the password and
+    /// makes a secret, returned with its `otpauth://` URI and a QR code of
+    /// it. Nothing changes until [`enable_totp`](Self::enable_totp).
+    pub async fn begin_totp(&mut self, current: &str, issuer: &str) -> Result<Value> {
+        if self.totp {
+            return Err(Error::Message("An authenticator app is already set up."));
+        }
+        self.unlock_password(current, None).await?;
+        let mut secret = [0u8; 20];
+        getrandom::fill(&mut secret).map_err(|_| DATA)?;
+        let secret = base32(&secret);
+        let issuer = percent(issuer);
+        let uri = format!(
+            "otpauth://totp/{issuer}:{}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits=6&period=30",
+            percent(&self.primary().email)
+        );
+        let code = qrcode::QrCode::with_error_correction_level(uri.as_bytes(), qrcode::EcLevel::M)
+            .map_err(|_| DATA)?;
+        let modules: String = code
+            .to_colors()
+            .iter()
+            .map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' })
+            .collect();
+        Ok(json!({"secret": secret, "uri": uri, "size": code.width(), "modules": modules}))
+    }
+
+    /// Turns on the authenticator app once `code` shows it has `secret`.
+    /// Returns the recovery codes.
+    pub async fn enable_totp(&mut self, secret: &str, code: &str) -> Result<Value> {
+        let reply = self
+            .session
+            .call(
+                "POST",
+                "/core/v4/settings/2fa/totp",
+                Some(&json!({"TOTPSharedSecret": secret, "TOTPConfirmation": code.trim()})),
+            )
+            .await
+            .map_err(|error| {
+                if error.status(422) || error.status(400) {
+                    Error::Message(
+                        "That code does not match. Check the time on your device and try again.",
+                    )
+                } else if error.status(403) {
+                    Error::Message("Enter your password again to continue.")
+                } else {
+                    error
+                }
+            })?;
+        self.totp = true;
+        Ok(json!({"codes": reply["TwoFactorRecoveryCodes"]}))
+    }
+
+    /// Turns the authenticator app off after proving the password and a
+    /// code.
+    pub async fn disable_totp(&mut self, current: &str, code: &str) -> Result<()> {
+        self.unlock_password(current, Some(code)).await?;
+        self.session
+            .call("PUT", "/core/v4/settings/2fa/totp", Some(&json!({})))
+            .await?;
+        self.totp = false;
+        Ok(())
+    }
+
+    /// Two-factor state and recovery codes left.
+    pub async fn security(&mut self) -> Result<Value> {
+        let reply = self.session.call("GET", "/core/v4/settings", None).await?;
+        let two_factor = &reply["UserSettings"]["2FA"];
+        self.totp = two_factor["Enabled"].as_u64().unwrap_or(0) & 1 == 1;
+        Ok(json!({
+            "totp": self.totp,
+            "recoveryCodesLeft": two_factor["RecoveryCodesLeft"].as_u64().unwrap_or(0),
+        }))
     }
 
     pub fn profile(&self) -> Value {
@@ -378,4 +461,36 @@ impl Account {
             "email": self.primary().email, "used": self.used, "quota": self.quota, "totp": self.totp,
         })
     }
+}
+
+/// RFC 4648 base32 without padding, as `otpauth://` URIs carry secrets.
+fn base32(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    let (mut buffer, mut bits) = (0u32, 0);
+    for &byte in bytes {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(char::from(ALPHABET[((buffer >> bits) & 31) as usize]));
+        }
+    }
+    if bits > 0 {
+        out.push(char::from(ALPHABET[((buffer << (5 - bits)) & 31) as usize]));
+    }
+    out
+}
+
+/// Percent-encoding for an `otpauth://` label or parameter.
+fn percent(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'@' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

@@ -133,3 +133,38 @@ pub struct ModulusResponse {
     #[serde(rename = "ModulusID")]
     pub modulus_id: String,
 }
+
+/// `GET auth/v4/sessions`: the user's signed-in sessions. Proton's
+/// `querySessions` (`packages/shared/lib/api/auth.ts`) and its `Session`
+/// (`packages/components/containers/sessions/interface.ts` in WebClients).
+#[derive(Debug, Serialize)]
+pub struct SessionsResponse {
+    #[serde(rename = "Sessions")]
+    pub sessions: Vec<SessionInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionInfo {
+    #[serde(rename = "UID")]
+    pub uid: String,
+    /// The app, from `x-pm-appversion` without its version.
+    #[serde(rename = "ClientID")]
+    pub client_id: String,
+    #[serde(rename = "LocalizedClientName")]
+    pub localized_client_name: String,
+    #[serde(rename = "CreateTime")]
+    pub create_time: i64,
+    /// `0` for the session asking: it signs out instead.
+    #[serde(rename = "Revocable")]
+    pub revocable: u8,
+    /// Instance extensions: last use, the full app version and the browser
+    /// or client the session signed in from.
+    #[serde(rename = "LastActivityTime")]
+    pub last_activity_time: i64,
+    #[serde(rename = "AppVersion")]
+    pub app_version: String,
+    #[serde(rename = "UserAgent")]
+    pub user_agent: Option<String>,
+    #[serde(rename = "Current")]
+    pub current: u8,
+}

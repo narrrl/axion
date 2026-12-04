@@ -2,7 +2,7 @@
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -10,13 +10,15 @@ use psh_domain::ids::AddressId;
 use psh_domain::model;
 use psh_wire::core::{
     Address, AddressKey, AddressResponse, AddressesResponse, KeySalt, KeySaltsResponse,
-    PublicKeyAddress, PublicKeyEntry, PublicKeysResponse, User, UserKey, UserResponse,
+    PasswordSettings, PublicKeyAddress, PublicKeyEntry, PublicKeysResponse, SettingValue,
+    SetupTotpRequest, SetupTotpResponse, TwoFactorSettings, User, UserKey, UserResponse,
+    UserSettings, UserSettingsResponse,
 };
 use psh_wire::{Ok, flag};
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
-use crate::extract::Authed;
+use crate::extract::{Authed, WireJson};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -26,6 +28,11 @@ pub fn routes() -> Router<AppState> {
         .route("/core/v4/addresses/{id}", get(address))
         .route("/core/v4/keys/salts", get(key_salts))
         .route("/core/v4/keys/all", get(public_keys))
+        .route("/core/v4/settings", get(settings))
+        .route(
+            "/core/v4/settings/2fa/totp",
+            post(setup_totp).put(disable_totp),
+        )
 }
 
 type Reply<T> = ApiResult<Json<Ok<T>>>;
@@ -161,5 +168,60 @@ async fn public_keys(
                 })
                 .collect(),
         },
+    })
+}
+
+async fn user_settings(
+    state: &AppState,
+    ctx: &psh_domain::services::auth::AuthContext,
+) -> ApiResult<UserSettings> {
+    let (user, _) = state.accounts.user(ctx).await?;
+    let (totp, left) = state.auth.two_factor(ctx).await?;
+    Result::Ok(UserSettings {
+        email: SettingValue { value: user.email },
+        password: PasswordSettings { mode: 1 },
+        two_factor: TwoFactorSettings {
+            enabled: flag(totp),
+            // Authenticator apps only; no security keys.
+            allowed: 1,
+            recovery_codes_left: left,
+        },
+    })
+}
+
+/// `GET core/v4/settings`
+async fn settings(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+) -> Reply<UserSettingsResponse> {
+    reply(UserSettingsResponse {
+        user_settings: user_settings(&state, &ctx).await?,
+    })
+}
+
+/// `POST core/v4/settings/2fa/totp`
+async fn setup_totp(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    WireJson(request): WireJson<SetupTotpRequest>,
+) -> Reply<SetupTotpResponse> {
+    let recovery_codes = state
+        .auth
+        .enable_totp(&ctx, &request.shared_secret, &request.confirmation)
+        .await?;
+    reply(SetupTotpResponse {
+        recovery_codes,
+        user_settings: user_settings(&state, &ctx).await?,
+    })
+}
+
+/// `PUT core/v4/settings/2fa/totp`: turn the authenticator app off.
+async fn disable_totp(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+) -> Reply<UserSettingsResponse> {
+    state.auth.disable_totp(&ctx).await?;
+    reply(UserSettingsResponse {
+        user_settings: user_settings(&state, &ctx).await?,
     })
 }

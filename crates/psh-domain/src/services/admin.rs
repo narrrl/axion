@@ -193,7 +193,9 @@ impl AdminService {
         let result = async {
             let user = self.find(username).await?;
             let secret = crate::ids::random_bytes(totp::SECRET_LEN);
-            self.store.set_totp_secret(&user.id, Some(&secret)).await?;
+            self.store
+                .set_totp_secret(&user.id, Some(&secret), &[])
+                .await?;
             Ok(TotpEnrollment {
                 uri: totp::provisioning_uri(issuer, &user.email, &secret),
                 secret,
@@ -209,7 +211,7 @@ impl AdminService {
     pub async fn disable_totp(&self, username: &str) -> Result<()> {
         let result = async {
             let user = self.find(username).await?;
-            self.store.set_totp_secret(&user.id, None).await
+            self.store.set_totp_secret(&user.id, None, &[]).await
         }
         .await;
         self.audited("account.totp.disable", Some(username), result)

@@ -220,14 +220,53 @@ impl AccountStore for SqlStore {
         Ok(())
     }
 
-    async fn set_totp_secret(&self, id: &UserId, secret: Option<&[u8]>) -> Result<()> {
+    async fn set_totp_secret(
+        &self,
+        id: &UserId,
+        secret: Option<&[u8]>,
+        recovery: &[TokenHash],
+    ) -> Result<()> {
+        let mut tx = self.write().await?;
         query("UPDATE users SET totp_secret = ?, totp_last_step = NULL WHERE id = ?")
             .bind(secret)
             .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        query("DELETE FROM totp_recovery_codes WHERE user_id = ?")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        for code in recovery {
+            query("INSERT INTO totp_recovery_codes (user_id, code_hash) VALUES (?, ?)")
+                .bind(id.as_str())
+                .bind(&code.0[..])
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn consume_recovery_code(&self, id: &UserId, code: &TokenHash) -> Result<bool> {
+        let result = query("DELETE FROM totp_recovery_codes WHERE user_id = ? AND code_hash = ?")
+            .bind(id.as_str())
+            .bind(&code.0[..])
             .execute(&self.pool)
             .await
             .map_err(db_error)?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn recovery_codes_left(&self, id: &UserId) -> Result<u32> {
+        let count: i64 = query_scalar("SELECT COUNT(*) FROM totp_recovery_codes WHERE user_id = ?")
+            .bind(id.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(u32::try_from(count).unwrap_or(0))
     }
 
     async fn consume_totp_step(&self, id: &UserId, step: i64) -> Result<bool> {

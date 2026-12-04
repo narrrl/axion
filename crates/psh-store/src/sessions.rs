@@ -162,6 +162,26 @@ impl SessionStore for SqlStore {
         Ok(result.rows_affected())
     }
 
+    async fn delete_user_session(&self, user: &UserId, uid: &SessionUid) -> Result<bool> {
+        let result = query("DELETE FROM sessions WHERE user_id = ? AND uid = ?")
+            .bind(user.as_str())
+            .bind(uid.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn delete_other_sessions(&self, user: &UserId, keep: &SessionUid) -> Result<u64> {
+        let result = query("DELETE FROM sessions WHERE user_id = ? AND uid <> ?")
+            .bind(user.as_str())
+            .bind(keep.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(result.rows_affected())
+    }
+
     async fn user_sessions(&self, user: &UserId, now: UnixTime) -> Result<Vec<Session>> {
         let rows = query(
             "SELECT * FROM sessions WHERE user_id = ? AND refresh_expires_at > ? \

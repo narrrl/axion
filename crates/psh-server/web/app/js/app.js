@@ -587,6 +587,18 @@ class App {
     this.buildShell();
     $("#login").addEventListener("submit", event => this.signIn(event, false));
     $("#totp").addEventListener("submit", event => this.signIn(event, true));
+    $("#use-recovery").addEventListener("click", () => {
+      const code = $("#code");
+      const recovery = code.inputMode !== "text";
+      code.value = "";
+      code.inputMode = recovery ? "text" : "numeric";
+      if (recovery) code.removeAttribute("pattern");
+      else code.pattern = "[0-9]{6}";
+      code.maxLength = recovery ? 12 : 6;
+      $("#code-hint").textContent = recovery ? "Enter one of the recovery codes you saved. Each works once." : "Enter the 6-digit code from your authenticator app.";
+      $("#use-recovery").textContent = recovery ? "Use the authenticator app instead" : "Use a recovery code instead";
+      code.focus();
+    });
     $("#signup").addEventListener("submit", event => this.signUp(event));
     $("#signup-password").addEventListener("input", () => this.passwordStrength());
     $("#cancel-login").onclick = async () => {

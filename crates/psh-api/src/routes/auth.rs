@@ -1,7 +1,8 @@
 //! `auth/v4/*`, and the two `core/v4` routes that change the password.
 
 use axum::Router;
-use axum::routing::{get, post, put};
+use axum::extract::Path;
+use axum::routing::{delete, get, post, put};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use psh_domain::ids::{HandshakeId, SessionUid, UserKeyId};
@@ -9,7 +10,8 @@ use psh_domain::model::SrpCredential;
 use psh_domain::services::auth::{AuthAttempt, NewPassword};
 use psh_wire::auth::{
     AuthRequest, AuthResponse, InfoRequest, InfoResponse, ModulusResponse, RefreshRequest,
-    RefreshResponse, ScopesResponse, SecondFactorRequest, TwoFactorInfo,
+    RefreshResponse, ScopesResponse, SecondFactorRequest, SessionInfo, SessionsResponse,
+    TwoFactorInfo,
 };
 use psh_wire::core::{UnlockPasswordRequest, UnlockPasswordResponse, UpdatePrivateKeysRequest};
 use psh_wire::envelope::Empty;
@@ -29,6 +31,11 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/v4/scopes", get(scopes))
         .route("/auth/v4/refresh", post(refresh))
         .route("/auth/v4/modulus", get(modulus))
+        .route(
+            "/auth/v4/sessions",
+            get(sessions).delete(revoke_other_sessions),
+        )
+        .route("/auth/v4/sessions/{uid}", delete(revoke_session))
         .route("/core/v4/users/password", put(unlock_password))
         .route("/core/v4/keys/private", put(update_private_keys))
 }
@@ -187,5 +194,74 @@ async fn update_private_keys(
         },
     };
     state.auth.change_password(&ctx, new).await?;
+    reply(Empty {})
+}
+
+/// `GET auth/v4/sessions`
+async fn sessions(State(state): State<AppState>, Authed(ctx): Authed) -> Reply<SessionsResponse> {
+    let sessions = state.auth.sessions(&ctx).await?;
+    reply(SessionsResponse {
+        sessions: sessions
+            .into_iter()
+            .map(|session| {
+                let current = &session.uid == ctx.uid();
+                let client_id = session
+                    .app_version
+                    .split('@')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                SessionInfo {
+                    uid: session.uid.to_string(),
+                    localized_client_name: client_name(&client_id),
+                    client_id,
+                    create_time: session.created_at.0,
+                    revocable: flag(!current),
+                    last_activity_time: session.last_seen_at.0,
+                    app_version: session.app_version,
+                    user_agent: session.user_agent,
+                    current: flag(current),
+                }
+            })
+            .collect(),
+    })
+}
+
+/// A readable name for the app in `x-pm-appversion`, such as `web-psh` or
+/// `windows-drive`.
+fn client_name(client_id: &str) -> String {
+    let known = match client_id {
+        "web-psh" => Some("Web app"),
+        "web-drive" => Some("Proton Drive for web"),
+        "windows-drive" => Some("Proton Drive for Windows"),
+        "macos-drive" => Some("Proton Drive for macOS"),
+        "android-drive" => Some("Proton Drive for Android"),
+        "ios-drive" => Some("Proton Drive for iOS"),
+        _ => None,
+    };
+    match known {
+        Some(name) => name.to_owned(),
+        None if client_id.starts_with("external-drive") => "Drive client".to_owned(),
+        None if client_id.is_empty() => "Unknown client".to_owned(),
+        None => client_id.to_owned(),
+    }
+}
+
+/// `DELETE auth/v4/sessions/{uid}`
+async fn revoke_session(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(uid): Path<String>,
+) -> Reply<Empty> {
+    state
+        .auth
+        .revoke_session(&ctx, &SessionUid::new(uid))
+        .await?;
+    reply(Empty {})
+}
+
+/// `DELETE auth/v4/sessions`: every session but this one.
+async fn revoke_other_sessions(State(state): State<AppState>, Authed(ctx): Authed) -> Reply<Empty> {
+    state.auth.revoke_other_sessions(&ctx).await?;
     reply(Empty {})
 }

@@ -77,6 +77,45 @@ pub fn provisioning_uri(issuer: &str, account: &str, secret: &[u8]) -> String {
     )
 }
 
+/// Decode RFC 4648 base32, ignoring case, padding and spaces. `None` for
+/// any other character.
+pub fn from_base32(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 5 / 8);
+    let mut buffer = 0u32;
+    let mut bits = 0;
+    for c in text.bytes().filter(|c| !matches!(c, b' ' | b'=' | b'-')) {
+        let value = match c.to_ascii_uppercase() {
+            c @ b'A'..=b'Z' => c - b'A',
+            c @ b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        buffer = (buffer << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+        buffer &= (1 << bits) - 1;
+    }
+    Some(out)
+}
+
+/// Fresh one-time recovery codes: eight lowercase hex digits each, the form
+/// Proton shows. Each stands in for one authenticator code.
+pub fn recovery_codes(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|_| hex::encode(crate::ids::random_bytes(4)))
+        .collect()
+}
+
+/// The canonical form of a typed recovery code, as stored hashed.
+pub fn normalize_recovery_code(code: &str) -> String {
+    code.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn percent(value: &str) -> String {
     value
         .bytes()
@@ -124,5 +163,24 @@ mod tests {
     fn base32_matches_rfc4648() {
         assert_eq!(base32(b"foobar"), "MZXW6YTBOI");
         assert_eq!(base32(b"f"), "MY");
+    }
+
+    #[test]
+    fn base32_round_trips() {
+        for len in 0..=21 {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let text = base32(&bytes);
+            assert_eq!(from_base32(&text).unwrap(), bytes);
+            assert_eq!(from_base32(&text.to_lowercase()).unwrap(), bytes);
+        }
+        assert!(from_base32("AB1C").is_none());
+    }
+
+    #[test]
+    fn recovery_codes_are_distinct_hex() {
+        let codes = recovery_codes(10);
+        assert_eq!(codes.len(), 10);
+        assert!(codes.iter().all(|c| c.len() == 8 && hex::decode(c).is_ok()));
+        assert_eq!(normalize_recovery_code(" AB12-cd34 "), "ab12cd34");
     }
 }

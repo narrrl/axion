@@ -79,8 +79,9 @@
           <div class="field">
             <label for="code">Authentication code</label>
             <input id="code" name="code" class="code-input" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
-            <p class="field-hint">Enter the 6-digit code from your authenticator app.</p>
+            <p class="field-hint" id="code-hint">Enter the 6-digit code from your authenticator app.</p>
           </div>
+          <button type="button" class="btn link" id="use-recovery">Use a recovery code instead</button>
           <button type="submit" class="btn primary block large" id="totp-button"><span>Authenticate</span></button>
           <button type="button" class="btn ghost block" id="cancel-login">Back to sign-in</button>
         </form>

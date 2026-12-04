@@ -190,6 +190,65 @@ impl Client {
                     .await?;
                 Ok(JsValue::NULL)
             }
+            "security"
+            | "totpBegin"
+            | "totpEnable"
+            | "totpDisable"
+            | "sessions"
+            | "sessionRevoke"
+            | "sessionRevokeOthers" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let password = || match &data["password"] {
+                    Value::String(password) => Ok(zeroize::Zeroizing::new(password.clone())),
+                    _ => Err(DATA),
+                };
+                match command {
+                    "security" => js_json(&account.security().await?),
+                    "totpBegin" => js_json(
+                        &account
+                            .begin_totp(&password()?, data["issuer"].as_str().unwrap_or("Axion"))
+                            .await?,
+                    ),
+                    "totpEnable" => js_json(
+                        &account
+                            .enable_totp(field(&data, "secret")?, field(&data, "code")?)
+                            .await?,
+                    ),
+                    "totpDisable" => {
+                        account
+                            .disable_totp(&password()?, field(&data, "code")?)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "sessions" => js_json(
+                        &account
+                            .session
+                            .call("GET", "/auth/v4/sessions", None)
+                            .await?["Sessions"],
+                    ),
+                    "sessionRevoke" => {
+                        let uid = field(&data, "uid")?;
+                        if !uid.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                            return Err(DATA);
+                        }
+                        account
+                            .session
+                            .call("DELETE", &format!("/auth/v4/sessions/{uid}"), None)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    _ => {
+                        account
+                            .session
+                            .call("DELETE", "/auth/v4/sessions", None)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                }
+            }
             "account" => {
                 let account = self
                     .account

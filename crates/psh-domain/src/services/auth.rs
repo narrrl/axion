@@ -144,6 +144,9 @@ impl AuthContext {
 /// become writes.
 const LAST_SEEN_GRANULARITY: i64 = 60;
 
+/// Recovery codes handed out when an authenticator app is set up.
+pub const RECOVERY_CODES: usize = 10;
+
 #[derive(Debug, Clone)]
 pub struct AuthService {
     store: Arc<dyn Store>,
@@ -355,17 +358,10 @@ impl AuthService {
         let user = self.active_user(&session.user_id).await?;
         let target = throttle_target(&user.username);
         self.throttle.check(&target, address)?;
-        let secret = user
-            .totp_secret
-            .as_deref()
-            .ok_or(Error::InvalidCredentials)?;
-
-        let step = totp::matching_step(secret, code, now);
-        let accepted = match step {
-            Some(step) => self.store.consume_totp_step(&user.id, step).await?,
-            None => false,
-        };
-        if !accepted {
+        if user.totp_secret.is_none() {
+            return Err(Error::InvalidCredentials);
+        }
+        if !self.check_second_factor(&user, code, now).await? {
             self.throttle.failed(&target, address);
             self.store.delete_session(&session.uid).await?;
             tracing::info!(user = %user.id, "second factor rejected");
@@ -435,18 +431,132 @@ impl AuthService {
                 &proof.client_proof,
             )
             .map_err(|_| Error::InvalidCredentials)?;
-        if let Some(secret) = user.totp_secret.as_deref() {
+        if user.has_totp() {
             let code =
                 code.ok_or_else(|| Error::invalid("TwoFactorCode is required for this account"))?;
-            let accepted = match totp::matching_step(secret, code, now) {
-                Some(step) => self.store.consume_totp_step(&user.id, step).await?,
-                None => false,
-            };
-            if !accepted {
+            if !self.check_second_factor(user, code, now).await? {
                 return Err(Error::InvalidCredentials);
             }
         }
         Ok(server_proof)
+    }
+
+    /// Whether `code` is a current authenticator code not used before, or
+    /// one of the user's recovery codes, which is then used up.
+    async fn check_second_factor(&self, user: &User, code: &str, now: UnixTime) -> Result<bool> {
+        let Some(secret) = user.totp_secret.as_deref() else {
+            return Ok(false);
+        };
+        let code = code.trim();
+        if code.len() == totp::DIGITS as usize && code.bytes().all(|b| b.is_ascii_digit()) {
+            return match totp::matching_step(secret, code, now) {
+                Some(step) => self.store.consume_totp_step(&user.id, step).await,
+                None => Ok(false),
+            };
+        }
+        let code = totp::normalize_recovery_code(code);
+        if code.is_empty() || code.len() > 64 {
+            return Ok(false);
+        }
+        let used = self
+            .store
+            .consume_recovery_code(&user.id, &TokenHash::of(&code))
+            .await?;
+        if used {
+            tracing::info!(user = %user.id, "recovery code used");
+        }
+        Ok(used)
+    }
+
+    /// Whether the account has an authenticator app, and how many recovery
+    /// codes are left.
+    pub async fn two_factor(&self, ctx: &AuthContext) -> Result<(bool, u32)> {
+        ctx.require(Scope::Full)?;
+        let user = self.active_user(ctx.user_id()).await?;
+        let left = if user.has_totp() {
+            self.store.recovery_codes_left(&user.id).await?
+        } else {
+            0
+        };
+        Ok((user.has_totp(), left))
+    }
+
+    /// `POST core/v4/settings/2fa/totp`: turn on the authenticator app with
+    /// a secret the client made, once it proves the app shows the same
+    /// codes. Needs the `password` scope. Returns fresh recovery codes, shown
+    /// once and stored hashed.
+    pub async fn enable_totp(
+        &self,
+        ctx: &AuthContext,
+        shared_secret: &str,
+        confirmation: &str,
+    ) -> Result<Vec<String>> {
+        ctx.require(Scope::Password)?;
+        let user = self.active_user(ctx.user_id()).await?;
+        if user.has_totp() {
+            return Err(Error::IncompatibleState(
+                "an authenticator app is already set up".into(),
+            ));
+        }
+        let secret = totp::from_base32(shared_secret)
+            .filter(|s| (10..=64).contains(&s.len()))
+            .ok_or_else(|| Error::invalid("TOTPSharedSecret must be base32 of 10 to 64 bytes"))?;
+        let now = self.clock.now();
+        let step = totp::matching_step(&secret, confirmation, now)
+            .ok_or_else(|| Error::invalid("TOTPConfirmation does not match the secret"))?;
+        let codes = totp::recovery_codes(RECOVERY_CODES);
+        let hashes: Vec<TokenHash> = codes.iter().map(|c| TokenHash::of(c)).collect();
+        self.store
+            .set_totp_secret(&user.id, Some(&secret), &hashes)
+            .await?;
+        // The confirming code cannot be replayed to sign in.
+        self.store.consume_totp_step(&user.id, step).await?;
+        tracing::info!(user = %user.id, uid = %ctx.uid(), "authenticator app enabled");
+        Ok(codes)
+    }
+
+    /// `PUT core/v4/settings/2fa/totp`: turn the authenticator app off.
+    /// Needs the `password` scope, which for such an account took a code.
+    pub async fn disable_totp(&self, ctx: &AuthContext) -> Result<()> {
+        ctx.require(Scope::Password)?;
+        let user = self.active_user(ctx.user_id()).await?;
+        if !user.has_totp() {
+            return Ok(());
+        }
+        self.store.set_totp_secret(&user.id, None, &[]).await?;
+        tracing::info!(user = %user.id, uid = %ctx.uid(), "authenticator app disabled");
+        Ok(())
+    }
+
+    /// `GET auth/v4/sessions`: the user's live sessions, most recently
+    /// used first.
+    pub async fn sessions(&self, ctx: &AuthContext) -> Result<Vec<Session>> {
+        ctx.require(Scope::Full)?;
+        let now = self.clock.now();
+        self.store.user_sessions(ctx.user_id(), now).await
+    }
+
+    /// `DELETE auth/v4/sessions/{uid}`: end one of the user's sessions,
+    /// this one included.
+    pub async fn revoke_session(&self, ctx: &AuthContext, uid: &SessionUid) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        if !self.store.delete_user_session(ctx.user_id(), uid).await? {
+            return Err(Error::NotFound("session"));
+        }
+        tracing::info!(user = %ctx.user_id(), uid = %ctx.uid(), revoked = %uid, "session revoked");
+        Ok(())
+    }
+
+    /// `DELETE auth/v4/sessions`: end every session of the user but this
+    /// one.
+    pub async fn revoke_other_sessions(&self, ctx: &AuthContext) -> Result<u64> {
+        ctx.require(Scope::Full)?;
+        let ended = self
+            .store
+            .delete_other_sessions(ctx.user_id(), ctx.uid())
+            .await?;
+        tracing::info!(user = %ctx.user_id(), uid = %ctx.uid(), ended, "other sessions revoked");
+        Ok(ended)
     }
 
     /// `core/v4/keys/private`: store a new password. Needs the `password`
@@ -884,6 +994,153 @@ mod tests {
                 .await,
             Err(Error::Unauthorized)
         ));
+    }
+
+    #[tokio::test]
+    async fn authenticator_setup_needs_the_password_scope_and_a_matching_code() {
+        let f = fixture();
+        f.store.add(test_account("alice", b"pw"));
+        let login = sign_in(&f, "alice", b"pw").await.unwrap();
+        let ctx = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        let secret = [5u8; totp::SECRET_LEN];
+        let encoded = totp::base32(&secret);
+        let code = |f: &Fixture| totp::code_at_step(&secret, totp::step_of(f.clock.now()));
+
+        assert!(matches!(
+            f.auth.enable_totp(&ctx, &encoded, "000000").await,
+            Err(Error::InvalidValue(_))
+        ));
+        assert!(matches!(
+            f.auth.enable_totp(&ctx, "not base32!", &code(&f)).await,
+            Err(Error::InvalidValue(_))
+        ));
+        let codes = f.auth.enable_totp(&ctx, &encoded, &code(&f)).await.unwrap();
+        assert_eq!(codes.len(), RECOVERY_CODES);
+        assert_eq!(
+            f.auth.two_factor(&ctx).await.unwrap(),
+            (true, RECOVERY_CODES as u32)
+        );
+        assert!(matches!(
+            f.auth.enable_totp(&ctx, &encoded, &code(&f)).await,
+            Err(Error::IncompatibleState(_))
+        ));
+
+        // A recovery code stands in for the app, once.
+        let login = sign_in(&f, "alice", b"pw").await.unwrap();
+        let pending = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        let typed = codes[3].to_uppercase();
+        f.auth.second_factor(&pending, &typed, None).await.unwrap();
+        let login = sign_in(&f, "alice", b"pw").await.unwrap();
+        let pending = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.auth.second_factor(&pending, &codes[3], None).await,
+            Err(Error::InvalidCredentials)
+        ));
+    }
+
+    #[tokio::test]
+    async fn authenticator_can_be_turned_off_with_the_password_scope() {
+        let f = fixture();
+        f.store.add(test_account("alice", b"pw"));
+        let login = sign_in(&f, "alice", b"pw").await.unwrap();
+        let ctx = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        let secret = [6u8; totp::SECRET_LEN];
+        let code = totp::code_at_step(&secret, totp::step_of(f.clock.now()));
+        f.auth
+            .enable_totp(&ctx, &totp::base32(&secret), &code)
+            .await
+            .unwrap();
+        f.clock.advance(Duration::from_secs(11 * 60));
+        let ctx = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.auth.disable_totp(&ctx).await,
+            Err(Error::InsufficientScope("password"))
+        ));
+        // Unlocking now takes a code as well as the password.
+        let info = f.auth.info("alice", None).await.unwrap();
+        let proofs = client_proofs(b"pw", &info.salt, &info.server_ephemeral);
+        let code = totp::code_at_step(&secret, totp::step_of(f.clock.now()));
+        f.auth
+            .unlock_password(
+                &ctx,
+                AuthAttempt {
+                    username: String::new(),
+                    client_ephemeral: proofs.0,
+                    client_proof: proofs.1,
+                    handshake: info.handshake,
+                },
+                Some(&code),
+                None,
+            )
+            .await
+            .unwrap();
+        let ctx = f
+            .auth
+            .authenticate_request(login.uid.as_str(), &login.tokens.access_token)
+            .await
+            .unwrap();
+        f.auth.disable_totp(&ctx).await.unwrap();
+        assert_eq!(f.auth.two_factor(&ctx).await.unwrap(), (false, 0));
+        let again = sign_in(&f, "alice", b"pw").await.unwrap();
+        assert!(!again.totp_enabled);
+    }
+
+    #[tokio::test]
+    async fn sessions_are_listed_and_revoked_by_their_owner() {
+        let f = fixture();
+        f.store.add(test_account("alice", b"pw"));
+        f.store.add(test_account("bob", b"pw"));
+        let a1 = sign_in(&f, "alice", b"pw").await.unwrap();
+        let a2 = sign_in(&f, "alice", b"pw").await.unwrap();
+        let a3 = sign_in(&f, "alice", b"pw").await.unwrap();
+        let b1 = sign_in(&f, "bob", b"pw").await.unwrap();
+        let ctx = f
+            .auth
+            .authenticate_request(a1.uid.as_str(), &a1.tokens.access_token)
+            .await
+            .unwrap();
+        assert_eq!(f.auth.sessions(&ctx).await.unwrap().len(), 3);
+        assert!(matches!(
+            f.auth.revoke_session(&ctx, &b1.uid).await,
+            Err(Error::NotFound("session"))
+        ));
+        f.auth.revoke_session(&ctx, &a2.uid).await.unwrap();
+        assert_eq!(f.auth.revoke_other_sessions(&ctx).await.unwrap(), 1);
+        let left = f.auth.sessions(&ctx).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].uid, a1.uid);
+        for gone in [&a2, &a3] {
+            assert!(
+                f.auth
+                    .authenticate_request(gone.uid.as_str(), &gone.tokens.access_token)
+                    .await
+                    .is_err()
+            );
+        }
+        f.auth
+            .authenticate_request(b1.uid.as_str(), &b1.tokens.access_token)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

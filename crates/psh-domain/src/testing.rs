@@ -22,6 +22,7 @@ use crate::time::UnixTime;
 struct State {
     accounts: Vec<NewAccount>,
     totp_steps: Vec<(UserId, i64)>,
+    recovery: Vec<(UserId, TokenHash)>,
     handshakes: Vec<Handshake>,
     sessions: Vec<Session>,
     invites: Vec<Invite>,
@@ -179,12 +180,34 @@ impl AccountStore for MemoryStore {
         Ok(())
     }
 
-    async fn set_totp_secret(&self, id: &UserId, secret: Option<&[u8]>) -> Result<()> {
+    async fn set_totp_secret(
+        &self,
+        id: &UserId,
+        secret: Option<&[u8]>,
+        recovery: &[TokenHash],
+    ) -> Result<()> {
         let mut state = self.0.lock().unwrap();
         for a in state.accounts.iter_mut().filter(|a| &a.user.id == id) {
             a.user.totp_secret = secret.map(<[u8]>::to_vec);
         }
+        state.totp_steps.retain(|(u, _)| u != id);
+        state.recovery.retain(|(u, _)| u != id);
+        state
+            .recovery
+            .extend(recovery.iter().map(|code| (id.clone(), code.clone())));
         Ok(())
+    }
+
+    async fn consume_recovery_code(&self, id: &UserId, code: &TokenHash) -> Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        let before = state.recovery.len();
+        state.recovery.retain(|(u, c)| !(u == id && c == code));
+        Ok(state.recovery.len() != before)
+    }
+
+    async fn recovery_codes_left(&self, id: &UserId) -> Result<u32> {
+        let state = self.0.lock().unwrap();
+        Ok(state.recovery.iter().filter(|(u, _)| u == id).count() as u32)
     }
 
     async fn consume_totp_step(&self, id: &UserId, step: i64) -> Result<bool> {
@@ -412,6 +435,24 @@ impl SessionStore for MemoryStore {
         let mut state = self.0.lock().unwrap();
         let before = state.sessions.len();
         state.sessions.retain(|s| &s.user_id != user);
+        Ok((before - state.sessions.len()) as u64)
+    }
+
+    async fn delete_user_session(&self, user: &UserId, uid: &SessionUid) -> Result<bool> {
+        let mut state = self.0.lock().unwrap();
+        let before = state.sessions.len();
+        state
+            .sessions
+            .retain(|s| !(&s.user_id == user && &s.uid == uid));
+        Ok(state.sessions.len() != before)
+    }
+
+    async fn delete_other_sessions(&self, user: &UserId, keep: &SessionUid) -> Result<u64> {
+        let mut state = self.0.lock().unwrap();
+        let before = state.sessions.len();
+        state
+            .sessions
+            .retain(|s| &s.user_id != user || &s.uid == keep);
         Ok((before - state.sessions.len()) as u64)
     }
 

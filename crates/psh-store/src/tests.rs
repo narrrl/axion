@@ -99,7 +99,15 @@ async fn totp_steps_only_move_forward() {
     store.create_account(&account).await.unwrap();
     let id = &account.user.id;
 
-    store.set_totp_secret(id, Some(&[1, 2, 3])).await.unwrap();
+    let codes = [TokenHash::of("aaaa-1111"), TokenHash::of("bbbb-2222")];
+    store
+        .set_totp_secret(id, Some(&[1, 2, 3]), &codes)
+        .await
+        .unwrap();
+    assert_eq!(store.recovery_codes_left(id).await.unwrap(), 2);
+    assert!(store.consume_recovery_code(id, &codes[0]).await.unwrap());
+    assert!(!store.consume_recovery_code(id, &codes[0]).await.unwrap());
+    assert_eq!(store.recovery_codes_left(id).await.unwrap(), 1);
     assert_eq!(
         store.user(id).await.unwrap().unwrap().totp_secret,
         Some(vec![1, 2, 3])
@@ -109,8 +117,9 @@ async fn totp_steps_only_move_forward() {
     assert!(!store.consume_totp_step(id, 9).await.unwrap());
     assert!(store.consume_totp_step(id, 11).await.unwrap());
 
-    store.set_totp_secret(id, None).await.unwrap();
+    store.set_totp_secret(id, None, &[]).await.unwrap();
     assert!(store.user(id).await.unwrap().unwrap().totp_secret.is_none());
+    assert_eq!(store.recovery_codes_left(id).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -385,4 +394,43 @@ async fn user_sessions_lists_live_sessions_most_recent_first() {
     let live = store.user_sessions(user, now).await.unwrap();
     let uids: Vec<_> = live.iter().map(|s| s.uid.clone()).collect();
     assert_eq!(uids, [newer.uid, older.uid]);
+}
+
+#[tokio::test]
+async fn sessions_end_one_at_a_time_or_all_but_one() {
+    let store = store().await;
+    let alice = test_account("alice", b"pw");
+    let bob = test_account("bob", b"pw");
+    store.create_account(&alice).await.unwrap();
+    store.create_account(&bob).await.unwrap();
+    let now = UnixTime(1_000);
+    let [a1, a2, a3] = [(); 3].map(|()| session(&alice.user.id, now));
+    let b1 = session(&bob.user.id, now);
+    for s in [&a1, &a2, &a3, &b1] {
+        store.insert_session(s).await.unwrap();
+    }
+    // Another user's session is not alice's to end.
+    assert!(
+        !store
+            .delete_user_session(&alice.user.id, &b1.uid)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .delete_user_session(&alice.user.id, &a2.uid)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .delete_other_sessions(&alice.user.id, &a1.uid)
+            .await
+            .unwrap(),
+        1
+    );
+    let left = store.user_sessions(&alice.user.id, now).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].uid, a1.uid);
+    assert!(store.session(&b1.uid).await.unwrap().is_some());
 }

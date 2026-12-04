@@ -10,11 +10,14 @@ conformance tests, ⬜ not yet.
 |---|---|
 | `POST auth/v4/info` | ✅ 429 after 120 handshakes a minute from one address |
 | `POST auth/v4` | ✅ 429 with `Retry-After` after repeated wrong passwords |
-| `POST auth/v4/2fa` (TOTP) | ✅ wrong codes count toward the same throttle |
+| `POST auth/v4/2fa` (TOTP) | ✅ wrong codes count toward the same throttle; an unused recovery code also answers |
 | `GET auth/v4/scopes` | ✅ |
 | `POST auth/v4/refresh` | ✅ |
 | `DELETE auth/v4` | ✅ |
 | `GET auth/v4/modulus` | ✅ Proton's modulus, or the instance's own (`auth.srp_modulus`) |
+| `GET auth/v4/sessions` | ✅ the user's live sessions; extension fields `LastActivityTime`, `AppVersion`, `UserAgent`, `Current` |
+| `DELETE auth/v4/sessions/{uid}` | ✅ only the user's own sessions; 404 otherwise |
+| `DELETE auth/v4/sessions` | ✅ every session but the asking one |
 
 ## Core — M1
 
@@ -27,6 +30,9 @@ conformance tests, ⬜ not yet.
 | `GET core/v4/keys/all?Email=` | ✅ |
 | `PUT core/v4/users/password` (unlock password changes) | ✅ SRP proof again after `auth/v4/info`; TOTP code when enabled; counts toward the sign-in throttle |
 | `PUT core/v4/keys/private` (`password` scope) | ✅ `KeySalt`, every `UserKeys` entry and `Auth` verifier in one transaction; the user's other sessions end |
+| `GET core/v4/settings` | ✅ `Email`, `Password.Mode` and `2FA` only; extension `2FA.RecoveryCodesLeft` |
+| `POST core/v4/settings/2fa/totp` (`password` scope) | ✅ base32 `TOTPSharedSecret` checked against `TOTPConfirmation`; returns ten one-time `TwoFactorRecoveryCodes`, stored hashed |
+| `PUT core/v4/settings/2fa/totp` (`password` scope) | ✅ turns the authenticator app off and drops the recovery codes |
 
 The SDK has no call for the password change, so
 `crates/psh-conformance/tests/password.rs` drives both routes over the

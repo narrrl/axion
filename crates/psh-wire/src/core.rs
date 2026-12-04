@@ -232,3 +232,70 @@ pub struct PasswordVerifier {
     #[serde(rename = "Verifier")]
     pub verifier: String,
 }
+
+/// `POST core/v4/settings/2fa/totp`: turn on an authenticator app. The
+/// client makes the secret and proves the app shows the same codes. Proton's
+/// `setupTotp` (`packages/shared/lib/api/settings.ts` in WebClients); needs
+/// the `password` scope.
+#[derive(Debug, Deserialize)]
+pub struct SetupTotpRequest {
+    /// Base32, as in the `otpauth://` URI the app scanned.
+    #[serde(rename = "TOTPSharedSecret")]
+    pub shared_secret: String,
+    #[serde(rename = "TOTPConfirmation")]
+    pub confirmation: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetupTotpResponse {
+    /// One-time codes that stand in for the app. Shown once.
+    #[serde(rename = "TwoFactorRecoveryCodes")]
+    pub recovery_codes: Vec<String>,
+    #[serde(rename = "UserSettings")]
+    pub user_settings: UserSettings,
+}
+
+/// `GET core/v4/settings`, and the settings after a change to them. Only the
+/// parts of Proton's `UserSettings` (`packages/shared/lib/interfaces/
+/// UserSettings.ts` in WebClients) this instance has.
+#[derive(Debug, Serialize)]
+pub struct UserSettingsResponse {
+    #[serde(rename = "UserSettings")]
+    pub user_settings: UserSettings,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UserSettings {
+    #[serde(rename = "Email")]
+    pub email: SettingValue,
+    #[serde(rename = "Password")]
+    pub password: PasswordSettings,
+    #[serde(rename = "2FA")]
+    pub two_factor: TwoFactorSettings,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SettingValue {
+    #[serde(rename = "Value")]
+    pub value: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PasswordSettings {
+    /// `1`: one password unlocks both login and keys.
+    #[serde(rename = "Mode")]
+    pub mode: u8,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TwoFactorSettings {
+    /// Bit 0: authenticator app, bit 1: security key.
+    #[serde(rename = "Enabled")]
+    pub enabled: u8,
+    /// Methods the account may turn on, as the same bits.
+    #[serde(rename = "Allowed")]
+    pub allowed: u8,
+    /// Instance extension: recovery codes not used yet.
+    #[serde(rename = "RecoveryCodesLeft")]
+    pub recovery_codes_left: u32,
+}

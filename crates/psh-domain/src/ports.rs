@@ -61,7 +61,21 @@ pub trait AccountStore: Send + Sync {
 
     async fn set_disabled(&self, id: &UserId, disabled: bool) -> Result<()>;
 
-    async fn set_totp_secret(&self, id: &UserId, secret: Option<&[u8]>) -> Result<()>;
+    /// Set or clear the authenticator secret. The recovery codes are
+    /// replaced by `recovery` in the same transaction, and the last used
+    /// time step is forgotten.
+    async fn set_totp_secret(
+        &self,
+        id: &UserId,
+        secret: Option<&[u8]>,
+        recovery: &[TokenHash],
+    ) -> Result<()>;
+
+    /// Use up a recovery code. `false` if the user has no such code left.
+    async fn consume_recovery_code(&self, id: &UserId, code: &TokenHash) -> Result<bool>;
+
+    /// How many recovery codes the user has left.
+    async fn recovery_codes_left(&self, id: &UserId) -> Result<u32>;
 
     /// Record that TOTP time step `step` was used. `false` if it, or a later
     /// one, was already used: the code is a replay.
@@ -127,6 +141,13 @@ pub trait SessionStore: Send + Sync {
     async fn delete_session(&self, uid: &SessionUid) -> Result<()>;
 
     async fn delete_user_sessions(&self, user: &UserId) -> Result<u64>;
+
+    /// End one of the user's sessions. `false` if the user has no session
+    /// with that UID.
+    async fn delete_user_session(&self, user: &UserId, uid: &SessionUid) -> Result<bool>;
+
+    /// End every session of the user except `keep`.
+    async fn delete_other_sessions(&self, user: &UserId, keep: &SessionUid) -> Result<u64>;
 
     /// The user's sessions whose refresh token is still valid at `now`,
     /// most recently seen first.
