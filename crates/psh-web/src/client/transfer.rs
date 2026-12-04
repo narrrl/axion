@@ -1,164 +1,437 @@
 //! File and block DTO fields follow psh-wire::files and proton-drive-rs src/dtos.rs.
+//!
+//! Transfers run one block per worker command. The worker script drives
+//! them, so other commands run between blocks and the page stays usable
+//! during long uploads and downloads.
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use js_sys::{Function, Object, Promise, Uint8Array};
 use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
-use web_sys::File;
-use zeroize::Zeroizing;
 
-use crate::api::{self, DATA, Error, NETWORK, Result, Session, array, component, field};
+use crate::api::{self, DATA, Error, NETWORK, Result, Session, array, component, field, value};
 use crate::crypto::{self, ContentKey, PrivateKey};
 
 use super::account::{Account, decode};
-use super::drive::{Drive, Link, encrypted_name, name_error};
+use super::drive::{Drive, Folder, Link, encrypted_name, name_error};
 
-const BLOCK_SIZE: u64 = 4 * 1024 * 1024;
+const BLOCK_SIZE: usize = 4 * 1024 * 1024;
 const FILE_INTEGRITY: Error = Error::Message("This file failed its integrity check.");
 
-struct Draft<'a> {
-    id: &'a str,
-    revision: &'a str,
+/// What the page asked to upload.
+pub(super) struct UploadSpec {
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    /// Milliseconds since the epoch, from the file.
+    pub modified: Option<i64>,
+    /// The folder to upload into; the current folder when unset.
+    pub folder: Option<String>,
+    /// An existing file in the current folder to give a new revision.
+    pub replace: Option<String>,
+    /// A JPEG of at most 512 pixels a side, made by the worker script.
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+/// A draft revision being filled block by block.
+pub(super) struct Upload {
+    volume: String,
+    volume_path: String,
+    link: String,
+    revision: String,
+    /// A new file is deleted on abort; a new revision of an existing file
+    /// only loses the revision.
+    new_file: bool,
     key: PrivateKey,
     content_key: ContentKey,
+    code: Vec<u8>,
+    manifest: Vec<u8>,
+    sizes: Vec<usize>,
+    sha1: Sha1,
+    size: u64,
+    written: u64,
+    modified: Option<String>,
 }
 
 impl Drive {
-    pub async fn upload(&self, account: &mut Account, file: &File) -> Result<()> {
-        let parent = self.folder();
-        let signer = account.primary();
-        let (name, hash) = encrypted_name(parent, &signer.key, &file.name())?;
-        let node = crypto::generate_node_key()?;
-        let content_key = ContentKey::generate();
-        let packet = content_key.to_packet(&node.key)?;
-        let mime = file.type_();
-        let body = json!({
-            "Name": name, "Hash": hash, "ParentLinkID": parent.id,
-            "NodeKey": node.locked_armored, "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
-            "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
-            "MIMEType": if mime.is_empty() { "application/octet-stream" } else { &mime },
-            "ContentKeyPacket": BASE64.encode(&packet),
-            "ContentKeyPacketSignature": node.key.sign_detached(&content_key.export()?)?,
-            "SignatureAddress": signer.email, "ClientUID": account.session.uid,
-            "IntendedUploadSize": file.size() as u64,
-        });
-        let created = account
-            .session
-            .call("POST", &format!("{}/files", self.path()), Some(&body))
-            .await
-            .map_err(name_error)?;
-        let draft = Draft {
-            id: field(&created["File"], "ID")?,
-            revision: field(&created["File"], "RevisionID")?,
-            key: node.key,
-            content_key,
-        };
-        let seal = match self.write_blocks(account, file, &draft).await {
-            Ok(seal) => seal,
-            Err(error) => {
-                let _ = account
+    pub async fn upload_start(&self, account: &mut Account, spec: UploadSpec) -> Result<Upload> {
+        let (link, revision, key, content_key, new_file) = match spec.replace.as_deref() {
+            Some(id) => {
+                let (entry, link) = self.entry(id)?;
+                if link.kind != 2 {
+                    return Err(DATA);
+                }
+                let key = link.unlock(self.parent_key(&link)?)?;
+                let packet = decode(field(&entry["File"], "ContentKeyPacket")?)?;
+                let content_key = key.decrypt_content_key(&packet)?;
+                let current = field(&entry["File"]["ActiveRevision"], "RevisionID")?;
+                // SDK `RevisionCreationRequest`.
+                let created = account
                     .session
                     .call(
                         "POST",
-                        &format!("{}/delete_multiple", self.path()),
-                        Some(&json!({"LinkIDs": [draft.id]})),
+                        &format!("{}/files/{}/revisions", self.path(), component(id)),
+                        Some(&json!({
+                            "CurrentRevisionID": current, "ClientUID": account.session.uid,
+                            "IntendedUploadSize": spec.size,
+                        })),
                     )
-                    .await;
-                return Err(error);
+                    .await?;
+                let revision = field(&created["Revision"], "ID")?.to_owned();
+                (id.to_owned(), revision, key, content_key, false)
+            }
+            None => {
+                let parent = match spec.folder.as_deref() {
+                    Some(id) => self.known_folder(id)?,
+                    None => self.folder(),
+                };
+                let signer = account.primary();
+                let (name, hash) = encrypted_name(parent, &signer.key, &spec.name)?;
+                let node = crypto::generate_node_key()?;
+                let content_key = ContentKey::generate();
+                let packet = content_key.to_packet(&node.key)?;
+                let mime = if spec.mime.is_empty() {
+                    "application/octet-stream"
+                } else {
+                    &spec.mime
+                };
+                let body = json!({
+                    "Name": name, "Hash": hash, "ParentLinkID": parent.id,
+                    "NodeKey": node.locked_armored, "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
+                    "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
+                    "MIMEType": mime,
+                    "ContentKeyPacket": BASE64.encode(&packet),
+                    "ContentKeyPacketSignature": node.key.sign_detached(&content_key.export()?)?,
+                    "SignatureAddress": signer.email, "ClientUID": account.session.uid,
+                    "IntendedUploadSize": spec.size,
+                });
+                let created = account
+                    .session
+                    .call("POST", &format!("{}/files", self.path()), Some(&body))
+                    .await
+                    .map_err(name_error)?;
+                let link = field(&created["File"], "ID")?.to_owned();
+                let revision = field(&created["File"], "RevisionID")?.to_owned();
+                (link, revision, node.key, content_key, true)
             }
         };
-        // A lost response can mean the seal succeeded. Leave the draft alone
-        // once the commit has been attempted.
-        let path = self.revision_path(draft.id, draft.revision);
-        account.session.call("PUT", &path, Some(&seal)).await?;
+        let mut upload = Upload {
+            volume: self.volume.clone(),
+            volume_path: self.path(),
+            link,
+            revision,
+            new_file,
+            key,
+            content_key,
+            code: Vec::new(),
+            manifest: Vec::new(),
+            sizes: Vec::new(),
+            sha1: Sha1::new(),
+            size: spec.size,
+            written: 0,
+            modified: spec
+                .modified
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|time| time.to_rfc3339()),
+        };
+        if let Err(error) = upload.prepare(account, spec.thumbnail.as_deref()).await {
+            upload.abort(account).await;
+            return Err(error);
+        }
+        Ok(upload)
+    }
+
+    /// The listed file's revisions, newest first (SDK `RevisionListResponse`).
+    pub async fn revisions(&self, session: &mut Session, id: &str) -> Result<Value> {
+        let (entry, link) = self.entry(id)?;
+        if link.kind != 2 {
+            return Err(DATA);
+        }
+        let active = entry["File"]["ActiveRevision"]["RevisionID"].as_str();
+        let path = format!("{}/files/{}/revisions", self.path(), component(id));
+        let list = session.call("GET", &path, None).await?;
+        let mut rows: Vec<Value> = array(&list, "Revisions")?
+            .iter()
+            .filter(|revision| revision["State"].as_u64() != Some(0))
+            .map(|revision| {
+                json!({
+                    "id": revision["ID"], "created": revision["CreateTime"], "size": revision["Size"],
+                    "author": revision["SignatureEmail"],
+                    "active": revision["ID"].as_str() == active,
+                })
+            })
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row["created"].as_i64().unwrap_or(0)));
+        Ok(json!({"name": link.name(self.parent_key(&link)?)?, "revisions": rows}))
+    }
+
+    /// Restores or deletes an earlier revision of the listed file `id`.
+    pub async fn change_revision(
+        &self,
+        session: &mut Session,
+        action: &str,
+        id: &str,
+        revision: &str,
+    ) -> Result<()> {
+        self.entry(id)?;
+        let path = revision_path(&self.path(), id, revision);
+        match action {
+            "revisionRestore" => {
+                session
+                    .call("POST", &format!("{path}/restore"), None)
+                    .await?
+            }
+            "revisionDelete" => session.call("DELETE", &path, None).await?,
+            _ => return Err(DATA),
+        };
         Ok(())
     }
 
-    async fn write_blocks(
+    /// Decrypted thumbnails of the listed files `ids` that have one, as
+    /// `[id, bytes]` pairs. Each is checked against the hash its revision
+    /// pins before it is opened.
+    pub async fn thumbnails(&self, session: &mut Session, ids: &[String]) -> Result<js_sys::Array> {
+        let mut wanted = Vec::new();
+        for id in ids.iter().take(60) {
+            let Ok((entry, link)) = self.entry(id) else {
+                continue;
+            };
+            let Some(thumbnail) = entry["File"]["ActiveRevision"]["Thumbnails"]
+                .as_array()
+                .and_then(|list| list.iter().find(|item| item["Type"].as_u64() == Some(1)))
+            else {
+                continue;
+            };
+            wanted.push((entry, link, thumbnail));
+        }
+        let found = js_sys::Array::new();
+        if wanted.is_empty() {
+            return Ok(found);
+        }
+        let ids: Vec<_> = wanted
+            .iter()
+            .map(|(_, _, thumb)| &thumb["ThumbnailID"])
+            .collect();
+        let path = format!("/drive/volumes/{}/thumbnails", component(&self.volume));
+        let grants = session
+            .call("POST", &path, Some(&json!({"ThumbnailIDs": ids})))
+            .await?;
+        let grants = array(&grants, "Thumbnails")?;
+        for (entry, link, thumbnail) in wanted {
+            let Some(grant) = grants
+                .iter()
+                .find(|grant| grant["ThumbnailID"] == thumbnail["ThumbnailID"])
+            else {
+                continue;
+            };
+            // One unreadable thumbnail leaves its tile with an icon.
+            let Ok(parent) = self.parent_key(&link) else {
+                continue;
+            };
+            if let Ok(plain) = open_thumbnail(grant, thumbnail, entry, &link, parent).await {
+                let pair = js_sys::Array::of2(
+                    &link.id.as_str().into(),
+                    &js_sys::Uint8Array::from(&plain[..]),
+                );
+                found.push(&pair);
+            }
+        }
+        Ok(found)
+    }
+
+    pub async fn prepare_download(
         &self,
-        account: &mut Account,
-        file: &File,
-        draft: &Draft<'_>,
-    ) -> Result<Value> {
+        session: &mut Session,
+        id: &str,
+        revision: Option<&str>,
+    ) -> Result<Download> {
+        let (entry, link) = self.entry(id)?;
+        let parent = self.parent_key(&link)?;
+        prepare(session, &self.path(), entry, &link, parent, revision).await
+    }
+
+    /// Every item below the listed `ids`, for an archive: folders first
+    /// (paths ending in `/`), each file with what `prepare` needs to open
+    /// it later.
+    pub async fn walk(&self, session: &mut Session, ids: &[String]) -> Result<Vec<TreeEntry>> {
+        let mut pending: Vec<(String, Value, Link, PrivateKey)> = Vec::new();
+        for id in ids {
+            let (entry, link) = self.entry(id)?;
+            let parent = self.parent_key(&link)?.clone();
+            pending.push((String::new(), entry.clone(), link, parent));
+        }
+        let mut found = Vec::new();
+        while let Some((prefix, entry, link, parent)) = pending.pop() {
+            api::check_cancelled()?;
+            let name = link.name(&parent)?;
+            if name.contains(['/', '\\']) || matches!(name.as_str(), "." | "..") {
+                continue;
+            }
+            let path = format!("{prefix}{name}");
+            if link.kind == 1 {
+                let folder = Folder::open(&entry, &parent, name)?;
+                let children = self.children(session, &folder.id).await?;
+                for child in self.details(session, &children).await?.into_values() {
+                    let child_link: Link = value(&child["Link"])?;
+                    if child_link.state == Some(1) {
+                        pending.push((format!("{path}/"), child, child_link, folder.key.clone()));
+                    }
+                }
+                found.push(TreeEntry {
+                    path: format!("{path}/"),
+                    modified: link.modify_time,
+                    file: None,
+                });
+            } else {
+                found.push(TreeEntry {
+                    path,
+                    modified: link.modify_time,
+                    file: Some((entry, link, parent)),
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn volume_path(&self) -> String {
+        self.path()
+    }
+}
+
+/// An item found by [`Drive::walk`].
+pub(super) struct TreeEntry {
+    pub path: String,
+    pub modified: i64,
+    pub file: Option<(Value, Link, PrivateKey)>,
+}
+
+async fn open_thumbnail(
+    grant: &Value,
+    thumbnail: &Value,
+    entry: &Value,
+    link: &Link,
+    parent: &PrivateKey,
+) -> Result<bytes::Bytes> {
+    let response = api::storage("GET", grant, None).await?;
+    let bytes = read_bytes(response.array_buffer().map_err(|_| NETWORK)?).await?;
+    if Sha256::digest(&bytes).as_slice() != decode(field(thumbnail, "Hash")?)? {
+        return Err(FILE_INTEGRITY);
+    }
+    let key = link.unlock(parent)?;
+    let packet = decode(field(&entry["File"], "ContentKeyPacket")?)?;
+    Ok(key.decrypt_content_key(&packet)?.decrypt_block(&bytes)?)
+}
+
+impl Upload {
+    /// Fetches the verification code and uploads the thumbnail, whose hash
+    /// leads the manifest as `prepare` expects.
+    async fn prepare(&mut self, account: &mut Account, thumbnail: Option<&[u8]>) -> Result<()> {
         let path = format!(
             "{}/links/{}/revisions/{}/verification",
-            self.path(),
-            component(draft.id),
-            component(draft.revision)
+            self.volume_path,
+            component(&self.link),
+            component(&self.revision)
         );
         let verification = account.session.call("GET", &path, None).await?;
-        let code = decode(field(&verification, "VerificationCode")?)?;
-        if code.len() != 32 {
+        self.code = decode(field(&verification, "VerificationCode")?)?;
+        if self.code.len() != 32 {
             return Err(DATA);
         }
-
-        let signer = account.primary();
-        let email = signer.email.clone();
-        let address = signer.id.clone();
-        let signing_key = signer.key.clone();
-        let mut manifest = Vec::new();
-        let mut sizes = Vec::new();
-        let mut sha1 = Sha1::new();
-        let size = file.size() as u64;
-        for start in (0..size).step_by(BLOCK_SIZE as usize) {
-            let end = (start + BLOCK_SIZE).min(size);
-            let block = file
-                .slice_with_f64_and_f64(start as f64, end as f64)
-                .map_err(|_| DATA)?;
-            let bytes = Zeroizing::new(read_bytes(block.array_buffer()).await?);
-            sha1.update(&bytes);
-            sizes.push(bytes.len());
-            let ciphertext = draft.content_key.encrypt_block(&bytes)?;
+        if let Some(thumbnail) = thumbnail {
+            let ciphertext = self.content_key.encrypt_block(thumbnail)?;
             let digest = Sha256::digest(&ciphertext);
-            manifest.extend_from_slice(&digest);
-            let signature = draft
-                .key
-                .encrypt(signing_key.sign_detached(&bytes)?.as_bytes())?;
-            let token: Vec<_> = code
-                .iter()
-                .enumerate()
-                .map(|(index, byte)| byte ^ ciphertext.get(index).copied().unwrap_or(0))
-                .collect();
-            let index = sizes.len();
+            self.manifest.extend_from_slice(&digest);
+            let signer = account.primary();
             let body = json!({
-                "AddressID": address, "VolumeID": self.volume, "LinkID": draft.id, "RevisionID": draft.revision,
-                "BlockList": [{"Index": index, "Size": ciphertext.len(), "Hash": BASE64.encode(digest),
-                    "EncSignature": signature, "Verifier": {"Token": BASE64.encode(token)}}],
+                "AddressID": signer.id, "VolumeID": self.volume, "LinkID": self.link,
+                "RevisionID": self.revision, "BlockList": [],
+                "ThumbnailList": [{"Size": ciphertext.len(), "Type": 1, "Hash": BASE64.encode(digest)}],
             });
             let grants = account
                 .session
                 .call("POST", "/drive/blocks", Some(&body))
                 .await?;
-            let grant = array(&grants, "UploadLinks")?.first().ok_or(DATA)?;
+            let grant = array(&grants, "ThumbnailLinks")?.first().ok_or(DATA)?;
             api::storage("POST", grant, Some(&ciphertext)).await?;
-            progress(end, size)?;
         }
-        let modified = chrono::DateTime::from_timestamp_millis(file.last_modified() as i64)
-            .map(|time| time.to_rfc3339());
+        Ok(())
+    }
+
+    /// Encrypts and stores the next block of at most 4 MiB. Returns the
+    /// share of the file written so far.
+    pub async fn block(&mut self, account: &mut Account, bytes: &[u8]) -> Result<f64> {
+        if bytes.len() > BLOCK_SIZE || self.written + bytes.len() as u64 > self.size {
+            return Err(DATA);
+        }
+        self.sha1.update(bytes);
+        self.sizes.push(bytes.len());
+        let ciphertext = self.content_key.encrypt_block(bytes)?;
+        let digest = Sha256::digest(&ciphertext);
+        self.manifest.extend_from_slice(&digest);
+        let signer = account.primary();
+        let signature = self
+            .key
+            .encrypt(signer.key.sign_detached(bytes)?.as_bytes())?;
+        let token: Vec<_> = self
+            .code
+            .iter()
+            .enumerate()
+            .map(|(index, byte)| byte ^ ciphertext.get(index).copied().unwrap_or(0))
+            .collect();
+        let body = json!({
+            "AddressID": signer.id, "VolumeID": self.volume, "LinkID": self.link, "RevisionID": self.revision,
+            "BlockList": [{"Index": self.sizes.len(), "Size": ciphertext.len(), "Hash": BASE64.encode(digest),
+                "EncSignature": signature, "Verifier": {"Token": BASE64.encode(token)}}],
+        });
+        let grants = account
+            .session
+            .call("POST", "/drive/blocks", Some(&body))
+            .await?;
+        let grant = array(&grants, "UploadLinks")?.first().ok_or(DATA)?;
+        api::storage("POST", grant, Some(&ciphertext)).await?;
+        self.written += bytes.len() as u64;
+        Ok(self.written as f64 / self.size.max(1) as f64)
+    }
+
+    /// Seals the revision. A lost response can mean the seal succeeded, so
+    /// the draft is left alone once the commit has been attempted.
+    pub async fn finish(self, account: &mut Account) -> Result<()> {
+        if self.written != self.size {
+            return Err(DATA);
+        }
+        let signer = account.primary();
         let attrs = json!({"Common": {
-            "Size": size, "BlockSizes": sizes, "ModificationTime": modified,
-            "Digests": {"SHA1": hex::encode(sha1.finalize())},
+            "Size": self.size, "BlockSizes": self.sizes, "ModificationTime": self.modified,
+            "Digests": {"SHA1": hex::encode(self.sha1.clone().finalize())},
         }});
         let xattr =
-            draft
-                .key
-                .encrypt_and_sign(&signing_key, attrs.to_string().as_bytes(), false, true)?;
-        Ok(json!({
-            "ManifestSignature": signing_key.sign_detached(&manifest)?, "SignatureAddress": email, "XAttr": xattr,
-        }))
+            self.key
+                .encrypt_and_sign(&signer.key, attrs.to_string().as_bytes(), false, true)?;
+        let seal = json!({
+            "ManifestSignature": signer.key.sign_detached(&self.manifest)?,
+            "SignatureAddress": signer.email, "XAttr": xattr,
+        });
+        let path = revision_path(&self.volume_path, &self.link, &self.revision);
+        account.session.call("PUT", &path, Some(&seal)).await?;
+        Ok(())
     }
 
-    pub async fn prepare_download(&self, session: &mut Session, id: &str) -> Result<Download> {
-        let (entry, link) = self.entry(id)?;
-        prepare(session, &self.path(), entry, &link, &self.folder().key).await
-    }
-
-    fn revision_path(&self, id: &str, rev: &str) -> String {
-        revision_path(&self.path(), id, rev)
+    /// Removes the draft after a failure or a cancel.
+    pub async fn abort(self, account: &mut Account) {
+        let _ = if self.new_file {
+            account
+                .session
+                .call(
+                    "POST",
+                    &format!("{}/delete_multiple", self.volume_path),
+                    Some(&json!({"LinkIDs": [self.link]})),
+                )
+                .await
+        } else {
+            let path = revision_path(&self.volume_path, &self.link, &self.revision);
+            account.session.call("DELETE", &path, None).await
+        };
     }
 }
 
@@ -172,7 +445,7 @@ fn revision_path(volume_path: &str, id: &str, rev: &str) -> String {
 
 /// Revision metadata pinned before any plaintext reaches a sink.
 pub(super) struct Download {
-    name: String,
+    pub name: String,
     key: PrivateKey,
     revision: Value,
     manifest: Vec<u8>,
@@ -191,7 +464,7 @@ impl Download {
     /// Check what a visitor can. A public link visitor cannot look up the
     /// owner's address keys, so only a manifest signed by the node key
     /// (an anonymous upload) is checked; the SDK's public link client skips
-    /// this check the same way. Payload hashes are checked during delivery.
+    /// this check the same way. Payload hashes are checked per block.
     pub fn verify_anonymous(&self, progressive: bool) -> Result<()> {
         if self.revision["SignatureEmail"]
             .as_str()
@@ -211,6 +484,39 @@ impl Download {
         }
         Ok(())
     }
+
+    pub fn size(&self) -> u64 {
+        self.revision["Size"].as_u64().unwrap_or(0)
+    }
+
+    pub fn blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Fetches block `position` (from 0), checks it against its pinned hash
+    /// and decrypts it.
+    pub async fn block(&self, session: &mut Session, position: usize) -> Result<bytes::Bytes> {
+        let block = self.blocks.get(position).ok_or(DATA)?;
+        let index = block["Index"].as_u64().ok_or(DATA)?;
+        let response = match api::storage("GET", block, None).await {
+            Err(error) if error.status(404) => {
+                // The grant expired; ask for a fresh one for the same block.
+                let url = format!("{}?FromBlockIndex={index}&PageSize=1", self.path);
+                let fresh = session.call("GET", &url, None).await?;
+                let grant = array(&fresh["Revision"], "Blocks")?.first().ok_or(DATA)?;
+                if grant["Hash"] != block["Hash"] || grant["Index"] != block["Index"] {
+                    return Err(FILE_INTEGRITY);
+                }
+                api::storage("GET", grant, None).await?
+            }
+            result => result?,
+        };
+        let bytes = read_bytes(response.array_buffer().map_err(|_| NETWORK)?).await?;
+        if Sha256::digest(&bytes).as_slice() != decode(field(block, "Hash")?)? {
+            return Err(FILE_INTEGRITY);
+        }
+        Ok(self.content_key.decrypt_block(&bytes)?)
+    }
 }
 
 pub(super) async fn prepare(
@@ -219,10 +525,14 @@ pub(super) async fn prepare(
     entry: &Value,
     link: &Link,
     parent: &PrivateKey,
+    revision: Option<&str>,
 ) -> Result<Download> {
     let id = &link.id;
     let file = &entry["File"];
-    let revision = field(&file["ActiveRevision"], "RevisionID")?;
+    let revision = match revision {
+        Some(revision) => revision,
+        None => field(&file["ActiveRevision"], "RevisionID")?,
+    };
     let key = link.unlock(parent)?;
     let name = link.name(parent)?;
     let packet = decode(field(file, "ContentKeyPacket")?)?;
@@ -282,37 +592,6 @@ pub(super) async fn prepare(
     })
 }
 
-impl Download {
-    pub async fn deliver(self, session: &mut Session, write: &Function) -> Result<String> {
-        let mut total = 0;
-        for block in &self.blocks {
-            let index = block["Index"].as_u64().ok_or(DATA)?;
-            let response = match api::storage("GET", block, None).await {
-                Err(error) if error.status(404) => {
-                    let url = format!("{}?FromBlockIndex={index}&PageSize=1", self.path);
-                    let fresh = session.call("GET", &url, None).await?;
-                    let grant = array(&fresh["Revision"], "Blocks")?.first().ok_or(DATA)?;
-                    if grant["Hash"] != block["Hash"] || grant["Index"] != block["Index"] {
-                        return Err(FILE_INTEGRITY);
-                    }
-                    api::storage("GET", grant, None).await?
-                }
-                result => result?,
-            };
-            let bytes = read_bytes(response.array_buffer().map_err(|_| NETWORK)?).await?;
-            let digest = Sha256::digest(&bytes);
-            if digest.as_slice() != decode(field(block, "Hash")?)? {
-                return Err(FILE_INTEGRITY);
-            }
-            let plaintext = self.content_key.decrypt_block(&bytes)?;
-            total += plaintext.len() as u64;
-            deliver(write, &plaintext).await?;
-            progress(total, self.revision["Size"].as_u64().unwrap_or(total))?;
-        }
-        Ok(self.name)
-    }
-}
-
 async fn verify_manifest(
     account: &mut Account,
     node: &PrivateKey,
@@ -348,31 +627,9 @@ async fn verify_manifest(
     Err(FILE_INTEGRITY)
 }
 
-const SAVE_FAILED: Error =
-    Error::Message("The download could not be saved. Check free disk space and try again.");
-
-/// Hand one block to the page's sink and wait until it took it, so at most
-/// one block is buffered at a time.
-async fn deliver(write: &Function, plaintext: &[u8]) -> Result<()> {
-    let chunk = Uint8Array::from(plaintext);
-    let returned = write
-        .call1(&JsValue::NULL, &chunk)
-        .map_err(|_| SAVE_FAILED)?;
-    if let Ok(promise) = returned.dyn_into::<Promise>() {
-        JsFuture::from(promise).await.map_err(|_| SAVE_FAILED)?;
-    }
-    Ok(())
-}
-
 async fn read_bytes(buffer: js_sys::Promise) -> Result<Vec<u8>> {
-    let buffer = JsFuture::from(buffer).await.map_err(|_| NETWORK)?;
-    Ok(Uint8Array::new(&buffer).to_vec())
-}
-
-fn progress(bytes: u64, total: u64) -> Result<()> {
-    let progress = Object::new();
-    let fraction = (bytes as f64 / total.max(1) as f64).min(1.0);
-    js_sys::Reflect::set(&progress, &"progress".into(), &JsValue::from_f64(fraction))
-        .map_err(|_| DATA)?;
-    api::worker().post_message(&progress).map_err(|_| DATA)
+    let buffer = wasm_bindgen_futures::JsFuture::from(buffer)
+        .await
+        .map_err(|_| NETWORK)?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }

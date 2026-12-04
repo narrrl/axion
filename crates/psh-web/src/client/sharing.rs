@@ -114,10 +114,7 @@ impl Drive {
     /// share when the item has none.
     async fn ensure_share(&self, account: &mut Account, id: &str) -> Result<(String, ContentKey)> {
         let (_, link) = self.entry(id)?;
-        let parent = self.folder();
-        if link.parent.as_deref() != Some(&parent.id) {
-            return Err(DATA);
-        }
+        let parent = self.known_folder(link.parent.as_deref().ok_or(DATA)?)?;
         let node_key = link.unlock(&parent.key)?;
         if let Some(share) = self.node_share(account, id).await? {
             let response = account

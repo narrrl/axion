@@ -11,7 +11,6 @@ use std::cell::RefCell;
 use js_sys::{JSON, Reflect};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
-use web_sys::File;
 
 use crate::api::{DATA, Error, Result, field, js_json};
 
@@ -19,6 +18,9 @@ use self::account::{Account, Pending};
 use self::drive::Drive;
 use self::public::Visitor;
 use self::search::Search;
+use self::transfer::{Download, Upload, UploadSpec, prepare};
+use crate::crypto;
+use std::collections::HashMap;
 
 #[derive(Default)]
 struct Client {
@@ -29,6 +31,7 @@ struct Client {
     visitor: Option<Visitor>,
     /// Built or loaded on the first search.
     search: Option<Search>,
+    jobs: Jobs,
 }
 
 thread_local! {
@@ -49,33 +52,8 @@ pub async fn execute(command: String, payload: JsValue) -> std::result::Result<J
 
 impl Client {
     async fn execute(&mut self, command: &str, payload: JsValue) -> Result<JsValue> {
-        if command == "upload" {
-            let file: File = payload.dyn_into().map_err(|_| DATA)?;
-            let (drive, account) = self.drive_and_account().await?;
-            drive.upload(account, &file).await?;
-            return Ok(JsValue::NULL);
-        }
-        if matches!(command, "download" | "stream") {
-            let _signal = crate::api::TransferSignal::from_payload(&payload);
-            // The payload carries the sink function, which JSON would drop.
-            let id = Reflect::get(&payload, &"id".into())
-                .ok()
-                .and_then(|id| id.as_string())
-                .ok_or(DATA)?;
-            let write: js_sys::Function = Reflect::get(&payload, &"write".into())
-                .map_err(|_| DATA)?
-                .dyn_into()
-                .map_err(|_| DATA)?;
-            if let Some(visitor) = self.visitor.as_mut() {
-                return Ok(visitor
-                    .download(&id, &write, command == "stream")
-                    .await?
-                    .into());
-            }
-            let (drive, account) = self.drive_and_account().await?;
-            let fetched = drive.prepare_download(&mut account.session, &id).await?;
-            fetched.verify(account).await?;
-            return Ok(fetched.deliver(&mut account.session, &write).await?.into());
+        if let Some(value) = self.transfer(command, &payload).await? {
+            return Ok(value);
         }
         let payload = JSON::stringify(&payload)
             .map_err(|_| DATA)?
@@ -101,6 +79,7 @@ impl Client {
                 let mut visitor = Visitor::open(
                     field(&data, "token")?,
                     &password,
+                    data["custom"].as_str(),
                     data["modulusKey"].as_str(),
                 )
                 .await?;
@@ -108,6 +87,9 @@ impl Client {
                 self.visitor = Some(visitor);
                 js_json(&listing)
             }
+            "publicInfo" => js_json(&json!({
+                "customPassword": public::needs_password(field(&data, "token")?).await?,
+            })),
             "signupCheck" => js_json(&signup::check(field(&data, "token")?).await?),
             "signup" => {
                 if self.pending.is_some() || self.account.is_some() {
@@ -166,6 +148,7 @@ impl Client {
                 js_json(&self.account.as_ref().ok_or(DATA)?.profile())
             }
             "logout" => {
+                self.jobs = Jobs::default();
                 self.drive = None;
                 self.search = None;
                 if let Some(mut account) = self.account.take() {
@@ -223,6 +206,23 @@ impl Client {
                 };
                 js_json(&search.query(drive, account, query).await?)
             }
+            "recent" | "searchRefresh" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let drive = open_drive(&mut self.drive, account).await?;
+                let search = match self.search.as_mut() {
+                    Some(search) => search,
+                    None => self.search.insert(Search::open(drive, account).await?),
+                };
+                if command == "recent" {
+                    js_json(&search.recent(drive, account).await?)
+                } else {
+                    search.refresh(drive, account).await?;
+                    Ok(JsValue::NULL)
+                }
+            }
             "reveal" => {
                 let id = field(&data, "id")?;
                 let search = self.search.as_ref().ok_or(DATA)?;
@@ -270,15 +270,211 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "remove" | "restore" | "delete" => {
+                        let ids: Vec<String> = match data["ids"].take() {
+                            Value::Null => vec![field(&data, "id")?.to_owned()],
+                            ids => serde_json::from_value(ids)?,
+                        };
+                        js_json(
+                            &json!({"failed": drive.change_trash(account, command, &ids).await?}),
+                        )
+                    }
+                    "emptyTrash" => {
+                        drive.empty_trash(account).await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "ensureFolder" => js_json(&json!({"id": drive
+                        .ensure_folder(account, data["parent"].as_str(), field(&data, "name")?)
+                        .await?})),
+                    "revisions" => js_json(
+                        &drive
+                            .revisions(&mut account.session, field(&data, "id")?)
+                            .await?,
+                    ),
+                    "revisionRestore" | "revisionDelete" => {
                         drive
-                            .change_trash(account, command, field(&data, "id")?)
+                            .change_revision(
+                                &mut account.session,
+                                command,
+                                field(&data, "id")?,
+                                field(&data, "revision")?,
+                            )
                             .await?;
                         Ok(JsValue::NULL)
+                    }
+                    "thumbnails" => {
+                        let ids: Vec<String> = serde_json::from_value(data["ids"].take())?;
+                        Ok(drive.thumbnails(&mut account.session, &ids).await?.into())
                     }
                     _ => Err(DATA),
                 }
             }
         }
+    }
+
+    /// Block-by-block transfers. Returns `None` for other commands.
+    async fn transfer(&mut self, command: &str, payload: &JsValue) -> Result<Option<JsValue>> {
+        let handle = || {
+            Reflect::get(payload, &"handle".into())
+                .ok()
+                .and_then(|value| value.as_f64())
+                .map(|value| value as u32)
+                .ok_or(DATA)
+        };
+        let value = match command {
+            "uploadStart" => {
+                let spec = UploadSpec {
+                    name: text(payload, "name").ok_or(DATA)?,
+                    size: number(payload, "size").ok_or(DATA)? as u64,
+                    mime: text(payload, "mime").unwrap_or_default(),
+                    modified: number(payload, "modified").map(|value| value as i64),
+                    folder: text(payload, "folder"),
+                    replace: text(payload, "replace"),
+                    thumbnail: Reflect::get(payload, &"thumbnail".into())
+                        .ok()
+                        .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok())
+                        .map(|bytes| bytes.to_vec()),
+                };
+                let (drive, account) = self.drive_and_account().await?;
+                let upload = drive.upload_start(account, spec).await?;
+                let id = self.jobs.add(Job::Upload(Box::new(upload)));
+                JsValue::from_f64(f64::from(id))
+            }
+            "uploadBlock" => {
+                let id = handle()?;
+                let bytes: js_sys::Uint8Array = Reflect::get(payload, &"bytes".into())
+                    .map_err(|_| DATA)?
+                    .dyn_into()
+                    .map_err(|_| DATA)?;
+                let bytes = zeroize::Zeroizing::new(bytes.to_vec());
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let Some(Job::Upload(upload)) = self.jobs.get_mut(id) else {
+                    return Err(DATA);
+                };
+                match upload.block(account, &bytes).await {
+                    Ok(progress) => JsValue::from_f64(progress),
+                    Err(error) => {
+                        if let Some(Job::Upload(upload)) = self.jobs.take(id) {
+                            upload.abort(account).await;
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            "uploadFinish" | "uploadAbort" => {
+                let account = self
+                    .account
+                    .as_mut()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                let Some(Job::Upload(upload)) = self.jobs.take(handle()?) else {
+                    return Err(DATA);
+                };
+                if command == "uploadFinish" {
+                    upload.finish(account).await?;
+                } else {
+                    upload.abort(account).await;
+                }
+                JsValue::NULL
+            }
+            "treeStart" => {
+                let _signal = crate::api::TransferSignal::from_payload(payload);
+                let ids: Vec<String> = Reflect::get(payload, &"ids".into())
+                    .map(|ids| {
+                        js_sys::Array::from(&ids)
+                            .iter()
+                            .filter_map(|id| id.as_string())
+                            .collect()
+                    })
+                    .map_err(|_| DATA)?;
+                let (drive, account) = self.drive_and_account().await?;
+                let volume_path = drive.volume_path();
+                let entries = drive.walk(&mut account.session, &ids).await?;
+                let mut rows = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let token = entry.file.map(|(entry, link, parent)| {
+                        self.jobs.add(Job::Pending(Box::new((
+                            volume_path.clone(),
+                            entry,
+                            link,
+                            parent,
+                        ))))
+                    });
+                    rows.push(
+                        json!({"path": entry.path, "modified": entry.modified, "token": token}),
+                    );
+                }
+                js_json(&Value::Array(rows))?
+            }
+            "downloadStart" => {
+                let progressive = Reflect::get(payload, &"progressive".into())
+                    .ok()
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let download = if let Some(visitor) = self.visitor.as_mut() {
+                    visitor
+                        .prepare(&text(payload, "id").ok_or(DATA)?, progressive)
+                        .await?
+                } else if let Some(token) = number(payload, "token") {
+                    let Some(Job::Pending(pending)) = self.jobs.take(token as u32) else {
+                        return Err(DATA);
+                    };
+                    let (volume_path, entry, link, parent) = *pending;
+                    let account = self
+                        .account
+                        .as_mut()
+                        .ok_or(Error::Message("Sign in to continue."))?;
+                    let fetched = prepare(
+                        &mut account.session,
+                        &volume_path,
+                        &entry,
+                        &link,
+                        &parent,
+                        None,
+                    )
+                    .await?;
+                    fetched.verify(account).await?;
+                    fetched
+                } else {
+                    let id = text(payload, "id").ok_or(DATA)?;
+                    let revision = text(payload, "revision");
+                    let (drive, account) = self.drive_and_account().await?;
+                    let fetched = drive
+                        .prepare_download(&mut account.session, &id, revision.as_deref())
+                        .await?;
+                    fetched.verify(account).await?;
+                    fetched
+                };
+                let summary = json!({
+                    "name": download.name, "size": download.size(), "blocks": download.blocks(),
+                });
+                let id = self.jobs.add(Job::Download(Box::new(download)));
+                let mut summary = summary;
+                summary["handle"] = id.into();
+                js_json(&summary)?
+            }
+            "downloadBlock" => {
+                let id = handle()?;
+                let position = number(payload, "index").ok_or(DATA)? as usize;
+                let session = match (self.visitor.as_mut(), self.account.as_mut()) {
+                    (Some(visitor), _) => &mut visitor.session,
+                    (None, Some(account)) => &mut account.session,
+                    (None, None) => return Err(Error::Message("Sign in to continue.")),
+                };
+                let Some(Job::Download(download)) = self.jobs.get_mut(id) else {
+                    return Err(DATA);
+                };
+                let plain = download.block(session, position).await?;
+                js_sys::Uint8Array::from(&plain[..]).into()
+            }
+            "downloadEnd" => {
+                self.jobs.take(handle()?);
+                JsValue::NULL
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
     }
 
     async fn drive_and_account(&mut self) -> Result<(&mut Drive, &mut Account)> {
@@ -287,6 +483,49 @@ impl Client {
             .as_mut()
             .ok_or(Error::Message("Sign in to continue."))?;
         Ok((open_drive(&mut self.drive, account).await?, account))
+    }
+}
+
+fn text(payload: &JsValue, key: &str) -> Option<String> {
+    Reflect::get(payload, &key.into())
+        .ok()
+        .and_then(|value| value.as_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn number(payload: &JsValue, key: &str) -> Option<f64> {
+    Reflect::get(payload, &key.into())
+        .ok()
+        .and_then(|value| value.as_f64())
+}
+
+/// Transfers in progress, by handle.
+#[derive(Default)]
+struct Jobs {
+    next: u32,
+    running: HashMap<u32, Job>,
+}
+
+enum Job {
+    Upload(Box<Upload>),
+    Download(Box<Download>),
+    /// A file found by `treeStart`, not yet opened.
+    Pending(Box<(String, Value, drive::Link, crypto::PrivateKey)>),
+}
+
+impl Jobs {
+    fn add(&mut self, job: Job) -> u32 {
+        self.next = self.next.wrapping_add(1);
+        self.running.insert(self.next, job);
+        self.next
+    }
+
+    fn get_mut(&mut self, id: u32) -> Option<&mut Job> {
+        self.running.get_mut(&id)
+    }
+
+    fn take(&mut self, id: u32) -> Option<Job> {
+        self.running.remove(&id)
     }
 }
 

@@ -5,7 +5,6 @@
 //! `drive/unauth/`.
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use js_sys::Function;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -15,13 +14,13 @@ use crate::crypto::{self, PrivateKey};
 
 use super::account::decode;
 use super::drive::{Drive, Folder, Link, listed};
-use super::transfer::prepare;
+use super::transfer::{Download, prepare};
 
 const NOT_FOUND: Error =
     Error::Message("This link does not exist, has expired, or its password is wrong.");
 
 pub struct Visitor {
-    session: Session,
+    pub(super) session: Session,
     root: Root,
 }
 
@@ -36,23 +35,46 @@ struct SharedFile {
     entry: Value,
 }
 
+/// Whether the link `token` needs a custom password besides the generated
+/// one in its URL (upstream `SharedURLFlags.CustomPassword`).
+pub async fn needs_password(token: &str) -> Result<bool> {
+    let info = json_request(
+        "GET",
+        &format!("/drive/urls/{}/info", component(token)),
+        None,
+        None,
+        None,
+    )
+    .await
+    .map_err(not_found)?;
+    Ok(info["Flags"].as_i64().unwrap_or(0) & 1 != 0)
+}
+
 impl Visitor {
-    pub async fn open(token: &str, password: &str, modulus_key: Option<&str>) -> Result<Self> {
-        let password = Zeroizing::new(password.to_owned());
+    /// Opens a link. With a custom password the full password is the
+    /// generated one from the URL followed by the custom one, as upstream
+    /// `getSharedLinkPassword` joins them.
+    pub async fn open(
+        token: &str,
+        generated: &str,
+        custom: Option<&str>,
+        modulus_key: Option<&str>,
+    ) -> Result<Self> {
         let base = format!("/drive/urls/{}", component(token));
         let info = json_request("GET", &format!("{base}/info"), None, None, None)
             .await
             .map_err(not_found)?;
-        if info["Flags"].as_i64().unwrap_or(0) & 2 == 0 {
+        let flags = info["Flags"].as_i64().unwrap_or(0);
+        if flags & 2 == 0 {
             return Err(Error::Message(
                 "This is a legacy link, which this client cannot open.",
             ));
         }
-        if info["Flags"].as_i64().unwrap_or(0) & 1 != 0 {
-            return Err(Error::Message(
-                "This link needs an extra password, which this page cannot ask for yet. Open it in a desktop client.",
-            ));
-        }
+        let password = match (flags & 1 != 0, custom.filter(|custom| !custom.is_empty())) {
+            (true, Some(custom)) => Zeroizing::new(format!("{generated}{custom}")),
+            (true, None) => return Err(Error::Message("Enter the password for this link.")),
+            (false, _) => Zeroizing::new(generated.to_owned()),
+        };
         let trusted: Vec<String> = modulus_key
             .filter(|key| !key.is_empty())
             .map(str::to_owned)
@@ -84,7 +106,21 @@ impl Visitor {
             None,
         )
         .await
-        .map_err(not_found)?;
+        .map_err(|error| {
+            if flags & 1 != 0
+                && matches!(
+                    error,
+                    Error::Api {
+                        status: 401 | 422,
+                        ..
+                    }
+                )
+            {
+                Error::Message("The password is wrong.")
+            } else {
+                not_found(error)
+            }
+        })?;
         let proof = decode(field(&auth, "ServerProof")?)?;
         if !bool::from(proof.ct_eq(&proofs.expected_server_proof)) {
             return Err(Error::Message("The instance could not prove its identity."));
@@ -140,14 +176,10 @@ impl Visitor {
         }
     }
 
-    pub async fn download(
-        &mut self,
-        id: &str,
-        write: &Function,
-        progressive: bool,
-    ) -> Result<String> {
+    /// Pins the revision of `id` for a block-by-block download.
+    pub async fn prepare(&mut self, id: &str, progressive: bool) -> Result<Download> {
         let fetched = match &self.root {
-            Root::Folder(drive) => drive.prepare_download(&mut self.session, id).await?,
+            Root::Folder(drive) => drive.prepare_download(&mut self.session, id, None).await?,
             Root::File(file) => {
                 let SharedFile { volume, key, entry } = &**file;
                 let link: Link = value(&entry["Link"])?;
@@ -155,11 +187,11 @@ impl Visitor {
                     return Err(DATA);
                 }
                 let path = format!("/drive/unauth/v2/volumes/{}", component(volume));
-                prepare(&mut self.session, &path, entry, &link, key).await?
+                prepare(&mut self.session, &path, entry, &link, key, None).await?
             }
         };
         fetched.verify_anonymous(progressive)?;
-        fetched.deliver(&mut self.session, write).await
+        Ok(fetched)
     }
 }
 

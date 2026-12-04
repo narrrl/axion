@@ -27,10 +27,13 @@ pub(super) struct Link {
     node_key: String,
     pub node_passphrase: String,
     pub modify_time: i64,
+    #[serde(default)]
+    pub create_time: Option<i64>,
     /// `1` active, `2` trashed; upstream `LinkState`.
     pub state: Option<u8>,
 }
 
+#[derive(Clone)]
 pub(super) struct Folder {
     pub id: String,
     pub name: String,
@@ -67,15 +70,33 @@ impl Link {
     pub fn item(&self, name: Option<String>) -> Value {
         json!({
             "id": self.id, "name": name, "folder": self.kind == 1, "modified": self.modify_time,
+            "created": self.create_time,
         })
     }
 }
 
-/// A listing row, marked when the item has a public link.
+/// What a listing row shows besides the name: size, media type, whether a
+/// thumbnail exists and whether the item has a public link. Sizes are the
+/// encrypted totals (upstream `FileDto.TotalEncryptedSize`), which the
+/// server knows without opening the file.
+pub(super) fn annotate(item: &mut Value, entry: &Value) {
+    let file = &entry["File"];
+    if file.is_object() {
+        item["size"] = file["TotalEncryptedSize"].clone();
+        item["mime"] = file["MediaType"].clone();
+        item["thumbnail"] = file["ActiveRevision"]["Thumbnails"]
+            .as_array()
+            .is_some_and(|thumbnails| !thumbnails.is_empty())
+            .into();
+    }
+    item["link"] = entry["Sharing"]["ShareURLID"].is_string().into();
+}
+
+/// A listing row.
 pub(super) fn listed(entry: &Value, key: &PrivateKey) -> Option<Value> {
     let link: Link = value(&entry["Link"]).ok()?;
     let mut item = link.item(link.name(key).ok());
-    item["link"] = entry["Sharing"]["ShareURLID"].is_string().into();
+    annotate(&mut item, entry);
     Some(item)
 }
 
@@ -90,6 +111,12 @@ pub struct Drive {
     pub address: String,
     folders: Vec<Folder>,
     entries: HashMap<String, Value>,
+    /// Folders opened outside the current chain, such as those a folder
+    /// upload creates, by link ID.
+    opened: HashMap<String, Folder>,
+    /// For folders the user has left, the chain of folder IDs below the
+    /// root that led to them, so Back can return there.
+    chains: HashMap<String, Vec<String>>,
 }
 
 impl Drive {
@@ -151,6 +178,8 @@ impl Drive {
             address: share_address.into(),
             folders: vec![root],
             entries: HashMap::new(),
+            opened: HashMap::new(),
+            chains: HashMap::new(),
         })
     }
 
@@ -163,6 +192,8 @@ impl Drive {
             address: String::new(),
             folders: vec![root],
             entries: HashMap::new(),
+            opened: HashMap::new(),
+            chains: HashMap::new(),
         }
     }
 
@@ -187,6 +218,8 @@ impl Drive {
         if let Some(id) = target {
             if let Some(index) = self.folders.iter().position(|folder| folder.id == id) {
                 depth = index + 1;
+            } else if let Some(resumed) = self.resume(id) {
+                depth = resumed;
             } else {
                 let (entry, link) = self.entry(id)?;
                 let parent = self.folder();
@@ -204,8 +237,8 @@ impl Drive {
             .filter_map(|entry| listed(entry, &folder.key))
             .collect();
 
-        self.entries = entries;
-        self.folders.truncate(depth);
+        self.remember(entries);
+        self.leave(depth);
         self.folders.extend(next);
         let crumbs = self
             .folders
@@ -232,9 +265,56 @@ impl Drive {
             let name = link.name(&parent.key)?;
             chain.push(Folder::open(entry, &parent.key, name)?);
         }
-        self.folders.truncate(1);
+        self.leave(1);
         self.folders.extend(chain);
         self.browse(session, None).await
+    }
+
+    /// Keeps listed entries for later commands, such as an upload queued
+    /// in one folder that starts after the user moved on.
+    fn remember(&mut self, entries: HashMap<String, Value>) {
+        if self.entries.len() + entries.len() > 50_000 {
+            self.entries.clear();
+        }
+        self.entries.extend(entries);
+    }
+
+    /// Shortens the current chain to `depth`, keeping the folders it drops
+    /// open for queued work.
+    fn leave(&mut self, depth: usize) {
+        let chain: Vec<String> = self.folders[1..]
+            .iter()
+            .map(|folder| folder.id.clone())
+            .collect();
+        for (index, folder) in self.folders.drain(depth..).enumerate() {
+            self.chains
+                .insert(folder.id.clone(), chain[..depth - 1 + index + 1].to_vec());
+            self.opened.insert(folder.id.clone(), folder);
+        }
+    }
+
+    /// Makes the remembered chain to `id` current again.
+    fn resume(&mut self, id: &str) -> Option<usize> {
+        let chain = self.chains.get(id)?;
+        let folders: Option<Vec<Folder>> = chain
+            .iter()
+            .map(|id| {
+                self.folders
+                    .iter()
+                    .find(|folder| &folder.id == id)
+                    .or_else(|| self.opened.get(id))
+                    .cloned()
+            })
+            .collect();
+        let folders = folders?;
+        self.leave(1);
+        self.folders.extend(folders);
+        Some(self.folders.len())
+    }
+
+    /// The key of the folder `link` is in, when this session opened it.
+    pub(super) fn parent_key(&self, link: &Link) -> Result<&PrivateKey> {
+        Ok(&self.known_folder(link.parent.as_deref().ok_or(DATA)?)?.key)
     }
 
     pub(super) fn root(&self) -> &Folder {
@@ -284,31 +364,63 @@ impl Drive {
     }
 
     pub async fn mkdir(&self, account: &mut Account, name: &str) -> Result<()> {
-        let parent = self.folder();
-        let signer = account.primary();
-        let (name, hash) = encrypted_name(parent, &signer.key, name)?;
-        let node = crypto::generate_node_key()?;
-        let body = json!({
-            "Name": name, "Hash": hash, "ParentLinkID": parent.id,
-            "NodeKey": node.locked_armored, "NodeHashKey": crypto::generate_node_hash_key(&node.key)?,
-            "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
-            "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
-            "SignatureEmail": signer.email,
-        });
-        account
-            .session
-            .call("POST", &format!("{}/folders", self.path()), Some(&body))
-            .await
-            .map_err(name_error)?;
+        mkdir_in(&self.path(), self.folder(), account, name).await?;
         Ok(())
+    }
+
+    /// A folder this drive knows: one in the current chain or one opened
+    /// since. Uploads into nested folders use it.
+    pub(super) fn known_folder(&self, id: &str) -> Result<&Folder> {
+        self.folders
+            .iter()
+            .rev()
+            .find(|folder| folder.id == id)
+            .or_else(|| self.opened.get(id))
+            .ok_or(STALE)
+    }
+
+    /// The child folder `name` of `parent`, created when missing. Folder
+    /// uploads call it once per directory, parents first.
+    pub async fn ensure_folder(
+        &mut self,
+        account: &mut Account,
+        parent: Option<&str>,
+        name: &str,
+    ) -> Result<String> {
+        let parent = match parent {
+            Some(id) => self.known_folder(id)?,
+            None => self.folder(),
+        };
+        let id = match mkdir_in(&self.path(), parent, account, name).await {
+            Ok(id) => id,
+            Err(error) if matches!(error, Error::Message(EXISTS)) => {
+                let ids = self.children(&mut account.session, &parent.id).await?;
+                let entries = self.details(&mut account.session, &ids).await?;
+                entries
+                    .values()
+                    .filter_map(|entry| value::<Link>(&entry["Link"]).ok())
+                    .find(|link| {
+                        link.kind == 1
+                            && link.state == Some(1)
+                            && link.name(&parent.key).ok().as_deref() == Some(name)
+                    })
+                    .map(|link| link.id)
+                    .ok_or(error)?
+            }
+            Err(error) => return Err(error),
+        };
+        let parent_key = parent.key.clone();
+        let entries = self
+            .details(&mut account.session, std::slice::from_ref(&id))
+            .await?;
+        let folder = Folder::open(entries.get(&id).ok_or(DATA)?, &parent_key, name.into())?;
+        self.opened.insert(id.clone(), folder);
+        Ok(id)
     }
 
     pub async fn rename(&self, account: &mut Account, id: &str, name: &str) -> Result<()> {
         let (_, link) = self.entry(id)?;
-        let parent = self.folder();
-        if link.parent.as_deref() != Some(&parent.id) {
-            return Err(DATA);
-        }
+        let parent = self.known_folder(link.parent.as_deref().ok_or(DATA)?)?;
         let signer = account.primary();
         let hash = name_hash(parent, name)?;
         let name = parent
@@ -456,35 +568,58 @@ impl Drive {
                 .as_deref()
                 .and_then(|id| ancestor_key(id, &ancestors, &mut keys))
                 .and_then(|key| link.name(key).ok());
-            items.push(link.item(name));
+            let mut item = link.item(name);
+            annotate(&mut item, entry);
+            items.push(item);
         }
-        self.entries = entries;
+        self.remember(entries);
         Ok(json!({"title":"Trash", "items":items, "crumbs":[]}))
     }
 
-    pub async fn change_trash(&self, account: &mut Account, action: &str, id: &str) -> Result<()> {
-        let (_, link) = self.entry(id)?;
+    /// Moves to trash, restores or deletes `ids` in one request. Returns
+    /// the IDs that failed with their messages; the rest succeeded.
+    pub async fn change_trash(
+        &self,
+        account: &mut Account,
+        action: &str,
+        ids: &[String],
+    ) -> Result<Vec<Value>> {
+        for id in ids {
+            self.entry(id)?;
+        }
         let (method, tail) = match action {
-            "remove" if link.parent.as_deref() == Some(&self.folder().id) => {
-                ("POST", "trash_multiple")
-            }
+            "remove" => ("POST", "trash_multiple"),
             "restore" => ("PUT", "trash/restore_multiple"),
             "delete" => ("POST", "trash/delete_multiple"),
             _ => return Err(DATA),
         };
         let path = format!("{}/{tail}", self.path());
-        let reply = account
-            .session
-            .call(method, &path, Some(&json!({"LinkIDs": [id]})))
-            .await?;
-        let row = array(&reply, "Responses")?
-            .iter()
-            .find(|row| row["LinkID"].as_str() == Some(id))
-            .ok_or(DATA)?;
-        let code = row["Response"]["Code"].as_u64().ok_or(DATA)?;
-        if code != 1000 {
-            return Err(name_error(Error::Api { status: 200, code }));
+        let mut failed = Vec::new();
+        for batch in ids.chunks(100) {
+            let reply = account
+                .session
+                .call(method, &path, Some(&json!({"LinkIDs": batch})))
+                .await?;
+            let rows = array(&reply, "Responses")?;
+            for id in batch {
+                let row = rows
+                    .iter()
+                    .find(|row| row["LinkID"].as_str() == Some(id))
+                    .ok_or(DATA)?;
+                let code = row["Response"]["Code"].as_u64().ok_or(DATA)?;
+                if code != 1000 {
+                    let error = name_error(Error::Api { status: 200, code });
+                    failed.push(json!({"id": id, "error": error.to_string()}));
+                }
+            }
         }
+        Ok(failed)
+    }
+
+    /// Empties the trash of every volume item, as upstream `emptyTrash`.
+    pub async fn empty_trash(&self, account: &mut Account) -> Result<()> {
+        let path = format!("/drive/volumes/{}/trash", component(&self.volume));
+        account.session.call("DELETE", &path, None).await?;
         Ok(())
     }
 }
@@ -549,9 +684,36 @@ fn name_hash(parent: &Folder, name: &str) -> Result<String> {
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
+const EXISTS: &str = "An item with that name already exists.";
+
+/// Creates the folder `name` in `parent` and returns its link ID.
+async fn mkdir_in(
+    volume_path: &str,
+    parent: &Folder,
+    account: &mut Account,
+    name: &str,
+) -> Result<String> {
+    let signer = account.primary();
+    let (name, hash) = encrypted_name(parent, &signer.key, name)?;
+    let node = crypto::generate_node_key()?;
+    let body = json!({
+        "Name": name, "Hash": hash, "ParentLinkID": parent.id,
+        "NodeKey": node.locked_armored, "NodeHashKey": crypto::generate_node_hash_key(&node.key)?,
+        "NodePassphrase": parent.key.encrypt(&node.passphrase)?,
+        "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
+        "SignatureEmail": signer.email,
+    });
+    let created = account
+        .session
+        .call("POST", &format!("{volume_path}/folders"), Some(&body))
+        .await
+        .map_err(name_error)?;
+    Ok(field(&created["Folder"], "ID")?.to_owned())
+}
+
 pub(super) fn name_error(error: Error) -> Error {
     if error.code(2500) {
-        Error::Message("An item with that name already exists.")
+        Error::Message(EXISTS)
     } else {
         error
     }

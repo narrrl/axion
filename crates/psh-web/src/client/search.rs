@@ -210,6 +210,46 @@ impl Search {
         Ok(json!({"items": items, "total": total}))
     }
 
+    /// The most recently modified files reachable from the root, newest
+    /// first, in the same shape as search results.
+    pub async fn recent(&mut self, drive: &Drive, account: &mut Account) -> Result<Value> {
+        if self.update(drive, &mut account.session).await? {
+            self.save(account).await;
+        }
+        let root = &drive.root().id;
+        let mut files: Vec<_> = self
+            .index
+            .items
+            .iter()
+            .filter(|(_, item)| !item.2)
+            .collect();
+        files.sort_by_key(|file| std::cmp::Reverse(file.1.3));
+        let items: Vec<Value> = files
+            .into_iter()
+            .filter_map(|(id, item)| Some((id, item, self.chain(root, &item.0)?)))
+            .take(LIMIT)
+            .map(|(id, item, chain)| {
+                let path: Vec<&str> = chain
+                    .iter()
+                    .filter_map(|id| self.index.items.get(id).map(|item| item.1.as_str()))
+                    .collect();
+                json!({
+                    "id": id, "name": item.1, "folder": false, "modified": item.3,
+                    "mime": item.4, "path": path, "parents": chain,
+                })
+            })
+            .collect();
+        let total = items.len();
+        Ok(json!({"items": items, "total": total}))
+    }
+
+    /// Walks the tree again and stores the fresh index.
+    pub async fn refresh(&mut self, drive: &Drive, account: &mut Account) -> Result<()> {
+        self.rebuild(drive, &mut account.session).await?;
+        self.save(account).await;
+        Ok(())
+    }
+
     /// The folder IDs from below the root down to `parent`, or `None` when
     /// `parent` is not reachable from the root through the index.
     fn chain(&self, root: &str, parent: &str) -> Option<Vec<String>> {

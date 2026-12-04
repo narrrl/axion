@@ -236,6 +236,18 @@ impl Drop for TransferSignal {
     }
 }
 
+/// Fails once the page cancelled the running transfer. Long loops check it
+/// between blocks; requests in flight are aborted through the same signal.
+pub fn check_cancelled() -> Result<()> {
+    let aborted = TRANSFER_SIGNAL
+        .with_borrow(|signal| signal.as_ref().is_some_and(|signal| signal.aborted()));
+    if aborted {
+        Err(Error::Message("Cancelled."))
+    } else {
+        Ok(())
+    }
+}
+
 async fn fetch(
     method: &str,
     path: &str,
