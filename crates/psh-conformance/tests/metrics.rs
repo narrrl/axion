@@ -143,7 +143,7 @@ async fn dashboard_is_opt_in_and_counts_sdk_traffic_on_loopback() {
 
     let page = fetch(metrics.addr, "127.0.0.1:9464", "/admin/").await;
     assert!(page.starts_with("HTTP/1.1 200"));
-    assert!(page.contains("Drive administration"));
+    assert!(page.contains("Axion administration"));
     assert!(
         fetch(metrics.addr, "example.test", "/admin/traffic")
             .await

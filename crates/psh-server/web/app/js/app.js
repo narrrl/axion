@@ -18,7 +18,7 @@ class App {
     this.profile = null;
     this.rootId = null;
     this.route = { name: "files" };
-    this.instanceName = "Drive";
+    this.instanceName = "Axion";
     this.call = (...args) => this.client.call(...args);
     this.explorer = new Explorer(this);
     this.transfers = new Transfers({ onSettled: () => this.afterTransfers() });

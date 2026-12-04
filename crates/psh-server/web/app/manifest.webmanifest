@@ -1,10 +1,10 @@
 {
-  "name": "Drive",
-  "short_name": "Drive",
+  "name": "Axion",
+  "short_name": "Axion",
   "start_url": "/web/",
   "scope": "/web/",
   "display": "standalone",
-  "background_color": "#f7f6fb",
-  "theme_color": "#6d4aff",
-  "icons": [{ "src": "/web/drive.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "background_color": "#100e10",
+  "theme_color": "#100e10",
+  "icons": [{ "src": "/web/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

@@ -14,7 +14,8 @@ const SHARED: &[&str] = &[
     "js/icons.js",
     "js/ui.js",
     "js/theme.js",
-    "drive.svg",
+    "logo.svg",
+    "wordmark.svg",
 ];
 
 fn main() {

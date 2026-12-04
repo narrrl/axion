@@ -47,26 +47,26 @@
   --duration: 160ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
-  --bg: light-dark(#f6f5fa, #14111b);
-  --surface: light-dark(#ffffff, #1c1825);
-  --surface-raised: light-dark(#ffffff, #241f30);
-  --surface-sunken: light-dark(#f0eef6, #110e17);
-  --surface-hover: light-dark(#f1eff8, #2a2437);
-  --surface-active: light-dark(#e8e4f5, #332c44);
-  --border: light-dark(#e6e2ef, #312a3f);
-  --border-strong: light-dark(#d3cde2, #463d58);
+  --bg: light-dark(#f5f4f5, #100e10);
+  --surface: light-dark(#ffffff, #191719);
+  --surface-raised: light-dark(#ffffff, #242124);
+  --surface-sunken: light-dark(#efedef, #0c0b0c);
+  --surface-hover: light-dark(#f2eff1, #302a2e);
+  --surface-active: light-dark(#eae3e8, #393138);
+  --border: light-dark(#e4dfe2, #383337);
+  --border-strong: light-dark(#cdc5cb, #534c51);
 
-  --text: light-dark(#1b1629, #f0ecf8);
-  --text-muted: light-dark(#5c5570, #aca4bf);
-  --text-faint: light-dark(#8b84a0, #7d7592);
+  --text: light-dark(#201b20, #f6f2f5);
+  --text-muted: light-dark(#60575d, #bfb5bc);
+  --text-faint: light-dark(#70666e, #a598a2);
 
-  --primary: light-dark(#6d4aff, #8f75ff);
-  --primary-hover: light-dark(#5a35f0, #a38fff);
-  --primary-active: light-dark(#4b27d8, #b6a6ff);
-  --primary-soft: light-dark(#f0ecff, #2b2350);
-  --primary-soft-hover: light-dark(#e4ddff, #362c63);
-  --on-primary: #ffffff;
-  --selection: light-dark(#ebe5ff, #2f2655);
+  --primary: light-dark(#b40055, #ff5caa);
+  --primary-hover: light-dark(#940042, #ff85be);
+  --primary-active: light-dark(#780036, #ffa7d0);
+  --primary-soft: light-dark(#ffe6f1, #441329);
+  --primary-soft-hover: light-dark(#ffd4e7, #581833);
+  --on-primary: light-dark(#fff, #200510);
+  --selection: light-dark(#ffdaeb, #51152f);
 
   --danger: light-dark(#c11c46, #ff7896);
   --danger-hover: light-dark(#a3123a, #ff96ae);
@@ -81,7 +81,7 @@
   --shadow-sm: 0 1px 2px light-dark(rgb(28 20 50 / 0.06), rgb(0 0 0 / 0.4));
   --shadow-md: 0 4px 14px light-dark(rgb(28 20 50 / 0.1), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(28 20 50 / 0.06), rgb(0 0 0 / 0.3));
   --shadow-lg: 0 18px 50px light-dark(rgb(28 20 50 / 0.18), rgb(0 0 0 / 0.6)), 0 2px 8px light-dark(rgb(28 20 50 / 0.08), rgb(0 0 0 / 0.35));
-  --focus-ring: 0 0 0 3px light-dark(rgb(109 74 255 / 0.32), rgb(143 117 255 / 0.45));
+  --focus-ring: 0 0 0 3px light-dark(rgb(180 0 85 / 0.32), rgb(255 92 170 / 0.45));
 
   --kind-folder: var(--primary);
   --kind-image: light-dark(#1f9a62, #4fd093);

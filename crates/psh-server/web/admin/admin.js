@@ -42,7 +42,7 @@ class Dashboard {
       if (link.dataset.route === name) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    document.title = `${TITLES[name]} · Drive administration`;
+    document.title = `${TITLES[name]} · Axion administration`;
     // Everything but traffic needs the token; ask before loading.
     if (name !== "overview" && !hasToken()) return this.locked();
     await this.current.render();

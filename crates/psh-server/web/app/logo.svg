@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Axion">
+<defs>
+  <linearGradient id="mark-face" x1="36" y1="212" x2="220" y2="54" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#6A0230"/><stop offset=".45" stop-color="#C00856"/><stop offset=".8" stop-color="#FF3D8F"/><stop offset="1" stop-color="#FF8CC0"/>
+  </linearGradient>
+  <linearGradient id="mark-rear" x1="26" y1="42" x2="218" y2="220" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#D81B6A"/><stop offset="1" stop-color="#5C0128"/>
+  </linearGradient>
+  <linearGradient id="mark-paper" x1="60" y1="80" x2="180" y2="162" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFF4F9"/><stop offset="1" stop-color="#E7C3D4"/>
+  </linearGradient>
+  <linearGradient id="mark-chrome" x1="32" y1="32" x2="232" y2="224" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#5E5A62"/><stop offset=".16" stop-color="#C9CCD3"/>
+    <stop offset=".28" stop-color="#F4F5F8"/><stop offset=".32" stop-color="#FFFFFF"/>
+    <stop offset=".37" stop-color="#9A9AA3"/><stop offset=".5" stop-color="#4A4650"/>
+    <stop offset=".56" stop-color="#FF167C"/><stop offset=".62" stop-color="#6A6570"/>
+    <stop offset=".75" stop-color="#F2F2F6"/>
+    <stop offset=".81" stop-color="#A9A7B0"/><stop offset="1" stop-color="#4C4852"/>
+  </linearGradient>
+  <linearGradient id="mark-sun" x1="172" y1="82" x2="201" y2="112" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#55525A"/><stop offset=".33" stop-color="#D5D7DD"/>
+    <stop offset=".47" stop-color="#FFFFFF"/><stop offset=".53" stop-color="#B9B8C0"/>
+    <stop offset="1" stop-color="#5A5660"/>
+  </linearGradient>
+  <linearGradient id="mark-mountain" x1="44" y1="148" x2="186" y2="218" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFD9EA"/><stop offset="1" stop-color="#F06AA6"/>
+  </linearGradient>
+  <linearGradient id="mark-far-mountain" x1="142" y1="152" x2="211" y2="216" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FF9FC8"/><stop offset="1" stop-color="#B8125E"/>
+  </linearGradient>
+  <clipPath id="mark-photo-clip"><rect x="28" y="54" width="194" height="172" rx="24"/></clipPath>
+</defs>
+<clipPath id="mark-slots"><path clip-rule="evenodd" d="M-20 -20H276V276H-20ZM189.1 109.4L135.8 102.5L138.8 106.7L192.1 113.6ZM122.2 205.2L154.9 162.5L149.8 163.0L117.1 205.7ZM72.7 99.4L93.4 149.0L95.5 144.4L74.8 94.7Z"/></clipPath>
+<g clip-path="url(#mark-slots)">
+<path d="M82.9 114.1Q80.2 107.6 83.7 101.6L124.2 31.4Q127.7 25.3 131.2 31.4L171.7 101.6Q175.2 107.6 168.3 106.7L142.1 103.3Q135.8 102.5 132.5 96.9L130.9 94.1Q127.7 88.6 124.5 94.1L99.0 138.3Q95.5 144.4 92.8 137.9Z" fill="url(#mark-chrome)" transform="translate(6 -6)" stroke="#3A3640" stroke-width=".8"/>
+<path d="M171.3 110.9Q178.2 111.8 181.7 117.8L222.2 188.0Q225.7 194.1 218.7 194.1L137.7 194.1Q130.7 194.1 134.9 188.5L150.9 167.6Q154.9 162.5 161.3 162.5L164.5 162.5Q171.0 162.5 167.7 156.9L142.3 112.7Q138.8 106.7 145.7 107.6Z" fill="url(#mark-chrome)" transform="translate(6 -6)" stroke="#3A3640" stroke-width=".8"/>
+<path d="M129.9 189.0Q125.6 194.6 118.6 194.6L37.6 194.6Q30.6 194.6 34.1 188.5L74.6 118.4Q78.1 112.3 80.8 118.8L90.9 143.1Q93.4 149.0 90.2 154.6L88.6 157.4Q85.3 163.0 91.8 163.0L142.8 163.0Q149.8 163.0 145.5 168.5Z" fill="url(#mark-chrome)" transform="translate(6 -6)" stroke="#3A3640" stroke-width=".8"/>
+</g>
+<path d="M82.9 114.1Q80.2 107.6 83.7 101.6L124.2 31.4Q127.7 25.3 131.2 31.4L171.7 101.6Q175.2 107.6 168.3 106.7L142.1 103.3Q135.8 102.5 132.5 96.9L130.9 94.1Q127.7 88.6 124.5 94.1L99.0 138.3Q95.5 144.4 92.8 137.9Z" fill="url(#mark-face)" stroke="#5C0128" stroke-width=".9"/>
+<path d="M171.3 110.9Q178.2 111.8 181.7 117.8L222.2 188.0Q225.7 194.1 218.7 194.1L137.7 194.1Q130.7 194.1 134.9 188.5L150.9 167.6Q154.9 162.5 161.3 162.5L164.5 162.5Q171.0 162.5 167.7 156.9L142.3 112.7Q138.8 106.7 145.7 107.6Z" fill="url(#mark-face)" stroke="#5C0128" stroke-width=".9"/>
+<path d="M129.9 189.0Q125.6 194.6 118.6 194.6L37.6 194.6Q30.6 194.6 34.1 188.5L74.6 118.4Q78.1 112.3 80.8 118.8L90.9 143.1Q93.4 149.0 90.2 154.6L88.6 157.4Q85.3 163.0 91.8 163.0L142.8 163.0Q149.8 163.0 145.5 168.5Z" fill="url(#mark-face)" stroke="#5C0128" stroke-width=".9"/>
+<path d="M89.9 96.8L120.8 43.3" fill="none" stroke="#FFD1E5" stroke-opacity=".6" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M125.5 98.4L104.5 134.7" fill="none" stroke="#FFD1E5" stroke-opacity=".6" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M40.3 183.8L71.2 130.3" fill="none" stroke="#FFD1E5" stroke-opacity=".6" stroke-width="1.5" stroke-linecap="round"/>
+</svg>

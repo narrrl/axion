@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="104" viewBox="-0.5 -0.5 80.01 26" role="img" aria-label="Axion">
+<title>Axion</title>
+<defs>
+  <linearGradient id="wm-dive" x1="21.39" y1="14.35" x2="23.46" y2="11.92" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#4A0020" stop-opacity=".9"/><stop offset="1" stop-color="#4A0020" stop-opacity="0"/></linearGradient>
+  <clipPath id="wm-cap"><rect x="-10" y="0.0" width="400" height="24.9"/></clipPath>
+  <clipPath id="wm-band"><rect x="-10" y="7.7" width="400" height="17.2"/></clipPath>
+</defs>
+<g fill="none" stroke-width="4.45" stroke-linecap="butt">
+<path d="M-2.539 32.404L7.585 5.002A4.25 4.25 0 0 1 15.559 5.002L25.683 32.404" stroke="#E8005F" stroke-linejoin="miter" stroke-miterlimit="20" clip-path="url(#wm-cap)"/>
+<clipPath id="wm-slash"><path d="M-1.83441570766921 24.9L4.510604372652074 7.7H400V24.9Z"/></clipPath>
+<path d="M8.04 30.06L29.97 4.26" stroke="#E8005F" clip-path="url(#wm-slash)"/>
+<path d="M19.44 16.64L23.46 11.92" stroke="url(#wm-dive)"/>
+<path d="M15.816 5.7L24.019 27.9" stroke="#E8005F" clip-path="url(#wm-band)"/>
+<path d="M35.78813015526791 7.7V24.9" stroke="#E8005F"/>
+<circle cx="35.78813015526791" cy="3.1000000000000005" r="2.225" fill="#E8005F" stroke="none"/>
+<circle cx="49.61313015526791" cy="16.3" r="6.375" stroke="#E8005F"/>
+<path d="M63.43813015526791 24.9V16.3C63.43813015526791 8.725000000000001 76.78813015526791 8.725000000000001 76.78813015526791 16.3V24.9" stroke="#E8005F"/>
+</g>
+</svg>

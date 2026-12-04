@@ -735,7 +735,7 @@ export class Explorer {
       });
       return;
     }
-    const name = `${one ? one.name : this.listing.crumbs?.length > 1 ? this.listing.title : "Drive"}.zip`;
+    const name = `${one ? one.name : this.listing.crumbs?.length > 1 ? this.listing.title : "My files"}.zip`;
     const destination = chooseDestination(name);
     this.app.transfers.add({
       name, kind: "archive", item: { name },

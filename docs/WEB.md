@@ -1,8 +1,27 @@
-# Web Drive and Account
+# Axion web app
 
-The first release covers accounts provisioned by this instance and their
-personal My Files volume. It uses Proton's violet palette and the copper-backed
-Drive for Linux mark.
+The browser app for this instance covers its accounts and their personal
+My Files volume.
+
+## Brand
+
+The web app, public link page and admin dashboard carry the Axion brand. The
+name comes from the axion, a hypothetical particle that restores a broken
+symmetry.
+
+- `web/app/logo.svg` is the mark: three bound pieces around a triangular
+  core. Each piece has a magenta face and a chrome backing offset up and to
+  the right, the build of the suite's app icons.
+- `web/app/wordmark.svg` is the text logo. It is one solid magenta, so it
+  works on light and dark surfaces. Its A and x are one ligature with a
+  single shadow where the strokes cross.
+- The palette lives in `web/app/css/tokens.css`: near-black ink surfaces,
+  magenta primary, and the same tokens in light and dark themes.
+
+`branding/render.py` (mark and app icons) and `branding/wordmark.py` (text
+logo and preview) regenerate the artwork with Python 3 and `rsvg-convert`.
+Copy `branding/out/mark.svg` to `web/app/logo.svg` and
+`branding/out/wordmark.svg` to `web/app/wordmark.svg` after a change.
 
 ## Run locally
 
