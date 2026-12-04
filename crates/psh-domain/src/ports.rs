@@ -453,14 +453,29 @@ pub trait AuditStore: Send + Sync {
     async fn prune_audit(&self, cutoff: UnixTime) -> Result<u64>;
 }
 
-/// The account, session and audit ports, as one object.
-pub trait Store: AccountStore + SessionStore + AuditStore {}
+/// Operator-editable product settings, as text keyed by name.
+#[async_trait]
+pub trait SettingsStore: Send + Sync {
+    async fn settings(&self) -> Result<Vec<(String, String)>>;
 
-impl<T: AccountStore + SessionStore + AuditStore> Store for T {}
+    /// Set (`Some`) or clear (`None`) each key, all in one transaction.
+    async fn put_settings(&self, changes: &[(String, Option<String>)]) -> Result<()>;
+}
+
+/// The account, session, audit and settings ports, as one object.
+pub trait Store: AccountStore + SessionStore + AuditStore + SettingsStore {}
+
+impl<T: AccountStore + SessionStore + AuditStore + SettingsStore> Store for T {}
 
 impl std::fmt::Debug for dyn DriveStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DriveStore")
+    }
+}
+
+impl std::fmt::Debug for dyn SettingsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SettingsStore")
     }
 }
 
@@ -502,6 +517,14 @@ pub trait TrashStore: Send + Sync {
         page: usize,
         page_size: usize,
     ) -> Result<Vec<TrashedLink>>;
+
+    /// Up to `limit` links of any volume trashed before `before`, oldest
+    /// first, for the retention job.
+    async fn expired_trash(
+        &self,
+        before: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<(VolumeId, LinkId)>>;
 
     /// Delete every trashed link of the volume. Returns how many there were.
     async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize>;

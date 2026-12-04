@@ -88,6 +88,16 @@ impl AdminService {
         result
     }
 
+    /// Replace the runtime settings overrides.
+    pub async fn update_settings(
+        &self,
+        settings: &crate::services::settings::SettingsService,
+        overrides: crate::services::settings::SettingOverrides,
+    ) -> Result<crate::services::settings::EffectiveSettings> {
+        let result = settings.replace(overrides).await;
+        self.audited("settings.update", None, result).await
+    }
+
     pub async fn create_account(&self, account: NewAccount) -> Result<User> {
         let username = account.user.username.clone();
         let result = async {

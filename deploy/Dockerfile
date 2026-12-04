@@ -21,5 +21,6 @@ ENV PSH_SERVER__LISTEN=0.0.0.0:8080 \
     PSH_LOG__FORMAT=json
 VOLUME /data
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s CMD ["/usr/local/bin/psh", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/psh"]
 CMD ["serve"]

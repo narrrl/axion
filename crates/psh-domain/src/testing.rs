@@ -14,7 +14,7 @@ use crate::model::{
     Address, AddressKey, AuditEntry, Handshake, Invite, NewAccount, PasswordChange, Session,
     SrpCredential, User, UserKey,
 };
-use crate::ports::{AccountStore, AuditStore, SessionStore};
+use crate::ports::{AccountStore, AuditStore, SessionStore, SettingsStore};
 use crate::secret::TokenHash;
 use crate::time::UnixTime;
 
@@ -27,6 +27,7 @@ struct State {
     sessions: Vec<Session>,
     invites: Vec<Invite>,
     audit: Vec<AuditEntry>,
+    settings: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default)]
@@ -474,5 +475,28 @@ impl SessionStore for MemoryStore {
         state.sessions.retain(|s| s.refresh_expires_at > now);
         state.handshakes.retain(|h| h.expires_at > now);
         Ok((before - state.sessions.len() - state.handshakes.len()) as u64)
+    }
+}
+
+#[async_trait]
+impl SettingsStore for MemoryStore {
+    async fn settings(&self) -> Result<Vec<(String, String)>> {
+        let state = self.0.lock().unwrap();
+        Ok(state
+            .settings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
+    }
+
+    async fn put_settings(&self, changes: &[(String, Option<String>)]) -> Result<()> {
+        let mut state = self.0.lock().unwrap();
+        for (key, value) in changes {
+            match value {
+                Some(value) => state.settings.insert(key.clone(), value.clone()),
+                None => state.settings.remove(key),
+            };
+        }
+        Ok(())
     }
 }

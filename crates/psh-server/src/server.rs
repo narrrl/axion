@@ -20,6 +20,7 @@ use psh_domain::services::mail::MailService;
 use psh_domain::services::photos::PhotoService;
 use psh_domain::services::public_links::{PublicLinkConfig, PublicLinkService};
 use psh_domain::services::search_indexes::SearchIndexService;
+use psh_domain::services::settings::{SettingDefaults, SettingsService};
 use psh_domain::services::sharing::SharingService;
 use psh_domain::services::signup::SignupService;
 use psh_domain::services::trash::TrashService;
@@ -31,10 +32,8 @@ use tokio::net::TcpListener;
 
 use crate::config::Config;
 
-/// How often expired sessions and handshakes are deleted.
-const PURGE_INTERVAL: Duration = Duration::from_secs(10 * 60);
-/// How often payloads of deleted blocks are removed from the blob store.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// Most trashed items one retention run deletes.
+const TRASH_BATCH: usize = 500;
 /// How long operator audit entries are kept.
 const AUDIT_RETENTION: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 
@@ -56,6 +55,7 @@ pub struct Services {
     pub mail: MailService,
     pub diagnostics: DiagnosticsService,
     pub admin: AdminService,
+    pub settings: SettingsService,
     /// Request metrics the API records and `/metrics` serves.
     pub metrics: Metrics,
     /// The configured fault profile; inactive unless `[faults]` sets one.
@@ -75,6 +75,7 @@ pub struct Services {
     proxies: psh_api::TrustedProxies,
     push: psh_api::push::EventPush,
     event_retention: Duration,
+    jobs_config: crate::config::JobsConfig,
 }
 
 impl Services {
@@ -96,6 +97,9 @@ impl Services {
         let mut auth_config = AuthConfig::with_decoy_key(decoy_key);
         auth_config.access_token_ttl = config.auth.access_token_ttl;
         auth_config.refresh_token_ttl = config.auth.refresh_token_ttl;
+        auth_config.handshake_ttl = config.auth.handshake_ttl;
+        auth_config.password_scope_ttl = config.auth.password_scope_ttl;
+        config.jobs.validate()?;
 
         let storage_key: [u8; 32] = store
             .instance_secret("storage_token_key", || random_bytes(32))
@@ -150,7 +154,6 @@ impl Services {
         let dashboard_setup = Arc::new(crate::dashboard::Setup {
             config: format!("{config:#?}"),
             invite_base,
-            default_quota,
             domain: config.instance.domain.clone(),
             smtp: config.smtp.clone(),
             blobs: blob_label,
@@ -161,6 +164,14 @@ impl Services {
             public_dashboard: config.metrics.dashboard_public,
         });
 
+        let settings = SettingsService::new(
+            Arc::new(store.clone()),
+            SettingDefaults {
+                name: config.instance.name.clone(),
+                default_quota,
+                trash_retention: config.trash.retention,
+            },
+        );
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
         let drive = DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock));
@@ -243,6 +254,8 @@ impl Services {
             proxies: config.server.proxies()?,
             push: psh_api::push::EventPush::default(),
             event_retention: config.storage.event_retention,
+            jobs_config: config.jobs.clone(),
+            settings: settings.clone(),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
                 .with_moduli(moduli.clone())
                 .with_throttle(throttle),
@@ -270,6 +283,7 @@ impl Services {
             store: self.store.clone(),
             jobs: self.jobs.clone(),
             setup: self.dashboard_setup.clone(),
+            settings: self.settings.clone(),
             mount: crate::dashboard::Mount::Local,
         }
     }
@@ -288,6 +302,7 @@ impl Services {
             search_indexes: self.search_indexes.clone(),
             signup: self.signup.clone(),
             mail: self.mail.clone(),
+            settings: self.settings.clone(),
             public_url: self.public_url.clone(),
             info: ServerInfo::default(),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
@@ -374,8 +389,9 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
     let events = services.drive.clone();
     let retention = services.event_retention;
     let mut purge_stopped = stopped.clone();
+    let purge_interval = services.jobs_config.purge_interval;
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(PURGE_INTERVAL);
+        let mut tick = tokio::time::interval(purge_interval);
         loop {
             tokio::select! {
                 _ = tick.tick() => {
@@ -419,8 +435,9 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
     let sweeper = services.files.clone();
     let sweep_jobs = services.jobs.clone();
     let mut sweep_stopped = stopped.clone();
+    let sweep_interval = services.jobs_config.sweep_interval;
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+        let mut tick = tokio::time::interval(sweep_interval);
         loop {
             tokio::select! {
                 _ = tick.tick() => {
@@ -442,6 +459,47 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
                     sweep_jobs.record("block_sweep", swept);
                 },
                 _ = sweep_stopped.changed() => break,
+            }
+        }
+    });
+
+    let trash = services.trash.clone();
+    let settings = services.settings.clone();
+    let trash_jobs = services.jobs.clone();
+    let mut trash_stopped = stopped.clone();
+    let trash_interval = services.jobs_config.trash_interval;
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(trash_interval);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    let retention = match settings.effective().await {
+                        Ok(effective) => effective.trash_retention,
+                        Err(error) => {
+                            tracing::warn!(%error, "reading the trash retention failed");
+                            trash_jobs.record("trash_retention", None);
+                            continue;
+                        }
+                    };
+                    let Some(retention) = retention else { continue };
+                    let mut purged = Some(0);
+                    loop {
+                        match trash.purge_older_than(retention, TRASH_BATCH).await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                tracing::debug!(items = n, "deleted expired trash");
+                                purged = purged.map(|total| total + n);
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "deleting expired trash failed");
+                                purged = None;
+                                break;
+                            }
+                        }
+                    }
+                    trash_jobs.record("trash_retention", purged);
+                },
+                _ = trash_stopped.changed() => break,
             }
         }
     });

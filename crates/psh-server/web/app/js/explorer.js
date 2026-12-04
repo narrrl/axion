@@ -206,6 +206,9 @@ export class Explorer {
       });
       bar.append(h("div", { class: "filter" }, filter));
     }
+    if (this.mode === "trash" && this.listing?.items.length && this.app.trashRetentionDays) {
+      bar.append(h("span", { class: "muted small retention-note", text: `Deleted for good after ${this.app.trashRetentionDays} days` }));
+    }
     if (this.mode === "trash" && this.listing?.items.length) {
       bar.append(h("button", { type: "button", class: "btn ghost", onclick: () => this.restore(this.listing.items) }, icon("restore"), h("span", { class: "label-optional", text: "Restore all" })));
       bar.append(h("button", { type: "button", class: "btn danger-text", onclick: () => this.emptyTrash() }, icon("trash"), h("span", { text: "Empty trash" })));
@@ -305,7 +308,9 @@ export class Explorer {
   emptyFor() {
     if (this.filter) return this.emptyState("search", "No matching items", "Try a different name.");
     switch (this.mode) {
-      case "trash": return this.emptyState("trash", "Trash is empty", "Items you delete go here. Restore them or delete them permanently.");
+      case "trash": return this.emptyState("trash", "Trash is empty", this.app.trashRetentionDays
+        ? `Items you delete go here for ${this.app.trashRetentionDays} days, then they are deleted for good.`
+        : "Items you delete go here. Restore them or delete them permanently.");
       case "search": return this.emptyState("search", "No results", "Try another name. Search matches every word in file and folder names.");
       case "recent": return this.emptyState("clock", "No recent files", "Files you upload or change show up here.");
       default: return this.emptyState("cloud", "Drop files here",

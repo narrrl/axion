@@ -102,6 +102,14 @@ async fn app() -> axum::Router {
             Arc::new(psh_blobs::MemoryBlobs::new()),
             Arc::new(SystemClock),
         ),
+        settings: psh_domain::services::settings::SettingsService::new(
+            store.clone(),
+            psh_domain::services::settings::SettingDefaults {
+                name: "Axion".into(),
+                default_quota: 1 << 30,
+                trash_retention: None,
+            },
+        ),
         signup: psh_domain::services::signup::SignupService::new(
             store.clone(),
             Arc::new(SystemClock),

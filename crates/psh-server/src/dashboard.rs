@@ -25,6 +25,7 @@ use psh_domain::ids::{InviteId, SessionUid};
 use psh_domain::model::{Invite, Session};
 use psh_domain::services::admin::AdminService;
 use psh_domain::services::diagnostics::DiagnosticsService;
+use psh_domain::services::settings::{EffectiveSettings, SettingOverrides, SettingsService};
 use psh_domain::time::{Clock, SystemClock};
 use psh_store::SqlStore;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,7 @@ pub(crate) struct Dashboard {
     pub store: SqlStore,
     pub jobs: JobBoard,
     pub setup: Arc<Setup>,
+    pub settings: SettingsService,
     /// Set by [`routes`].
     pub mount: Mount,
 }
@@ -64,7 +66,6 @@ pub(crate) struct Setup {
     pub config: String,
     /// Where invite links point, without a trailing slash.
     pub invite_base: String,
-    pub default_quota: i64,
     pub domain: String,
     pub smtp: Option<SmtpConfig>,
     pub blobs: String,
@@ -107,7 +108,8 @@ pub(crate) fn routes(mut dashboard: Dashboard, mount: Mount) -> Router {
         .route("/admin/audit", get(audit))
         .route("/admin/audit.csv", get(audit_csv))
         .route("/admin/health", get(health))
-        .route("/admin/config", get(effective_config));
+        .route("/admin/config", get(effective_config))
+        .route("/admin/settings", get(settings).put(update_settings));
     let monitoring = Router::new()
         .route("/admin/traffic", get(traffic))
         .route("/admin/diagnostics", get(diagnostics_snapshot));
@@ -345,6 +347,102 @@ async fn effective_config(State(state): State<Dashboard>) -> Response {
         state.setup.config.clone(),
     )
         .into_response()
+}
+
+// ---- Settings -----------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsResponse {
+    /// What is stored; `null` falls back to the configuration file.
+    overrides: SettingsBody,
+    /// What the configuration file says.
+    defaults: SettingsBody,
+    /// What is in force.
+    effective: SettingsBody,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettingsBody {
+    name: Option<String>,
+    announcement: Option<String>,
+    default_quota: Option<i64>,
+    /// `0` keeps items until the user deletes them.
+    trash_retention_days: Option<u32>,
+}
+
+fn days(retention: Option<Duration>) -> Option<u32> {
+    Some(retention.map_or(0, |r| {
+        u32::try_from(r.as_secs().div_ceil(24 * 60 * 60)).unwrap_or(u32::MAX)
+    }))
+}
+
+impl From<EffectiveSettings> for SettingsBody {
+    fn from(settings: EffectiveSettings) -> Self {
+        Self {
+            name: Some(settings.name),
+            announcement: settings.announcement,
+            default_quota: Some(settings.default_quota),
+            trash_retention_days: days(settings.trash_retention),
+        }
+    }
+}
+
+async fn settings_response(state: &Dashboard) -> Response {
+    let (overrides, effective) =
+        match tokio::try_join!(state.settings.overrides(), state.settings.effective()) {
+            Ok(both) => both,
+            Err(error) => return failure(error),
+        };
+    let defaults = state.settings.defaults();
+    Json(SettingsResponse {
+        overrides: SettingsBody {
+            name: overrides.name,
+            announcement: overrides.announcement,
+            default_quota: overrides.default_quota,
+            trash_retention_days: overrides.trash_retention_days,
+        },
+        defaults: SettingsBody {
+            name: Some(defaults.name.clone()),
+            announcement: None,
+            default_quota: Some(defaults.default_quota),
+            trash_retention_days: days(defaults.trash_retention),
+        },
+        effective: effective.into(),
+    })
+    .into_response()
+}
+
+async fn settings(State(state): State<Dashboard>) -> Response {
+    settings_response(&state).await
+}
+
+async fn update_settings(
+    State(state): State<Dashboard>,
+    request: Result<Json<SettingsBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let request = match body(request) {
+        Ok(request) => request,
+        Err(rejected) => return rejected.into_response(),
+    };
+    let overrides = SettingOverrides {
+        name: request.name,
+        announcement: request.announcement,
+        default_quota: request.default_quota,
+        trash_retention_days: request.trash_retention_days,
+    };
+    match state
+        .admin
+        .update_settings(&state.settings, overrides)
+        .await
+    {
+        Ok(_) => {
+            tracing::info!("operator changed the instance settings");
+            settings_response(&state).await
+        }
+        Err(error) => failure(error),
+    }
 }
 
 // ---- Accounts -----------------------------------------------------------
@@ -676,7 +774,13 @@ async fn create_invite(
             }
         },
     };
-    let max_space = request.max_bytes.unwrap_or(state.setup.default_quota);
+    let max_space = match request.max_bytes {
+        Some(bytes) => bytes,
+        None => match state.settings.effective().await {
+            Ok(settings) => settings.default_quota,
+            Err(error) => return failure(error),
+        },
+    };
     let (invite, token) = match state.admin.create_invite(max_space, ttl).await {
         Ok(created) => created,
         Err(error) => return failure(error),

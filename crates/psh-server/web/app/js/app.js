@@ -19,6 +19,7 @@ class App {
     this.rootId = null;
     this.route = { name: "files" };
     this.instanceName = "Axion";
+    this.trashRetentionDays = null;
     this.call = (...args) => this.client.call(...args);
     this.explorer = new Explorer(this);
     this.transfers = new Transfers({ onSettled: () => this.afterTransfers() });
@@ -43,6 +44,30 @@ class App {
     });
     await this.client.ready;
     this.ready = true;
+  }
+
+  /// Name, announcement and trash retention the operator set. Failures
+  /// keep the defaults: the page works without them.
+  async loadInstance() {
+    try {
+      const response = await fetch("/x/v1/instance", { credentials: "omit", cache: "no-store" });
+      if (!response.ok) return;
+      const info = await response.json();
+      if (typeof info.Name === "string" && info.Name) this.instanceName = info.Name;
+      this.trashRetentionDays = info.TrashRetentionDays ?? null;
+      const banner = $("#announcement");
+      banner.textContent = info.Announcement ?? "";
+      banner.hidden = !info.Announcement;
+      for (const mark of $$(".brand-wordmark")) {
+        mark.alt = this.instanceName;
+        // A custom name replaces the Axion wordmark with plain text.
+        if (this.instanceName !== "Axion") mark.replaceWith(h("span", { class: "brand-name", text: this.instanceName }));
+      }
+      if (!$("#auth").hidden) {
+        document.title = this.instanceName;
+        if (!$("#login").hidden) $("#auth-description").textContent = `to continue to ${this.instanceName}`;
+      }
+    } catch { /* Offline or blocked: keep the defaults. */ }
   }
 
   // ---- Sign-in ---------------------------------------------------------
@@ -617,9 +642,10 @@ class App {
       };
     }
     if (!window.isSecureContext) {
-      this.authError("Open Drive over HTTPS or on localhost to sign in securely.");
+      this.authError("Open this page over HTTPS or on localhost to sign in securely.");
       return;
     }
+    this.loadInstance();
     this.launchWorker().then(() => {
       $("#login-button").disabled = false;
       if (this.inviteToken || location.pathname === "/signup") return this.startSignup();

@@ -434,3 +434,28 @@ async fn sessions_end_one_at_a_time_or_all_but_one() {
     assert_eq!(left[0].uid, a1.uid);
     assert!(store.session(&b1.uid).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn settings_are_set_and_cleared_together() {
+    use psh_domain::ports::SettingsStore;
+    let store = store().await;
+    assert!(store.settings().await.unwrap().is_empty());
+    store
+        .put_settings(&[
+            ("name".into(), Some("Ours".into())),
+            ("announcement".into(), Some("Maintenance at 9".into())),
+        ])
+        .await
+        .unwrap();
+    store
+        .put_settings(&[
+            ("name".into(), Some("Theirs".into())),
+            ("announcement".into(), None),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.settings().await.unwrap(),
+        [("name".to_owned(), "Theirs".to_owned())]
+    );
+}

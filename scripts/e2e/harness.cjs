@@ -14,7 +14,9 @@ const { chromium } = require("playwright");
 
 /// Starts an instance with `users`, all with one random password. Cleans up
 /// through `t.after`.
-async function start(t, name, { users = ["alice"], env: extra = {} } = {}) {
+/// `dashboard: true` also serves the operator dashboard on a loopback
+/// metrics listener, at `instance.admin`.
+async function start(t, name, { users = ["alice"], env: extra = {}, dashboard = false } = {}) {
   const directory = await mkdtemp(path.join(process.env.PSH_TEST_DATA ?? tmpdir(), `psh-${name}-`));
   const password = randomUUID();
   const env = {
@@ -23,6 +25,7 @@ async function start(t, name, { users = ["alice"], env: extra = {} } = {}) {
     PSH_LOG__FORMAT: "json",
     PSH_SERVER__LISTEN: "127.0.0.1:0",
     PSH_SERVER__WEB_ASSETS: path.resolve("target/web"),
+    ...(dashboard ? { PSH_METRICS__LISTEN: "127.0.0.1:0", PSH_METRICS__DASHBOARD: "true" } : {}),
     ...extra,
   };
   const instance = { env, password, pages: [], errors: [], directory };
@@ -43,22 +46,45 @@ async function start(t, name, { users = ["alice"], env: extra = {} } = {}) {
   }
   instance.server = spawn("target/debug/psh", ["serve"], { env, stdio: ["ignore", "ignore", "pipe"] });
   stopped = once(instance.server, "exit");
-  instance.address = await new Promise((resolve, reject) => {
+  const listeners = {};
+  await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("Fixture server did not start")), 15_000);
     createInterface({ input: instance.server.stderr }).on("line", line => {
       try {
         const event = JSON.parse(line);
         if (process.env.PSH_SHOTS && /ERROR|WARN/.test(event.level ?? "")) console.log("SERVER", line);
-        if (event.message === "listening") {
+        if (event.message === "listening") listeners.address = event.addr;
+        if (event.message === "serving metrics") listeners.admin = event.addr;
+        if (listeners.address && (!dashboard || listeners.admin)) {
           clearTimeout(timeout);
-          resolve(event.addr);
+          resolve();
         }
       } catch { /* Startup errors can also be plain text. */ }
     });
     stopped.then(() => reject(new Error("Fixture server exited")));
   });
   instance.browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  instance.address = listeners.address;
+  instance.admin = listeners.admin;
   instance.url = `http://${instance.address}/web/`;
+
+  /// A dashboard page unlocked with a fresh operator token.
+  instance.openDashboard = async (route = "overview") => {
+    const context = await instance.browser.newContext();
+    const origin = `http://${instance.admin}`;
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+    const page = await context.newPage();
+    page.on("pageerror", error => instance.errors.push(`dashboard: ${error}`));
+    instance.pages.push(page);
+    await page.goto(`${origin}/admin/#/${route}`);
+    const token = execFileSync("target/debug/psh", ["admin", "token"], {
+      env, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8",
+    }).trim();
+    await page.evaluate(value => navigator.clipboard.writeText(value), token);
+    await page.getByRole("button", { name: "Paste token" }).click();
+    await page.getByRole("button", { name: "Unlock", exact: true }).click();
+    return page;
+  };
 
   /// A new browser context on the sign-in page.
   instance.open = async label => {

@@ -66,6 +66,15 @@ password. The option is off by default.
   (dashboard or command) and whether it worked. It never holds tokens,
   passwords, keys or file names. Entries are kept for 400 days. **Export
   CSV** downloads the log.
+- **Settings** changes the instance at runtime, without a restart: the
+  **name** users see (in titles and on the sign-in page, replacing the
+  Axion wordmark), an **announcement** shown above every page of the web
+  app, the **default quota** for new accounts and invites, and **trash
+  retention** in days (`0` keeps items until the user deletes them). A
+  blank field falls back to the configuration file (`instance.name`,
+  `instance.default_quota`, `trash.retention`). Every change is in the
+  audit log as `settings.update`. Expired trash is deleted hourly
+  (`jobs.trash_interval`); the web app tells users how long items stay.
 - **Configuration** shows the effective configuration with passwords, keys
   and database URLs redacted, as `psh config` prints it.
 

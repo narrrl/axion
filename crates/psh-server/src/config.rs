@@ -24,6 +24,58 @@ pub struct Config {
     pub faults: FaultsConfig,
     pub mail: MailConfig,
     pub smtp: Option<SmtpConfig>,
+    pub trash: TrashConfig,
+    pub jobs: JobsConfig,
+}
+
+/// How long the trash keeps items. The dashboard can override it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TrashConfig {
+    /// Items trashed longer ago are deleted for good. Unset, the trash keeps
+    /// them until the user deletes them.
+    #[serde(with = "humantime_serde", skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Duration>,
+}
+
+/// How often the background jobs run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct JobsConfig {
+    /// Deleting expired sessions, old events and old audit entries.
+    #[serde(with = "humantime_serde")]
+    pub purge_interval: Duration,
+    /// Deleting payloads of deleted blocks.
+    #[serde(with = "humantime_serde")]
+    pub sweep_interval: Duration,
+    /// Deleting trash past its retention.
+    #[serde(with = "humantime_serde")]
+    pub trash_interval: Duration,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            purge_interval: Duration::from_secs(10 * 60),
+            sweep_interval: Duration::from_secs(60),
+            trash_interval: Duration::from_secs(60 * 60),
+        }
+    }
+}
+
+impl JobsConfig {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for (name, value) in [
+            ("purge_interval", self.purge_interval),
+            ("sweep_interval", self.sweep_interval),
+            ("trash_interval", self.trash_interval),
+        ] {
+            if value < Duration::from_secs(1) {
+                bail!("jobs.{name} must be at least one second");
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Outbound system mail. Only the path to the SMTP secret is configurable.
@@ -207,6 +259,8 @@ impl std::fmt::Debug for S3Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct InstanceConfig {
+    /// The product name users see. The dashboard can override it.
+    pub name: String,
     /// Domain for default addresses (`<username>@<domain>`) and the TOTP
     /// issuer label.
     pub domain: String,
@@ -221,6 +275,12 @@ pub struct AuthTtls {
     pub access_token_ttl: Duration,
     #[serde(with = "humantime_serde")]
     pub refresh_token_ttl: Duration,
+    /// How long `auth/v4/info` waits for `auth/v4`.
+    #[serde(with = "humantime_serde")]
+    pub handshake_ttl: Duration,
+    /// How long after a password proof security changes are allowed.
+    #[serde(with = "humantime_serde")]
+    pub password_scope_ttl: Duration,
     /// The instance's own SRP modulus, clear-signed (`psh modulus generate`
     /// writes it). Unset, the server uses Proton's published modulus, which
     /// every app accepts. Set, new accounts and link passwords use this one,
@@ -510,6 +570,7 @@ impl Default for StorageConfig {
 impl Default for InstanceConfig {
     fn default() -> Self {
         Self {
+            name: "Axion".into(),
             domain: "localhost".into(),
             default_quota: "50 GiB".into(),
         }
@@ -520,6 +581,8 @@ impl Default for AuthTtls {
     fn default() -> Self {
         Self {
             access_token_ttl: Duration::from_secs(60 * 60),
+            handshake_ttl: Duration::from_secs(5 * 60),
+            password_scope_ttl: Duration::from_secs(10 * 60),
             refresh_token_ttl: Duration::from_secs(180 * 24 * 60 * 60),
             srp_modulus: None,
             srp_modulus_key: None,

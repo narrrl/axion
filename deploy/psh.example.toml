@@ -49,13 +49,31 @@ data_dir = "./data"
 # timeout = "30s"
 
 [instance]
+# The product name users see. The dashboard's Settings can override it,
+# and the default quota, at runtime.
+# name = "Axion"
 # Default address domain for `psh user create` and the TOTP issuer label.
 domain = "drive.example.org"
 default_quota = "50 GiB"
 
+[trash]
+# Delete items that have been in the trash longer than this. Unset, items
+# stay until the user deletes them. The dashboard can override it.
+# retention = "30days"
+
+[jobs]
+# How often background jobs run.
+# purge_interval = "10m"   # expired sessions, old events and audit entries
+# sweep_interval = "1m"    # payloads of deleted blocks
+# trash_interval = "1h"    # trash past its retention
+
 [auth]
 access_token_ttl = "1h"
 refresh_token_ttl = "180days"
+# How long a sign-in handshake waits, and how long after proving the
+# password again security changes (password, two-factor) are allowed.
+# handshake_ttl = "5m"
+# password_scope_ttl = "10m"
 # Refuse sign-in and link-password attempts with 429 after repeated
 # failures. Turn off only for load tests.
 # throttle = true

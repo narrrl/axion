@@ -28,6 +28,7 @@ mod photos;
 mod public_links;
 mod search_indexes;
 mod sessions;
+mod settings;
 mod sharing;
 mod sql;
 mod trash;

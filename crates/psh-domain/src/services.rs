@@ -12,6 +12,7 @@ pub mod mail;
 pub mod photos;
 pub mod public_links;
 pub mod search_indexes;
+pub mod settings;
 pub mod sharing;
 pub mod signup;
 pub mod trash;

@@ -349,6 +349,7 @@ Notes:
 | Endpoint | State |
 |---|---|
 | `GET x/v1/capabilities` | ✅ |
+| `GET x/v1/instance` (unauthenticated) | ✅ name, announcement and trash retention from the dashboard settings or the config file |
 | `PUT x/v1/account/profile` | ✅ |
 | `POST x/v1/signup/check`, `POST x/v1/signup` (unauthenticated) | ✅ one-time invites from `psh invite create`; failures count toward the sign-in throttle |
 | `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |

@@ -23,14 +23,14 @@ use psh_wire::Ok;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
     AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
-    PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo, SearchIndexResponse,
-    SearchIndexesResponse, SignupCheckRequest, SignupCheckResponse, SignupRequest, SignupResponse,
-    VolumeEventNotice,
+    InstanceResponse, PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo,
+    SearchIndexResponse, SearchIndexesResponse, SignupCheckRequest, SignupCheckResponse,
+    SignupRequest, SignupResponse, VolumeEventNotice,
 };
 use serde::Serialize;
 
 use super::drive::{Reply, reply};
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult};
 use crate::extract::{Authed, ClientAddress, UID_HEADER, WireJson, base64_field, header};
 use crate::push;
 use crate::state::AppState;
@@ -91,7 +91,9 @@ pub fn routes() -> Router<AppState> {
 
 /// Outside the app-version check: probes are not Proton clients.
 pub fn health_routes() -> Router<AppState> {
-    Router::new().route("/healthz", get(health))
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/x/v1/instance", get(instance))
 }
 
 async fn capabilities(State(state): State<AppState>) -> Json<Ok<CapabilitiesResponse>> {
@@ -100,6 +102,19 @@ async fn capabilities(State(state): State<AppState>) -> Json<Ok<CapabilitiesResp
         version: state.info.version,
         features: FEATURES.to_vec(),
     }))
+}
+
+/// `GET x/v1/instance`: outside the app-version check, so the sign-in
+/// page can ask before any client headers exist.
+async fn instance(State(state): State<AppState>) -> ApiResult<Json<Ok<InstanceResponse>>> {
+    let settings = state.settings.effective().await?;
+    Result::Ok(Json(Ok::new(InstanceResponse {
+        name: settings.name,
+        announcement: settings.announcement,
+        trash_retention_days: settings
+            .trash_retention
+            .map(|retention| retention.as_secs().div_ceil(24 * 60 * 60)),
+    })))
 }
 
 async fn update_profile(

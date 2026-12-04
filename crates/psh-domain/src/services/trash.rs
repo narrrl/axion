@@ -51,6 +51,28 @@ impl TrashService {
         }
     }
 
+    /// Delete for good what has been in any trash for longer than
+    /// `retention`, up to `limit` items. Returns how many went.
+    pub async fn purge_older_than(
+        &self,
+        retention: std::time::Duration,
+        limit: usize,
+    ) -> Result<u64> {
+        let now = self.clock.now();
+        let age = i64::try_from(retention.as_secs()).unwrap_or(i64::MAX);
+        let cutoff = crate::time::UnixTime(now.0.saturating_sub(age));
+        let mut purged = 0;
+        for (volume, link) in self.trash.expired_trash(cutoff, limit).await? {
+            match self.trash.delete_trashed(&volume, &link, now).await {
+                Ok(()) => purged += 1,
+                // Restored or deleted meanwhile.
+                Err(Error::NotFound(_) | Error::IncompatibleState(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(purged)
+    }
+
     /// `POST v2/volumes/{id}/trash_multiple`. Editors and admins of a share
     /// may trash what is below its shared node; it goes to the owner's
     /// trash, which only the owner sees, restores and empties.

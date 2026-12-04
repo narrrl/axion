@@ -78,6 +78,7 @@ runs it behind Caddy.
 |---|---|
 | `psh serve` | Run the server |
 | `psh config` | Print the effective configuration |
+| `psh healthcheck` | Exit 0 when the server on `server.listen` answers `/healthz` (the container image's `HEALTHCHECK`) |
 | `psh serve` with `metrics.listen` set | Also serve Prometheus metrics at `/metrics` on that address |
 | `metrics.dashboard = true` | Open the operator dashboard at `/admin/` on the loopback metrics listener ([setup](docs/ADMIN.md)) |
 | `psh diagnose [--output report.json]` | Print a report to attach to a bug report (counts and versions, no names or IDs) |

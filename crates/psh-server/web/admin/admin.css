@@ -133,3 +133,6 @@ pre.config { margin: 0; padding: var(--space-4); max-height: 70vh; overflow: aut
   .admin-banner { margin: var(--space-3) var(--space-4) 0; }
   .hide-narrow { display: none; }
 }
+.settings-form { display: grid; gap: var(--space-4); max-width: 720px; }
+.form-grid { display: grid; gap: var(--space-4); }
+.form-actions { display: flex; justify-content: flex-end; }

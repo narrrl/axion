@@ -26,6 +26,20 @@ pub struct CapabilitiesResponse {
     pub features: Vec<&'static str>,
 }
 
+/// `GET x/v1/instance`: what the web app shows before and after sign-in.
+/// Unauthenticated.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InstanceResponse {
+    #[serde(rename = "Name")]
+    pub name: String,
+    /// A notice from the operator for every user, if any.
+    #[serde(rename = "Announcement")]
+    pub announcement: Option<String>,
+    /// Days items stay in the trash; `None` keeps them until deleted.
+    #[serde(rename = "TrashRetentionDays")]
+    pub trash_retention_days: Option<u64>,
+}
+
 // ---- Search indexes ---------------------------------------------------------
 
 /// One synced search index, without its content.

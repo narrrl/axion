@@ -203,6 +203,31 @@ impl TrashStore for SqlStore {
         tx.commit().await.map_err(db_error)
     }
 
+    async fn expired_trash(
+        &self,
+        before: UnixTime,
+        limit: usize,
+    ) -> Result<Vec<(VolumeId, LinkId)>> {
+        let rows = query(
+            "SELECT volume_id, id FROM links WHERE state = 2 AND trashed_at < ? \
+             ORDER BY trashed_at LIMIT ?",
+        )
+        .bind(before.0)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    VolumeId::new(row.get::<String, _>("volume_id")),
+                    LinkId::new(row.get::<String, _>("id")),
+                )
+            })
+            .collect())
+    }
+
     async fn trashed(
         &self,
         volume: &VolumeId,

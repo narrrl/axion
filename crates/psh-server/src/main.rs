@@ -32,6 +32,9 @@ enum Command {
     Serve,
     /// Print the effective configuration.
     Config,
+    /// Exit 0 if the server on `server.listen` answers `/healthz`, for
+    /// container health checks where no curl exists.
+    Healthcheck,
     /// Print a JSON report on the instance to attach to a bug report: versions,
     /// settings and counts, never names, addresses, IDs or keys.
     Diagnose {
@@ -73,7 +76,8 @@ enum InviteCommand {
     /// and password in the browser; the keys are made there.
     Create {
         /// Quota of the new account, e.g. "100 GiB"; defaults to
-        /// instance.default_quota.
+        /// the instance's default quota (dashboard settings, else
+        /// instance.default_quota).
         #[arg(long)]
         quota: Option<String>,
         /// How long the link stays valid, e.g. "7days" or "12h".
@@ -125,7 +129,7 @@ enum UserCommand {
         email: Option<String>,
         #[arg(long)]
         display_name: Option<String>,
-        /// Quota, e.g. "100 GiB"; defaults to instance.default_quota.
+        /// Quota, e.g. "100 GiB"; defaults to the instance's default quota.
         #[arg(long)]
         quota: Option<String>,
         /// Read the password from standard input instead of prompting.
@@ -196,6 +200,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{config:#?}");
             Ok(())
         }
+        Command::Healthcheck => healthcheck(&config).await,
         Command::User(command) => user(config, command).await,
         Command::Invite(command) => invite(config, command).await,
         Command::Modulus(command) => modulus(config, command).await,
@@ -394,8 +399,10 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
             expires,
             email,
         } => {
-            let max_space = size::parse(quota.as_deref().unwrap_or(&config.instance.default_quota))
-                .map_err(anyhow::Error::msg)?;
+            let max_space = match quota.as_deref() {
+                Some(quota) => size::parse(quota).map_err(anyhow::Error::msg)?,
+                None => services.settings.effective().await?.default_quota,
+            };
             let ttl = humantime::parse_duration(&expires)
                 .with_context(|| format!("--expires {expires:?} is not a duration"))?;
             let mail = email
@@ -470,6 +477,38 @@ async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `GET /healthz` on the configured listener; an unspecified address is
+/// reached over loopback.
+async fn healthcheck(config: &Config) -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut addr = config.server.listen;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            std::net::SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    let probe = async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await?;
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+        anyhow::Ok(response)
+    };
+    let response = tokio::time::timeout(std::time::Duration::from_secs(5), probe)
+        .await
+        .context("no answer within 5 seconds")??;
+    let status = response.get(9..12).unwrap_or_default();
+    anyhow::ensure!(
+        status == b"200",
+        "unhealthy: {}",
+        String::from_utf8_lossy(response.split(|b| *b == b'\r').next().unwrap_or_default())
+    );
+    Ok(())
+}
+
 fn timestamp(seconds: i64) -> String {
     std::time::UNIX_EPOCH
         .checked_add(std::time::Duration::from_secs(seconds.max(0) as u64))
@@ -491,8 +530,10 @@ async fn user(config: Config, command: UserCommand) -> anyhow::Result<()> {
             let username = username.trim().to_lowercase();
             psh_domain::services::admin::validate_username(&username)?;
             let email = email.unwrap_or_else(|| format!("{username}@{}", config.instance.domain));
-            let max_space = size::parse(quota.as_deref().unwrap_or(&config.instance.default_quota))
-                .map_err(anyhow::Error::msg)?;
+            let max_space = match quota.as_deref() {
+                Some(quota) => size::parse(quota).map_err(anyhow::Error::msg)?,
+                None => services.settings.effective().await?.default_quota,
+            };
             let password = read_password(password_stdin)?;
             let spec = AccountSpec {
                 display_name: display_name.unwrap_or_else(|| username.clone()),
