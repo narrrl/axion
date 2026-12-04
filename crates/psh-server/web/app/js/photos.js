@@ -172,7 +172,8 @@ export class Photos {
         ? emptyState("image", "This album is empty", "Add photos from your library to this album.")
         : this.tab === "favorites"
           ? emptyState("star", "No favorites yet", "Open a photo and mark it as a favorite to find it here.")
-          : emptyState("image", "No photos yet", "Photos backed up from the Proton Photos apps and compatible clients show up here, newest first."));
+          : emptyState("image", "No photos yet", "Upload photos here, or back them up from the Proton Photos apps and compatible clients. The newest show first.",
+            h("button", { type: "button", class: "btn primary", onclick: () => this.pickUploads() }, icon("upload"), h("span", { text: "Upload photos" }))));
       return;
     }
     this.body.replaceChildren(...groups(items).map(([label, photos]) => h("section", { class: "photo-group", "aria-label": label },

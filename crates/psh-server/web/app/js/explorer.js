@@ -421,7 +421,7 @@ export class Explorer {
         h("input", { type: "checkbox", checked: selected, tabIndex: -1, "aria-label": `Select ${name}`, onchange: () => this.toggle(item) })),
       item.link ? h("span", { class: "badge card-badge" }, icon("link", { size: 12 })) : null,
       h("div", { class: "card-body" },
-        item.folder ? null : fileIcon(item, 14),
+        fileIcon(item, 14),
         h("span", { class: "card-name", text: name, title: name }),
         h("button", { type: "button", class: "btn icon-only ghost", "aria-label": `Actions for ${name}`, tabIndex: -1,
           onclick: event => { event.stopPropagation(); this.menuFor(item, event.currentTarget); } }, icon("more"))));
