@@ -58,7 +58,7 @@
 
   --text: light-dark(#201b20, #f6f2f5);
   --text-muted: light-dark(#60575d, #bfb5bc);
-  --text-faint: light-dark(#70666e, #a598a2);
+  --text-faint: light-dark(#685e66, #a598a2);
 
   --primary: light-dark(#b40055, #ff5caa);
   --primary-hover: light-dark(#940042, #ff85be);
@@ -71,9 +71,9 @@
   --danger: light-dark(#c11c46, #ff7896);
   --danger-hover: light-dark(#a3123a, #ff96ae);
   --danger-soft: light-dark(#fdebf0, #3a1824);
-  --success: light-dark(#18805a, #5bd39d);
+  --success: light-dark(#13704e, #5bd39d);
   --success-soft: light-dark(#e6f6ee, #15301f);
-  --warning: light-dark(#9a5a00, #f2b65e);
+  --warning: light-dark(#8c5200, #f2b65e);
   --warning-soft: light-dark(#fdf3e1, #33260f);
   --info-soft: light-dark(#eef1ff, #1f2340);
 

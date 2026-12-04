@@ -1,6 +1,6 @@
 // Toasts, modal dialogs and popup menus.
 
-import { h, $, announce } from "./dom.js";
+import { h, $, announce, trapFocus } from "./dom.js";
 import { icon } from "./icons.js";
 
 // ---- Toasts ------------------------------------------------------------
@@ -82,6 +82,7 @@ export function modal({ title, description, content = [], submit, danger = false
     dialog.addEventListener("close", () => requestAnimationFrame(() => opener?.isConnected && opener.focus?.()));
     document.body.append(dialog);
     dialog.showModal();
+    trapFocus(dialog);
     onOpen?.(dialog);
     (initialFocus?.(form) ?? form.querySelector("input:not([type=hidden]):not([readonly]), select, textarea") ?? submitButton ?? form.querySelector("button"))?.focus();
   });
@@ -134,7 +135,9 @@ export function openMenu(anchor, items, { label = "Actions", align = "end" } = {
       const entry = h("button", {
         type: "button", class: `menu-item${item.danger ? " danger" : ""}`, role: "menuitem",
         tabIndex: -1, disabled: item.disabled,
-        onclick: () => { closeMenu(); item.run(); },
+        // Focus goes back to the opener first, so a dialog the item opens
+        // returns focus there when it closes.
+        onclick: () => { closeMenu(); if (opener?.isConnected) opener.focus?.({ preventScroll: true }); item.run(); },
       }, item.icon ? icon(item.icon) : h("span", { class: "icon-space" }),
       h("span", { class: "menu-label", text: item.label }),
       item.hint ? h("kbd", { text: item.hint }) : null);

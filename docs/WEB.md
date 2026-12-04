@@ -105,6 +105,17 @@ target folder when the user navigates elsewhere.
 - **Shortcuts**: `/` search, `U` upload, `Shift+N` new folder, `F2`
   rename, `Del` trash, `I` details, `Backspace` parent folder.
 
+## Accessibility
+
+Every view works from the keyboard. Dialogs are modal: they take focus,
+keep Tab and Shift+Tab inside, and give focus back to what opened them,
+also when a menu item opened them. Menus move with the arrow keys, Home and
+End, and close with Escape. Text and status colours meet WCAG AA (4.5:1)
+on the surfaces they sit on in both themes, except the brand magenta on
+the darkest selection state. `scripts/e2e/a11y.test.cjs` checks that every
+control on the main views has an accessible name in both themes and that
+focus stays in dialogs.
+
 ## Live updates
 
 While signed in, the worker reads `x/v1/events/stream` for the volumes it

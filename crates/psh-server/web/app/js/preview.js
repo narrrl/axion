@@ -1,7 +1,7 @@
 // File previews: images, text, PDF (through PDF.js), audio and video.
 // WebM and fragmented MP4 play while they download.
 
-import { h } from "./dom.js";
+import { h, trapFocus } from "./dom.js";
 import { icon } from "./icons.js";
 import { kindOf, previewType, bytes } from "./format.js";
 import { save, chooseDestination } from "./worker-client.js";
@@ -205,6 +205,7 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
     h("div", { class: "preview-body" }, previous, h("div", { class: "preview-scroll" }, status, content), next));
   document.body.append(dialog);
   dialog.showModal();
+  trapFocus(dialog);
   close.focus();
 
   let session;

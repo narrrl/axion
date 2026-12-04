@@ -49,3 +49,23 @@ export function announce(message) {
   region.textContent = "";
   requestAnimationFrame(() => { region.textContent = message; });
 }
+
+/// Keeps Tab and Shift+Tab inside the modal `dialog`, wrapping at either
+/// end instead of leaving for the browser's own controls.
+export function trapFocus(dialog) {
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Tab") return;
+    const stops = [...dialog.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")]
+      .filter(element => !element.disabled && element.getClientRects().length);
+    if (!stops.length) return;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      last.focus();
+      event.preventDefault();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      first.focus();
+      event.preventDefault();
+    }
+  });
+}
