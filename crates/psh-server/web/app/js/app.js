@@ -374,7 +374,7 @@ class App {
         break;
       }
       case "photos":
-        await this.photos.render();
+        await this.photos.render(location.hash.split("/").slice(2).map(decodeURIComponent));
         break;
       case "computers": {
         // `#/computers` or `#/computers/{share}[/{folder}]`.

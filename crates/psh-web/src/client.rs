@@ -439,6 +439,39 @@ impl Client {
                             .await?;
                         Ok(JsValue::NULL)
                     }
+                    "albums" => js_json(&drive.albums(&mut account.session).await?),
+                    "album" => js_json(
+                        &drive
+                            .album(&mut account.session, field(&data, "id")?)
+                            .await?,
+                    ),
+                    "albumCreate" => js_json(
+                        &json!({"id": drive.create_album(account, field(&data, "name")?).await?}),
+                    ),
+                    "albumRename" => {
+                        drive
+                            .rename_album(account, field(&data, "id")?, field(&data, "name")?)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "albumDelete" => {
+                        drive
+                            .delete_album(&mut account.session, field(&data, "id")?)
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
+                    "albumAdd" | "albumRemove" => {
+                        let album = field(&data, "id")?.to_owned();
+                        let ids: Vec<String> = serde_json::from_value(data["photos"].take())?;
+                        let failed = if command == "albumAdd" {
+                            drive.add_to_album(account, &album, &ids).await?
+                        } else {
+                            drive
+                                .remove_from_album(&mut account.session, &album, &ids)
+                                .await?
+                        };
+                        js_json(&json!({"failed": failed}))
+                    }
                     "thumbnails" => {
                         let ids: Vec<String> = serde_json::from_value(data["ids"].take())?;
                         Ok(drive.thumbnails(&mut account.session, &ids).await?.into())

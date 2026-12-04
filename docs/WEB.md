@@ -257,6 +257,17 @@ or the button in the lightbox, adds or removes it through
 `drive/photos/volumes/{id}/links/{id}/favorite` and `…/tags`. Opening a
 photo uses the preview, with arrows through the timeline.
 
+**Albums** (`#/photos/albums`) are listed with their photo counts and
+covers. An album is a node under the photos root, created and renamed with
+the same name crypto as a folder (upstream `AlbumsCryptoService`). Select
+photos on the timeline (the round check on a tile, or Ctrl+click) or open
+one in the preview and choose **Add to album**; inside an album, **Add
+photos** picks from the library and **Remove from album** takes the
+selection out. Adding re-encrypts each photo's name and passphrase to the
+album key and hashes its name and SHA-1 digest (from the photo's extended
+attributes) with the album's hash key, as upstream `preparePhotoPayload`.
+Photos stay in the timeline; deleting an album leaves them there.
+
 ## Computers
 
 `#/computers` lists the account's devices (`drive/devices`): the folders

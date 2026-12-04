@@ -371,29 +371,8 @@ impl Drive {
                 _ => break,
             }
         }
-        let ids: Vec<String> = photos
-            .iter()
-            .filter_map(|photo| photo["LinkID"].as_str().map(str::to_owned))
-            .collect();
-        let entries = self.details(session, &ids).await?;
-        let root = self.root().clone();
-        let mut items = Vec::with_capacity(photos.len());
-        for photo in &photos {
-            let Some(entry) = photo["LinkID"].as_str().and_then(|id| entries.get(id)) else {
-                continue;
-            };
-            let Some(mut item) = listed(entry, &root.key) else {
-                continue;
-            };
-            annotate(&mut item, entry);
-            item["captured"] = photo["CaptureTime"].clone();
-            item["favorite"] = photo["Tags"]
-                .as_array()
-                .is_some_and(|tags| tags.iter().any(|tag| tag.as_u64() == Some(0)))
-                .into();
-            items.push(item);
-        }
-        self.remember(entries);
+        let items = self.photo_items(session, &photos).await?;
+        let root = self.root();
         Ok(json!({"id": root.id, "title": root.name, "items": items,
             "crumbs": [{"id": root.id, "name": root.name}]}))
     }
@@ -424,6 +403,248 @@ impl Drive {
                 )
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Photo rows for `ids`, in order, with capture time and favourite
+    /// flag from the listing rows `photos`.
+    async fn photo_items(&mut self, session: &mut Session, photos: &[Value]) -> Result<Vec<Value>> {
+        let ids: Vec<String> = photos
+            .iter()
+            .filter_map(|photo| photo["LinkID"].as_str().map(str::to_owned))
+            .collect();
+        let entries = self.details(session, &ids).await?;
+        let root = self.root().clone();
+        let mut items = Vec::with_capacity(photos.len());
+        for photo in photos {
+            let Some(entry) = photo["LinkID"].as_str().and_then(|id| entries.get(id)) else {
+                continue;
+            };
+            let Some(mut item) = listed(entry, &root.key) else {
+                continue;
+            };
+            annotate(&mut item, entry);
+            item["captured"] = photo["CaptureTime"].clone();
+            item["favorite"] = photo["Tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|tag| tag.as_u64() == Some(0)))
+                .into();
+            items.push(item);
+        }
+        self.remember(entries);
+        Ok(items)
+    }
+
+    fn albums_path(&self) -> String {
+        format!("/drive/photos/volumes/{}/albums", component(&self.volume))
+    }
+
+    /// The library's albums, named with the photos root key.
+    pub async fn albums(&mut self, session: &mut Session) -> Result<Value> {
+        let base = self.albums_path();
+        let mut albums: Vec<Value> = Vec::new();
+        let mut path = base.clone();
+        loop {
+            let mut page = session.call("GET", &path, None).await?;
+            albums.extend(
+                page["Albums"]
+                    .as_array_mut()
+                    .map(std::mem::take)
+                    .ok_or(DATA)?,
+            );
+            match page["AnchorID"].as_str() {
+                Some(anchor) if page["More"].as_bool() == Some(true) => {
+                    path = format!("{base}?AnchorID={}", component(anchor));
+                }
+                _ => break,
+            }
+        }
+        let ids: Vec<String> = albums
+            .iter()
+            .filter_map(|album| album["LinkID"].as_str().map(str::to_owned))
+            .collect();
+        let entries = self.details(session, &ids).await?;
+        let root = self.root().clone();
+        let mut items = Vec::with_capacity(albums.len());
+        for album in &albums {
+            let Some(entry) = album["LinkID"].as_str().and_then(|id| entries.get(id)) else {
+                continue;
+            };
+            let Ok(link) = value::<Link>(&entry["Link"]) else {
+                continue;
+            };
+            items.push(json!({
+                "id": link.id, "name": link.name(&root.key).ok(),
+                "count": album["PhotoCount"], "cover": album["CoverLinkID"],
+                "modified": album["LastActivityTime"],
+            }));
+        }
+        self.remember(entries);
+        Ok(json!({"items": items}))
+    }
+
+    /// Creates an album as upstream `AlbumsCryptoService.createAlbum`: a
+    /// folder-like node under the photos root.
+    pub async fn create_album(&self, account: &mut Account, name: &str) -> Result<String> {
+        let root = self.root();
+        let signer = account.primary();
+        let (encrypted, hash) = encrypted_name(root, &signer.key, name)?;
+        let node = crypto::generate_node_key()?;
+        let body = json!({"Locked": false, "Link": {
+            "Name": encrypted, "Hash": hash,
+            "NodeKey": node.locked_armored, "NodeHashKey": crypto::generate_node_hash_key(&node.key)?,
+            "NodePassphrase": root.key.encrypt(&node.passphrase)?,
+            "NodePassphraseSignature": signer.key.sign_detached(&node.passphrase)?,
+            "SignatureEmail": signer.email,
+        }});
+        let created = account
+            .session
+            .call("POST", &self.albums_path(), Some(&body))
+            .await
+            .map_err(name_error)?;
+        Ok(field(&created["Album"]["Link"], "LinkID")?.to_owned())
+    }
+
+    /// Opens album `id` with the photos root key.
+    async fn open_album(&self, session: &mut Session, id: &str) -> Result<Folder> {
+        let entries = self.details(session, &[id.to_owned()]).await?;
+        let entry = entries.get(id).ok_or(STALE)?;
+        let link: Link = value(&entry["Link"])?;
+        let root = self.root();
+        let name = link.name(&root.key)?;
+        let key = link.unlock(&root.key)?;
+        let hash_key =
+            Zeroizing::new(key.decrypt_armored_message(field(&entry["Album"], "NodeHashKey")?)?);
+        Ok(Folder {
+            id: link.id,
+            name,
+            key,
+            hash_key,
+        })
+    }
+
+    /// The photos of album `id`, newest first.
+    pub async fn album(&mut self, session: &mut Session, id: &str) -> Result<Value> {
+        let album = self.open_album(session, id).await?;
+        let base = format!("{}/{}/children", self.albums_path(), component(id));
+        let mut photos: Vec<Value> = Vec::new();
+        let mut path = base.clone();
+        loop {
+            let mut page = session.call("GET", &path, None).await?;
+            photos.extend(
+                page["Photos"]
+                    .as_array_mut()
+                    .map(std::mem::take)
+                    .ok_or(DATA)?,
+            );
+            match page["AnchorID"].as_str() {
+                Some(anchor) if page["More"].as_bool() == Some(true) => {
+                    path = format!("{base}?AnchorID={}", component(anchor));
+                }
+                _ => break,
+            }
+        }
+        let items = self.photo_items(session, &photos).await?;
+        Ok(json!({"id": album.id, "title": album.name, "items": items}))
+    }
+
+    /// Adds listed photos to album `id`, re-encrypting each one's name and
+    /// passphrase to the album and hashing its name and content digest with
+    /// the album's hash key, as upstream `preparePhotoPayload`.
+    pub async fn add_to_album(
+        &self,
+        account: &mut Account,
+        id: &str,
+        ids: &[String],
+    ) -> Result<Vec<Value>> {
+        let album = self.open_album(&mut account.session, id).await?;
+        let root = self.root();
+        let signer = account.primary();
+        let mac = |text: &[u8]| -> Result<String> {
+            let mut mac = Hmac::<Sha256>::new_from_slice(&album.hash_key).map_err(|_| DATA)?;
+            mac.update(text);
+            Ok(hex::encode(mac.finalize().into_bytes()))
+        };
+        let mut data = Vec::with_capacity(ids.len());
+        for photo in ids {
+            let (entry, link) = self.entry(photo)?;
+            let name = link.name(&root.key)?;
+            let key = link.unlock(&root.key)?;
+            let xattr = field(&entry["File"]["ActiveRevision"], "XAttr")?;
+            let attributes: Value = serde_json::from_slice(&key.decrypt_armored_message(xattr)?)?;
+            let sha1 = attributes["Common"]["Digests"]["SHA1"]
+                .as_str()
+                .ok_or(Error::Message(
+                    "This photo has no content digest, so it cannot join an album.",
+                ))?
+                .to_ascii_lowercase();
+            data.push(json!({
+                "LinkID": link.id, "Hash": mac(name.as_bytes())?,
+                "Name": album.key.encrypt_and_sign(&signer.key, name.as_bytes(), true, false)?,
+                "NameSignatureEmail": signer.email,
+                "NodePassphrase": root.key.rewrap_message_to(&link.node_passphrase, &album.key)?,
+                "ContentHash": mac(sha1.as_bytes())?,
+            }));
+        }
+        let path = format!("{}/{}/add-multiple", self.albums_path(), component(id));
+        let mut failed = Vec::new();
+        for batch in data.chunks(100) {
+            let reply = account
+                .session
+                .call("POST", &path, Some(&json!({"AlbumData": batch})))
+                .await?;
+            failed.extend(failures(
+                &reply,
+                batch.iter().filter_map(|row| row["LinkID"].as_str()),
+            )?);
+        }
+        Ok(failed)
+    }
+
+    /// Takes photos out of album `id`; they stay in the timeline.
+    pub async fn remove_from_album(
+        &self,
+        session: &mut Session,
+        id: &str,
+        ids: &[String],
+    ) -> Result<Vec<Value>> {
+        let path = format!("{}/{}/remove-multiple", self.albums_path(), component(id));
+        let mut failed = Vec::new();
+        for batch in ids.chunks(100) {
+            let reply = session
+                .call("POST", &path, Some(&json!({"LinkIDs": batch})))
+                .await?;
+            failed.extend(failures(&reply, batch.iter().map(String::as_str))?);
+        }
+        Ok(failed)
+    }
+
+    /// Deletes album `id`; its photos stay in the timeline.
+    pub async fn delete_album(&self, session: &mut Session, id: &str) -> Result<()> {
+        let path = format!("{}/{}", self.albums_path(), component(id));
+        session.call("DELETE", &path, None).await?;
+        Ok(())
+    }
+
+    /// Renames album `id`.
+    pub async fn rename_album(&self, account: &mut Account, id: &str, name: &str) -> Result<()> {
+        let entries = self.details(&mut account.session, &[id.to_owned()]).await?;
+        let link: Link = value(&entries.get(id).ok_or(STALE)?["Link"])?;
+        let root = self.root();
+        let original = match &link.name_hash {
+            Some(hash) => hash.clone(),
+            None => name_hash(root, &link.name(&root.key)?)?,
+        };
+        let signer = account.primary();
+        let (encrypted, hash) = encrypted_name(root, &signer.key, name)?;
+        let body = json!({"Link": {"Name": encrypted, "Hash": hash, "OriginalHash": original,
+            "NameSignatureEmail": signer.email}});
+        let path = format!("{}/{}", self.albums_path(), component(id));
+        account
+            .session
+            .call("PUT", &path, Some(&body))
+            .await
+            .map_err(name_error)?;
         Ok(())
     }
 
@@ -783,6 +1004,24 @@ impl Drive {
         account.session.call("DELETE", &path, None).await?;
         Ok(())
     }
+}
+
+/// The rows of a batch reply (`Responses`) that did not succeed.
+fn failures<'a>(reply: &Value, ids: impl Iterator<Item = &'a str>) -> Result<Vec<Value>> {
+    let rows = array(reply, "Responses")?;
+    let mut failed = Vec::new();
+    for id in ids {
+        let row = rows
+            .iter()
+            .find(|row| row["LinkID"].as_str() == Some(id))
+            .ok_or(DATA)?;
+        let code = row["Response"]["Code"].as_u64().ok_or(DATA)?;
+        if code != 1000 {
+            let error = name_error(Error::Api { status: 200, code });
+            failed.push(json!({"id": id, "error": error.to_string()}));
+        }
+    }
+    Ok(failed)
 }
 
 fn parents(entries: &HashMap<String, Value>) -> Vec<String> {

@@ -22,10 +22,10 @@ test("Photos and Computers in Chromium", { timeout: 240_000 }, async t => {
   await page.locator(".photo-tile img").first().waitFor();
   await instance.shot(page, "timeline");
 
-  await page.getByRole("button", { name: "Favorites", exact: true }).click();
+  await page.locator(".toolbar").getByRole("button", { name: "Favorites", exact: true }).click();
   await page.getByRole("button", { name: "Open sunrise.bmp" }).waitFor();
   assert.equal(await page.locator(".photo-tile").count(), 1);
-  await page.getByRole("button", { name: "All photos", exact: true }).click();
+  await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
   await page.getByRole("button", { name: "Add harbour.bmp to favorites" }).click();
   await page.getByRole("button", { name: "Remove harbour.bmp from favorites" }).waitFor();
 
@@ -41,9 +41,37 @@ test("Photos and Computers in Chromium", { timeout: 240_000 }, async t => {
 
   // Favourites persist on the server.
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await page.getByRole("button", { name: "Favorites", exact: true }).click();
+  await page.locator(".toolbar").getByRole("button", { name: "Favorites", exact: true }).click();
   await page.getByRole("button", { name: "Open harbour.bmp" }).waitFor();
   assert.equal(await page.locator(".photo-tile").count(), 2);
+
+  // Albums: make one from a selection, add more from the picker, remove one.
+  await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Select sunrise.bmp" }).click();
+  await page.getByRole("checkbox", { name: "Select meadow.bmp" }).click();
+  await page.getByText("2 selected").waitFor();
+  await page.getByRole("button", { name: "Add to album" }).click();
+  await page.getByRole("menuitem", { name: "New album…" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Holidays");
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByText("2 photos added.").waitFor();
+  await page.locator(".toolbar").getByRole("button", { name: "Albums", exact: true }).click();
+  await page.getByRole("button", { name: /^Holidays/ }).click();
+  await page.locator("#page-title").getByText("Holidays").waitFor();
+  await page.locator(".photo-tile").nth(1).waitFor();
+  assert.equal(await page.locator(".photo-tile").count(), 2);
+  await page.getByRole("button", { name: "Add photos" }).click();
+  await page.getByRole("checkbox", { name: "harbour.bmp" }).click();
+  await page.getByRole("button", { name: "Add photos" }).last().click();
+  await page.getByText("1 photo added to “Holidays”.").waitFor();
+  await page.locator(".photo-tile").nth(2).waitFor();
+  await page.getByRole("checkbox", { name: "Select meadow.bmp" }).click();
+  await page.getByRole("button", { name: "Remove from album" }).click();
+  await page.getByText("1 photo removed from the album.").waitFor();
+  await page.waitForFunction(() => document.querySelectorAll(".photo-tile").length === 2);
+  await instance.shot(page, "album");
+  await page.getByRole("button", { name: "Albums" }).first().click();
+  await page.getByText("2 photos", { exact: true }).waitFor();
 
   await page.locator('.nav-item[data-route="computers"]').click();
   await page.getByRole("button", { name: /Studio desktop/ }).click();

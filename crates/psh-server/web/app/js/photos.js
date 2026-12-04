@@ -1,10 +1,13 @@
-// Photos: the Photos library as a timeline grouped by month, with
-// favourites. Photos come from the phone apps and Proton-compatible
+// Photos: the Photos library as a timeline grouped by month, favourites,
+// and albums. Photos come from the phone apps and Proton-compatible
 // clients; this view reads them through the worker's Photos drive.
+//
+// Routes: `#/photos`, `#/photos/favorites`, `#/photos/albums` and
+// `#/photos/albums/{id}`.
 
 import { h, $, announce } from "./dom.js";
 import { icon } from "./icons.js";
-import { toast, errorText } from "./ui.js";
+import { toast, errorText, promptName, confirmAction, openMenu, modal } from "./ui.js";
 import { openPreview, fileIcon } from "./preview.js";
 
 const month = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
@@ -13,67 +16,127 @@ export class Photos {
   constructor(app) {
     this.app = app;
     this.call = (command, payload = {}, options) => app.call(command, { ...payload, space: "photos" }, options);
-    this.listing = null;
-    this.thumbs = new Map();
-    this.onlyFavorites = false;
+    this.reset();
   }
 
   reset() {
-    for (const url of this.thumbs.values()) URL.revokeObjectURL(url);
-    this.thumbs.clear();
-    this.listing = null;
+    for (const url of this.thumbs?.values() ?? []) URL.revokeObjectURL(url);
+    this.thumbs = new Map();
+    this.timeline = null;
+    this.albums = null;
+    this.selected = new Set();
   }
 
-  async render() {
+  /// Renders the route `parts` (what follows `#/photos/`).
+  async render(parts = []) {
+    const [tab = "all", album] = parts;
+    const place = tab === "albums" && album ? `album:${album}` : tab;
+    if (place !== this.place) this.selected.clear();
+    this.place = place;
     const main = $("#main");
-    document.title = `Photos · ${this.app.instanceName}`;
     const body = h("div", { class: "explorer-scroll photos-body" },
       h("div", { class: "loading-state" }, h("div", { class: "spinner" }), h("span", { text: "Loading photos…" })));
-    const filter = h("div", { class: "segmented", role: "group", "aria-label": "Show" },
-      this.filterButton("All photos", false), this.filterButton("Favorites", true));
-    main.replaceChildren(
-      h("div", { class: "view-header" },
-        h("div", { class: "view-title" }, h("h1", { id: "page-title", tabIndex: -1, text: "Photos" })),
-        h("div", { class: "view-tools" },
-          h("button", { type: "button", class: "btn icon-only ghost", "aria-label": "Refresh", title: "Refresh", onclick: () => { this.listing = null; this.render(); } }, icon("refresh")))),
-      h("div", { class: "toolbar" }, filter, h("span", { class: "spacer" }), this.count = h("span", { class: "muted small", "aria-live": "polite" })),
-      body);
-    try {
-      this.listing ??= await this.call("timeline");
-    } catch (error) {
-      body.replaceChildren(emptyState("alert", "Could not load photos", errorText(error),
-        h("button", { type: "button", class: "btn secondary", text: "Try again", onclick: () => this.render() })));
-      return;
+    this.body = body;
+    const refresh = () => { this.timeline = null; this.albums = null; this.render(parts); };
+    const tools = h("div", { class: "view-tools" },
+      h("button", { type: "button", class: "btn icon-only ghost", "aria-label": "Refresh", title: "Refresh", onclick: refresh }, icon("refresh")));
+    let title = "Photos";
+    let heading = h("h1", { id: "page-title", tabIndex: -1, text: title });
+    if (album) {
+      heading = h("nav", { class: "breadcrumbs", "aria-label": "Album path" },
+        h("button", { type: "button", class: "crumb", text: "Albums", onclick: () => this.app.navigate("#/photos/albums") }),
+        h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })),
+        this.albumTitle = h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Album" }));
+    } else if (tab === "albums") {
+      tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.createAlbum() }, icon("plus"), h("span", { text: "New album" })));
     }
-    this.draw(body);
+    this.toolbar = h("div", { class: "toolbar" });
+    main.replaceChildren(
+      h("div", { class: "view-header" }, h("div", { class: "view-title" }, heading), tools),
+      this.toolbar,
+      body);
+    document.title = `${title} · ${this.app.instanceName}`;
+    this.tab = tab;
+    try {
+      if (album) {
+        this.current = await this.call("album", { id: album });
+        this.albumTitle.textContent = this.current.title;
+        document.title = `${this.current.title} · ${this.app.instanceName}`;
+        this.drawPhotos();
+      } else if (tab === "albums") {
+        this.albums ??= (await this.call("albums")).items;
+        this.drawAlbums();
+      } else {
+        this.timeline ??= await this.call("timeline");
+        this.current = this.timeline;
+        this.drawPhotos();
+      }
+    } catch (error) {
+      this.toolbar.replaceChildren(this.tabs());
+      body.replaceChildren(emptyState("alert", "Could not load photos", errorText(error),
+        h("button", { type: "button", class: "btn secondary", text: "Try again", onclick: refresh })));
+    }
   }
 
-  filterButton(label, favorites) {
-    return h("button", { type: "button", "aria-pressed": String(this.onlyFavorites === favorites), text: label,
-      onclick: () => { this.onlyFavorites = favorites; this.render(); } });
+  get inAlbum() {
+    return this.place.startsWith("album:");
+  }
+
+  tabs() {
+    const tab = (label, route, name) => h("button", { type: "button", "aria-pressed": String(this.tab === name && !this.inAlbum), text: label,
+      onclick: () => this.app.navigate(route) });
+    return h("div", { class: "segmented", role: "group", "aria-label": "Show" },
+      tab("All photos", "#/photos", "all"), tab("Favorites", "#/photos/favorites", "favorites"), tab("Albums", "#/photos/albums", "albums"));
   }
 
   get items() {
-    const items = this.listing?.items ?? [];
-    return this.onlyFavorites ? items.filter(item => item.favorite) : items;
+    const items = this.current?.items ?? [];
+    return this.tab === "favorites" ? items.filter(item => item.favorite) : items;
   }
 
-  draw(body) {
+  // ---- Photos grid -----------------------------------------------------
+
+  drawToolbar() {
     const items = this.items;
-    this.count.textContent = items.length === 1 ? "1 photo" : `${items.length} photos`;
-    if (!items.length) {
-      body.replaceChildren(this.onlyFavorites
-        ? emptyState("star", "No favorites yet", "Open a photo and mark it as a favorite to find it here.")
-        : emptyState("image", "No photos yet", "Photos backed up from the Proton Photos apps and compatible clients show up here, newest first."));
+    const selection = items.filter(item => this.selected.has(item.id));
+    if (selection.length) {
+      const actions = [
+        h("button", { type: "button", class: "btn ghost small", "aria-label": "Clear selection", onclick: () => { this.selected.clear(); this.drawPhotos(); } }, icon("x")),
+        h("strong", { class: "selection-count", text: `${selection.length} selected` }),
+        h("span", { class: "spacer" }),
+        h("button", { type: "button", class: "btn secondary small", onclick: event => this.addToAlbumMenu(event.currentTarget, selection) }, icon("plus"), h("span", { text: "Add to album" })),
+      ];
+      if (this.inAlbum) {
+        actions.push(h("button", { type: "button", class: "btn secondary small", onclick: () => this.removeFromAlbum(selection) }, icon("x"), h("span", { text: "Remove from album" })));
+      }
+      this.toolbar.className = "toolbar selection-bar";
+      this.toolbar.replaceChildren(...actions);
       return;
     }
-    const groups = new Map();
-    for (const item of items) {
-      const key = month.format(new Date((item.captured || item.modified || 0) * 1000));
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(item);
+    this.toolbar.className = "toolbar";
+    const count = h("span", { class: "muted small", "aria-live": "polite", text: items.length === 1 ? "1 photo" : `${items.length} photos` });
+    if (this.inAlbum) {
+      this.toolbar.replaceChildren(
+        h("button", { type: "button", class: "btn secondary small", onclick: () => this.pickPhotos() }, icon("plus"), h("span", { text: "Add photos" })),
+        h("button", { type: "button", class: "btn ghost small", "aria-label": "Album actions", onclick: event => this.albumMenu(event.currentTarget, { id: this.current.id, name: this.current.title }) }, icon("more")),
+        h("span", { class: "spacer" }), count);
+    } else {
+      this.toolbar.replaceChildren(this.tabs(), h("span", { class: "spacer" }), count);
     }
-    body.replaceChildren(...[...groups].map(([label, photos]) => h("section", { class: "photo-group", "aria-label": label },
+  }
+
+  drawPhotos() {
+    this.drawToolbar();
+    const items = this.items;
+    if (!items.length) {
+      this.body.replaceChildren(this.inAlbum
+        ? emptyState("image", "This album is empty", "Add photos from your library to this album.")
+        : this.tab === "favorites"
+          ? emptyState("star", "No favorites yet", "Open a photo and mark it as a favorite to find it here.")
+          : emptyState("image", "No photos yet", "Photos backed up from the Proton Photos apps and compatible clients show up here, newest first."));
+      return;
+    }
+    this.body.replaceChildren(...groups(items).map(([label, photos]) => h("section", { class: "photo-group", "aria-label": label },
       h("h2", { class: "section-label", text: label }),
       h("ul", { class: "photo-grid" }, photos.map(item => this.tile(item, items))))));
     this.loadThumbnails(items);
@@ -82,13 +145,25 @@ export class Photos {
   tile(item, items) {
     const name = item.name ?? "Encrypted photo";
     const image = this.thumbs.get(item.id);
-    const tile = h("li", { class: "photo-tile", dataset: { id: item.id } },
-      h("button", { type: "button", class: "photo-open", "aria-label": `Open ${name}`, title: name, onclick: () => this.open(item, items) },
-        image ? h("img", { src: image, alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "photo-placeholder" }, fileIcon(item, 28))),
+    const selected = this.selected.has(item.id);
+    return h("li", { class: `photo-tile${selected ? " selected" : ""}`, dataset: { id: item.id } },
+      h("button", { type: "button", class: "photo-open", "aria-label": `Open ${name}`, title: name,
+        onclick: event => (this.selected.size || event.ctrlKey || event.metaKey) ? this.toggleSelected(item) : this.open(item, items) },
+        image ? h("img", { src: image, alt: "", decoding: "async" }) : h("span", { class: "photo-placeholder" }, fileIcon(item, 28))),
+      h("button", { type: "button", class: "photo-select", role: "checkbox", "aria-checked": String(selected), "aria-label": `Select ${name}`,
+        onclick: () => this.toggleSelected(item) }, icon("check", { size: 14 })),
       h("button", { type: "button", class: `photo-favorite${item.favorite ? " on" : ""}`, "aria-pressed": String(Boolean(item.favorite)),
         "aria-label": item.favorite ? `Remove ${name} from favorites` : `Add ${name} to favorites`,
         onclick: () => this.toggleFavorite(item) }, icon("star", { size: 16 })));
-    return tile;
+  }
+
+  toggleSelected(item) {
+    if (this.selected.has(item.id)) this.selected.delete(item.id);
+    else this.selected.add(item.id);
+    const scroll = this.body.scrollTop;
+    this.drawPhotos();
+    this.body.scrollTop = scroll;
+    this.body.querySelector(`.photo-tile[data-id="${CSS.escape(item.id)}"] .photo-select`)?.focus();
   }
 
   async loadThumbnails(items) {
@@ -99,8 +174,9 @@ export class Photos {
         for (const [id, bytes] of await this.call("thumbnails", { ids: batch })) {
           const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
           this.thumbs.set(id, url);
-          const slot = document.querySelector(`.photo-tile[data-id="${CSS.escape(id)}"] .photo-open`);
-          if (slot) slot.replaceChildren(h("img", { src: url, alt: "", decoding: "async" }));
+          for (const slot of document.querySelectorAll(`[data-id="${CSS.escape(id)}"] .photo-open, [data-cover="${CSS.escape(id)}"]`)) {
+            slot.replaceChildren(h("img", { src: url, alt: "", decoding: "async" }));
+          }
         }
       } catch {
         // Tiles keep their icons.
@@ -113,12 +189,15 @@ export class Photos {
     openPreview(this.call, item, {
       items,
       actions: target => [
-        h("button", { type: "button", class: `btn secondary${target.favorite ? " active" : ""}`, "aria-pressed": String(Boolean(target.favorite)),
+        h("button", { type: "button", class: "btn secondary", "aria-pressed": String(Boolean(target.favorite)),
           onclick: async event => {
+            const button = event.currentTarget;
             await this.toggleFavorite(target);
-            event.currentTarget.setAttribute("aria-pressed", String(Boolean(target.favorite)));
-            event.currentTarget.querySelector("span").textContent = target.favorite ? "Favorite" : "Add to favorites";
+            button.setAttribute("aria-pressed", String(Boolean(target.favorite)));
+            button.querySelector("span").textContent = target.favorite ? "Favorite" : "Add to favorites";
           } }, icon("star"), h("span", { text: target.favorite ? "Favorite" : "Add to favorites" })),
+        h("button", { type: "button", class: "btn secondary", onclick: event => this.addToAlbumMenu(event.currentTarget, [target]) },
+          icon("plus"), h("span", { text: "Add to album" })),
       ],
     });
   }
@@ -131,17 +210,199 @@ export class Photos {
       toast(errorText(error), { kind: "error" });
       return;
     }
-    item.favorite = favorite;
+    // The timeline and an open album may hold separate copies.
+    for (const copy of [item, ...[this.timeline, this.current].flatMap(list => list?.items.filter(other => other.id === item.id) ?? [])]) {
+      copy.favorite = favorite;
+    }
     announce(favorite ? "Added to favorites." : "Removed from favorites.");
     const button = document.querySelector(`.photo-tile[data-id="${CSS.escape(item.id)}"] .photo-favorite`);
     if (button) {
+      const name = item.name ?? "Encrypted photo";
       button.classList.toggle("on", favorite);
       button.setAttribute("aria-pressed", String(favorite));
-      const name = item.name ?? "Encrypted photo";
       button.setAttribute("aria-label", favorite ? `Remove ${name} from favorites` : `Add ${name} to favorites`);
     }
-    if (this.onlyFavorites && !favorite) this.draw($(".photos-body"));
+    if (this.tab === "favorites" && !favorite && !document.querySelector("dialog.preview")) this.drawPhotos();
   }
+
+  // ---- Albums ----------------------------------------------------------
+
+  drawAlbums() {
+    this.drawToolbarAlbums();
+    const albums = this.albums;
+    if (!albums.length) {
+      this.body.replaceChildren(emptyState("image", "No albums yet", "Group photos into albums. Albums share photos with the timeline and take no extra space.",
+        h("button", { type: "button", class: "btn primary", onclick: () => this.createAlbum() }, icon("plus"), h("span", { text: "New album" }))));
+      return;
+    }
+    this.body.replaceChildren(h("ul", { class: "album-grid" }, albums.map(album => {
+      const name = album.name ?? "Encrypted album";
+      const cover = album.cover && this.thumbs.get(album.cover);
+      return h("li", { class: "album-card" },
+        h("button", { type: "button", class: "album-open", onclick: () => this.app.navigate(`#/photos/albums/${encodeURIComponent(album.id)}`) },
+          h("span", { class: "album-cover", dataset: album.cover ? { cover: album.cover } : {} },
+            cover ? h("img", { src: cover, alt: "", decoding: "async" }) : icon("image", { size: 32 })),
+          h("span", { class: "album-text" },
+            h("strong", { text: name }),
+            h("span", { text: album.count === 1 ? "1 photo" : `${album.count ?? 0} photos` }))),
+        h("button", { type: "button", class: "btn icon-only ghost album-more", "aria-label": `Actions for ${name}`,
+          onclick: event => this.albumMenu(event.currentTarget, album) }, icon("more")));
+    })));
+    const covers = albums.filter(album => album.cover && !this.thumbs.has(album.cover)).map(album => ({ id: album.cover, thumbnail: true }));
+    if (covers.length) this.coverThumbnails(covers);
+  }
+
+  drawToolbarAlbums() {
+    this.toolbar.className = "toolbar";
+    this.toolbar.replaceChildren(this.tabs(), h("span", { class: "spacer" }),
+      h("span", { class: "muted small", text: this.albums.length === 1 ? "1 album" : `${this.albums.length} albums` }));
+  }
+
+  /// Album covers are photos the worker may not have listed yet.
+  async coverThumbnails(covers) {
+    if (!this.timeline) {
+      try { this.timeline = await this.call("timeline"); } catch { return; }
+    }
+    this.loadThumbnails(covers);
+  }
+
+  albumMenu(anchor, album) {
+    const name = album.name ?? "Encrypted album";
+    openMenu(anchor, [
+      { label: "Rename", icon: "pencil", run: () => this.renameAlbum(album) },
+      "-",
+      { label: "Delete album", icon: "trash", danger: true, run: () => this.deleteAlbum(album) },
+    ], { label: `Actions for ${name}` });
+  }
+
+  async createAlbum() {
+    const id = await promptName({
+      title: "New album", submit: "Create",
+      action: async name => (await this.call("albumCreate", { name })).id,
+    });
+    if (!id) return null;
+    this.albums = null;
+    toast("Album created.", { kind: "success" });
+    return id;
+  }
+
+  async renameAlbum(album) {
+    const done = await promptName({
+      title: "Rename album", value: album.name ?? "", submit: "Rename",
+      action: async name => { await this.call("albumRename", { id: album.id, name }); return true; },
+    });
+    if (!done) return;
+    this.albums = null;
+    toast("Album renamed.", { kind: "success" });
+    await this.render(location.hash.split("/").slice(2).map(decodeURIComponent));
+  }
+
+  async deleteAlbum(album) {
+    const ok = await confirmAction({
+      title: `Delete “${album.name ?? "this album"}”?`,
+      message: "The album goes away. Its photos stay in your library.",
+      submit: "Delete album",
+      action: async () => { await this.call("albumDelete", { id: album.id }); return true; },
+    });
+    if (!ok) return;
+    this.albums = null;
+    toast("Album deleted.", { kind: "success" });
+    if (this.inAlbum) this.app.navigate("#/photos/albums");
+    else await this.render(["albums"]);
+  }
+
+  async addToAlbumMenu(anchor, photos) {
+    let albums;
+    try {
+      albums = this.albums ??= (await this.call("albums")).items;
+    } catch (error) {
+      toast(errorText(error), { kind: "error" });
+      return;
+    }
+    const here = this.inAlbum ? this.current.id : null;
+    openMenu(anchor, [
+      ...albums.filter(album => album.id !== here).map(album => ({ label: album.name ?? "Encrypted album", icon: "image", run: () => this.addTo(album.id, album.name, photos) })),
+      ...(albums.length ? ["-"] : []),
+      { label: "New album…", icon: "plus", run: async () => {
+        const id = await this.createAlbum();
+        if (id) await this.addTo(id, null, photos);
+      } },
+    ], { label: "Add to album", align: "start" });
+  }
+
+  async addTo(album, name, photos) {
+    try {
+      const { failed } = await this.call("albumAdd", { id: album, photos: photos.map(item => item.id) });
+      this.albums = null;
+      const added = photos.length - failed.length;
+      if (failed.length && !added) toast(failed[0].error, { kind: "error" });
+      else toast(`${added === 1 ? "1 photo" : `${added} photos`} added${name ? ` to “${name}”` : ""}.${failed.length ? ` ${failed.length} could not be added.` : ""}`, { kind: "success" });
+      this.selected.clear();
+      if (this.place === `album:${album}` || !document.querySelector("dialog.preview")) await this.render(location.hash.split("/").slice(2).map(decodeURIComponent));
+    } catch (error) {
+      toast(errorText(error), { kind: "error" });
+    }
+  }
+
+  async removeFromAlbum(photos) {
+    try {
+      const { failed } = await this.call("albumRemove", { id: this.current.id, photos: photos.map(item => item.id) });
+      this.albums = null;
+      const removed = photos.length - failed.length;
+      toast(`${removed === 1 ? "1 photo" : `${removed} photos`} removed from the album.`, { kind: failed.length ? "error" : "success" });
+      this.selected.clear();
+      await this.render(["albums", this.current.id]);
+    } catch (error) {
+      toast(errorText(error), { kind: "error" });
+    }
+  }
+
+  /// Picks photos from the library to add to the open album.
+  async pickPhotos() {
+    let timeline;
+    try {
+      timeline = this.timeline ??= await this.call("timeline");
+    } catch (error) {
+      toast(errorText(error), { kind: "error" });
+      return;
+    }
+    const inAlbum = new Set(this.current.items.map(item => item.id));
+    const candidates = timeline.items.filter(item => !inAlbum.has(item.id));
+    const chosen = new Set();
+    const count = h("p", { class: "muted small", "aria-live": "polite", text: "No photos selected" });
+    const grid = h("ul", { class: "photo-grid picker-grid" }, candidates.map(item => {
+      const name = item.name ?? "Encrypted photo";
+      const image = this.thumbs.get(item.id);
+      return h("li", { class: "photo-tile", dataset: { id: item.id } },
+        h("button", { type: "button", class: "photo-open", role: "checkbox", "aria-checked": "false", "aria-label": name, title: name,
+          onclick: event => {
+            const button = event.currentTarget;
+            if (chosen.has(item.id)) chosen.delete(item.id); else chosen.add(item.id);
+            button.setAttribute("aria-checked", String(chosen.has(item.id)));
+            button.closest(".photo-tile").classList.toggle("selected", chosen.has(item.id));
+            count.textContent = chosen.size ? `${chosen.size} selected` : "No photos selected";
+          } },
+          image ? h("img", { src: image, alt: "", decoding: "async" }) : h("span", { class: "photo-placeholder" }, fileIcon(item, 24))));
+    }));
+    const album = this.current;
+    const picked = await modal({
+      title: `Add to “${album.title}”`, size: "wide", submit: "Add photos",
+      content: candidates.length ? [count, grid] : [h("p", { text: "Every photo in your library is already in this album." })],
+      action: () => candidates.filter(item => chosen.has(item.id)),
+      onOpen: () => this.loadThumbnails(candidates),
+    });
+    if (picked?.length) await this.addTo(album.id, album.title, picked);
+  }
+}
+
+function groups(items) {
+  const byMonth = new Map();
+  for (const item of items) {
+    const key = month.format(new Date((item.captured || item.modified || 0) * 1000));
+    if (!byMonth.has(key)) byMonth.set(key, []);
+    byMonth.get(key).push(item);
+  }
+  return [...byMonth];
 }
 
 function emptyState(name, title, text, ...extra) {
