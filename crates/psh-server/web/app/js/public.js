@@ -82,7 +82,10 @@ function render() {
         onkeydown: event => { if (event.key === "Enter") open(item, files); },
         onclick: event => { if (!event.target.closest("button") && (event.pointerType === "touch" || item.folder)) open(item, files); } },
       h("td", {}),
-      h("td", {}, h("div", { class: "name-cell" }, fileIcon(item, 18), h("span", { class: "name-text", text: name, title: name }))),
+      h("td", {}, h("div", { class: "name-cell" }, fileIcon(item, 18),
+        h("div", { class: "name-stack" }, h("span", { class: "name-text", text: name, title: name }),
+          // Shown on phones, where the date and size columns are hidden.
+          h("span", { class: "name-meta", "aria-hidden": "true", text: [when(item.modified), item.folder ? null : bytes(item.size)].filter(Boolean).join(" · ") })))),
       h("td", { class: "cell-modified", text: when(item.modified), title: dateTime(item.modified) }),
       h("td", { class: "cell-size", text: item.folder ? "—" : bytes(item.size) }),
       h("td", { class: "row-actions" }, listing.editable && item.name
