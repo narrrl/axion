@@ -197,6 +197,11 @@ export class Explorer {
         h("button", { type: "button", class: "btn secondary", onclick: () => this.app.createFolder() }, icon("folder-plus"), h("span", { class: "label-optional", text: "New folder" })),
         h("button", { type: "button", class: "btn primary", onclick: () => this.app.pickFiles() }, icon("upload"), h("span", { class: "label-optional", text: "Upload" })));
     }
+    if (this.mode === "trash" && this.listing?.items.length) {
+      tools.append(
+        h("button", { type: "button", class: "btn secondary", onclick: () => this.restore(this.listing.items) }, icon("restore"), h("span", { text: "Restore all" })),
+        h("button", { type: "button", class: "btn secondary danger-text", onclick: () => this.emptyTrash() }, icon("trash"), h("span", { text: "Empty trash" })));
+    }
     header.append(title, tools);
     return header;
   }
@@ -223,10 +228,6 @@ export class Explorer {
     }
     if (this.mode === "trash" && this.listing?.items.length && this.app.trashRetentionDays) {
       bar.append(h("span", { class: "muted small retention-note", text: `Deleted for good after ${this.app.trashRetentionDays} days` }));
-    }
-    if (this.mode === "trash" && this.listing?.items.length) {
-      bar.append(h("button", { type: "button", class: "btn ghost", onclick: () => this.restore(this.listing.items) }, icon("restore"), h("span", { class: "label-optional", text: "Restore all" })));
-      bar.append(h("button", { type: "button", class: "btn danger-text", onclick: () => this.emptyTrash() }, icon("trash"), h("span", { text: "Empty trash" })));
     }
     if (this.mode === "files" || this.mode === "trash") {
       bar.append(h("button", { type: "button", class: "btn ghost", "aria-haspopup": "menu", onclick: event => this.sortMenu(event.currentTarget) },

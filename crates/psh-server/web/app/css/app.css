@@ -433,6 +433,8 @@ html:has(dialog.preview[open]) { overscroll-behavior-x: none; }
   .settings-section { padding: var(--space-4); }
   .search-hint { display: none; }
   .toolbar .label-optional { display: none; }
+  /* The filter takes its own row; the count and view buttons share the next. */
+  .toolbar .filter { order: -1; flex-basis: 100%; width: auto; }
 }
 
 @media (max-width: 560px) {
