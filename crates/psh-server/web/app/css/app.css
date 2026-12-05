@@ -30,7 +30,7 @@
   background: radial-gradient(circle, rgb(255 255 255 / 0.08), rgb(255 255 255 / 0.01) 65%);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
 }
-.auth-orbit img { width: 62%; height: auto; filter: drop-shadow(0 24px 40px rgb(0 0 0 / 0.35)); }
+.auth-orbit img { width: 54%; height: auto; filter: drop-shadow(0 24px 40px rgb(0 0 0 / 0.35)); }
 .auth-tagline { max-width: 28ch; font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.35; color: #fff; }
 .auth-points { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); font-size: var(--text-sm); position: relative; z-index: 1; }
 .auth-points li { display: flex; align-items: center; gap: var(--space-2); }
@@ -40,7 +40,7 @@
 .auth-inner > h1 { margin-top: var(--space-4); }
 .auth-inner > #auth-description { margin-top: calc(-1 * var(--space-4)); }
 .auth-mobile-brand { display: none; }
-.auth-footer { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.auth-footer { display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-sm); }
 .lock-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); flex: none; }
 .code-input { font: var(--weight-semibold) var(--text-xl)/1 var(--font-mono) !important; letter-spacing: 0.3em; text-align: center; }
 .strength { height: 4px; border-radius: var(--radius-full); background: var(--surface-active); overflow: hidden; }
@@ -58,7 +58,8 @@
   padding: var(--space-4) var(--space-3); min-height: 0; overflow-y: auto;
   background: var(--bg);
 }
-.sidebar-top { display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-2) 0; min-height: 44px; }
+/* Same height as the top bar, so the brand lines up with the search field. */
+.sidebar-top { display: flex; align-items: center; justify-content: space-between; height: var(--topbar-height); margin-top: calc(-1 * var(--space-4)); padding: 0 var(--space-2); flex: none; }
 .sidebar-close { display: none; }
 .new-button { justify-content: flex-start; min-height: 44px; padding: 0 var(--space-4); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); margin: var(--space-2) var(--space-1) 0; }
 .nav { display: grid; gap: 2px; }
