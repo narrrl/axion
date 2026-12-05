@@ -277,7 +277,7 @@ class App {
       link.replaceChildren(icon(name), h("span", { text: label }));
     }
     $("#new-button").replaceChildren(icon("plus"), h("span", { text: "New" }));
-    $("#new-button").onclick = event => openMenu(event.currentTarget, this.newMenuItems(), { label: "New", align: "start" });
+    $("#new-button").onclick = event => openMenu(event.currentTarget, this.newMenuItems(), { label: "New", align: "start", matchWidth: true });
     $("#menu-button").replaceChildren(icon("menu"));
     $("#sidebar-close").replaceChildren(icon("x"));
     $(".search-icon").replaceChildren(icon("search"));
@@ -290,7 +290,7 @@ class App {
       if (this.route.name === "settings") renderSettings(this);
     };
     $("#account-button").onclick = event => openMenu(event.currentTarget, [
-      { label: this.profile?.displayName ?? "", icon: "user", disabled: true, run: () => {} },
+      { heading: this.profile?.displayName || this.profile?.username || "", detail: this.profile?.email },
       "-",
       { label: "Settings", icon: "settings", run: () => this.navigate("#/settings") },
       { label: "Sign out", icon: "logout", run: () => this.signOut() },

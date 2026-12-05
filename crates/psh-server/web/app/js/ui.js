@@ -138,14 +138,18 @@ export function confirmAction({ title, message, submit, danger = true, action })
 let openMenuState;
 
 /// Opens a menu of `items` at `anchor` (an element) or at `{x, y}`.
-/// Items: `{ label, icon, run, danger, disabled, hint }` or `"-"`.
-export function openMenu(anchor, items, { label = "Actions", align = "end" } = {}) {
+/// Items: `{ label, icon, run, danger, disabled, hint }`, `"-"`, or
+/// `{ heading, detail }` for a line of text that is not an action.
+/// `matchWidth` makes the menu at least as wide as an element anchor.
+export function openMenu(anchor, items, { label = "Actions", align = "end", matchWidth = false } = {}) {
   closeMenu();
   const opener = anchor instanceof Element ? anchor : document.activeElement;
   const buttons = [];
   const menu = h("div", { class: "menu", role: "menu", "aria-label": label },
     items.filter(Boolean).map(item => {
       if (item === "-") return h("div", { class: "menu-separator", role: "separator" });
+      if (item.heading != null) return h("div", { class: "menu-heading", role: "presentation" },
+        h("strong", { text: item.heading }), item.detail ? h("span", { text: item.detail }) : null);
       const entry = h("button", {
         type: "button", class: `menu-item${item.danger ? " danger" : ""}`, role: "menuitem",
         tabIndex: -1, disabled: item.disabled,
@@ -158,9 +162,10 @@ export function openMenu(anchor, items, { label = "Actions", align = "end" } = {
       buttons.push(entry);
       return entry;
     }));
-  document.body.append(menu);
   const rect = anchor instanceof Element ? anchor.getBoundingClientRect()
     : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+  if (matchWidth && anchor instanceof Element) menu.style.minWidth = `${rect.width}px`;
+  document.body.append(menu);
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
   let left = align === "end" && anchor instanceof Element ? rect.right - width : rect.left;
