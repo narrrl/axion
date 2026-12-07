@@ -143,8 +143,8 @@ class App {
       return true;
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
-    this.watchKey = null;
-    this.watchedPhotos = false;
+      this.watchKey = null;
+      this.watchedPhotos = false;
       this.profile = null;
       this.authStep("login");
       return false;
@@ -733,11 +733,16 @@ class App {
     const sealed = !this.inviteToken && location.pathname !== "/signup" && sessionStorage.getItem(SESSION_KEY);
     if (sealed) $("#auth-description").textContent = "Restoring your session…";
     this.launchWorker().then(async () => {
-      if (sealed && await this.resume(sealed)) return;
+      const resumed = sealed && await this.resume(sealed);
+      delete document.documentElement.dataset.resuming;
+      if (resumed) return;
       $("#login-button").disabled = false;
       if (this.inviteToken || location.pathname === "/signup") return this.startSignup();
       focusIfIdle($("#username"));
-    }).catch(error => this.authError(errorText(error)));
+    }).catch(error => {
+      delete document.documentElement.dataset.resuming;
+      this.authError(errorText(error));
+    });
   }
 }
 
