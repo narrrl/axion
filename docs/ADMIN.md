@@ -10,7 +10,8 @@ listen = "127.0.0.1:9464"
 dashboard = true
 ```
 
-Open `http://127.0.0.1:9464/admin/` in your browser. The dashboard listens
+Open `http://127.0.0.1:9464/admin/` in your browser; the listener's root
+redirects there. The dashboard listens
 on loopback and accepts only loopback Host values. For a remote native
 deployment, forward the port over SSH with
 `ssh -N -L 9464:127.0.0.1:9464 host`.

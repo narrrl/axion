@@ -17,7 +17,7 @@ use std::{net::IpAddr, time::Instant};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use psh_api::{Faults, Metrics, metrics::Traffic};
@@ -117,7 +117,9 @@ pub(crate) fn routes(mut dashboard: Dashboard, mount: Mount) -> Router {
         Mount::Local => operator,
         Mount::Public => operator.merge(monitoring.clone()),
     }
-    .layer(middleware::from_fn_with_state(
+    // `route_layer`, not `layer`: an unknown path must answer 404, not ask
+    // for the token.
+    .route_layer(middleware::from_fn_with_state(
         dashboard.clone(),
         require_token,
     ));
@@ -137,8 +139,13 @@ pub(crate) fn routes(mut dashboard: Dashboard, mount: Mount) -> Router {
             ),
         );
     let router = match mount {
-        Mount::Local => router.merge(monitoring),
-        Mount::Public => router,
+        // The listener serves nothing else at its root: send people who
+        // open `http://127.0.0.1:9464` to the dashboard.
+        Mount::Local => router
+            .merge(monitoring)
+            .route("/", get(|| async { Redirect::to("/admin/") }))
+            .route("/admin", get(|| async { Redirect::to("/admin/") })),
+        Mount::Public => router.route("/admin", get(|| async { Redirect::to("/admin/") })),
     }
     .merge(gated);
     match mount {

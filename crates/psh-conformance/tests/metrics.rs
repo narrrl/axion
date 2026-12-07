@@ -237,6 +237,12 @@ async fn dashboard_account_actions_need_the_operator_token() {
         send(addr, "GET", "/admin/accounts", None, None).await.0,
         401
     );
+    // The root sends people to the page, which asks for the token; an
+    // unknown path is not mistaken for a gated one.
+    let root = fetch(addr, "127.0.0.1:9464", "/").await;
+    assert!(root.starts_with("HTTP/1.1 303"), "{root}");
+    assert!(root.contains("location: /admin/"), "{root}");
+    assert_eq!(send(addr, "GET", "/nowhere", None, None).await.0, 404);
     assert_eq!(
         send(addr, "GET", "/admin/accounts", Some("guess"), None)
             .await
