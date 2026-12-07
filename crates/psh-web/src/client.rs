@@ -746,6 +746,7 @@ impl Client {
                 };
                 let summary = json!({
                     "name": download.name, "size": download.size(), "blocks": download.blocks(),
+                    "plainSize": download.plain_size(),
                 });
                 let id = self.jobs.add(Job::Download(Box::new(download)));
                 let mut summary = summary;

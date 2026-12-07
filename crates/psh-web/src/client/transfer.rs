@@ -549,6 +549,17 @@ impl Download {
         self.revision["Size"].as_u64().unwrap_or(0)
     }
 
+    /// The plaintext size the uploader recorded in the revision's
+    /// extended attributes, if any. A claim, not a checked fact: readers
+    /// compare it with the decrypted blocks. `size` is the stored,
+    /// encrypted size.
+    pub fn plain_size(&self) -> Option<u64> {
+        let xattr = self.revision["XAttr"].as_str()?;
+        let attributes: Value =
+            serde_json::from_slice(&self.key.decrypt_armored_message(xattr).ok()?).ok()?;
+        attributes["Common"]["Size"].as_u64()
+    }
+
     pub fn blocks(&self) -> usize {
         self.blocks.len()
     }
@@ -619,7 +630,7 @@ pub(super) async fn prepare(
             }
             revision_metadata = json!({
                 "ManifestSignature": revision["ManifestSignature"], "SignatureEmail": revision["SignatureEmail"],
-                "Size": revision["Size"],
+                "Size": revision["Size"], "XAttr": revision["XAttr"],
             });
             revision["Size"].as_u64().ok_or(DATA)?;
         }

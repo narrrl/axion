@@ -154,18 +154,25 @@ case the page asks for the password.
 Double-click a file, or press Enter, in Drive or on a public link to open
 its preview. The arrow keys move to the previous or next file.
 Raster images, PDFs and text open after download. Text previews show up to
-1 MiB. Audio and video use native browser controls. Supported WebM and
-fragmented MP4 files can play while downloading. Other playable formats open
-after the full transfer. Owner-signed public media also waits for the full
-transfer. PDF pages render locally with PDF.js and include page navigation and a text view. The item’s
+1 MiB. Audio and video use native browser controls and play while they
+download. A service worker (`web/app/sw.js`, scope `/`) serves the element
+a same-origin URL, `/web/media/<random id>`, with HTTP range requests; the
+page (`js/media.js`) answers each range by decrypting only the blocks that
+cover it, so an MP4 whose index sits at the end starts after two blocks and
+seeking skips what lies between. The worker holds no keys and relays bytes
+only to the page that registered the id. Without a service worker, WebM and
+fragmented MP4 stream through Media Source Extensions and other formats
+open after the full transfer. Owner-signed public media waits for the full
+transfer either way. PDF pages render locally with PDF.js and include page navigation and a text view. The item’s
 Download action is always available.
 
 To run the Chromium streaming regression test, build the debug server and
 web assets, make the Playwright Node package and ffmpeg available locally,
 and run `node --test scripts/test-web-stream.cjs`. Set `CHROMIUM` to use an
 installed Chromium executable. The test provisions a disposable instance
-on loopback and exercises manifest rejection, block corruption, grant
-renewal and playback with the final block held back.
+on loopback and exercises range-served MP4 playback, manifest rejection,
+block corruption, grant renewal and playback with the final block held
+back.
 
 ## Downloads
 

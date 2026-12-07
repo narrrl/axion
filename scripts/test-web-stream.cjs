@@ -6,7 +6,7 @@ const { execFileSync, spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { createInterface } = require("node:readline");
-const { mkdtemp, rm, stat } = require("node:fs/promises");
+const { mkdtemp, readFile, rm, stat } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
@@ -14,6 +14,9 @@ const { chromium } = require("playwright");
 test("Drive previews, file operations and dashboard unlock in Chromium", { timeout: 240_000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), "psh-web-stream-"));
   const file = path.join(directory, "stream.webm");
+  // A plain MP4 with its index after the media data, as most cameras and
+  // recorders write it: it plays through range requests, not MSE.
+  const clip = path.join(directory, "clip.mp4");
   const password = randomUUID();
   const env = {
     PATH: process.env.PATH,
@@ -36,6 +39,9 @@ test("Drive previews, file operations and dashboard unlock in Chromium", { timeo
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x480:r=24",
     "-t", "25", "-c:v", "libvpx-vp9", "-b:v", "3M", "-speed", "8", "-threads", "4", file]);
   assert.ok((await stat(file)).size > 4 * 1024 * 1024);
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x480:r=24",
+    "-t", "20", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "5M", "-pix_fmt", "yuv420p", clip]);
+  assert.ok((await stat(clip)).size > 8 * 1024 * 1024);
   execFileSync("target/debug/psh", ["user", "create", "preview", "--password-stdin"], {
     env, input: password + "\n",
   });
@@ -71,6 +77,26 @@ test("Drive previews, file operations and dashboard unlock in Chromium", { timeo
   const open = row("stream.webm");
   await open.waitFor();
   await settled();
+
+  await page.locator("#file-input").setInputFiles(clip);
+  await row("clip.mp4").waitFor();
+  await settled();
+  await row("clip.mp4").dblclick();
+  await page.waitForFunction(() => document.querySelector("dialog.preview video")?.readyState >= 2);
+  // Its index sits in the last block: playback started without reading
+  // the blocks between. Ranges come back byte for byte.
+  const original = await readFile(clip);
+  for (const [start, end] of [[0, 99], [4194000, 4194700], [original.length - 5000, original.length - 1]]) {
+    const served = await page.locator("dialog.preview video").evaluate(async (video, [start, end]) => {
+      const response = await fetch(video.src, { headers: { range: `bytes=${start}-${end}` } });
+      return { src: video.src, status: response.status, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) };
+    }, [start, end]);
+    assert.match(served.src, /\/web\/media\//);
+    assert.equal(served.status, 206);
+    assert.deepEqual(Buffer.from(served.bytes), original.subarray(start, end + 1));
+  }
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.preview").waitFor({ state: "detached" });
 
   // Use Chromium itself to produce a real two-page PDF. Disable reliance on
   // its built-in PDF viewer by asserting on the application's rendered canvas.

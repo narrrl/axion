@@ -475,3 +475,22 @@ literal data, then the signature. File content blocks carry only literal
 data, with the signature kept apart. A client that expects a bare literal
 packet in every block fails to show SDK-made thumbnails; skip the one-pass
 header (the manifest hash already covers the block) or verify the signature.
+
+### A revision's Size is the encrypted size
+
+`Revision.Size` (and a listing's `TotalEncryptedSize`) count stored,
+encrypted bytes: block ciphertext plus per-block overhead. A reader that
+maps byte ranges onto blocks needs the plaintext size, which only the
+encrypted extended attributes carry (`XAttr` → `Common.Size`), or which
+follows from the block sizes: every block but the last holds the uploader's
+block size (4 MiB in the SDK and the web app). The web app takes the XAttr
+size and checks it against each decrypted block, so a wrong claim fails
+playback instead of serving misplaced bytes.
+
+### Most MP4 files cannot stream through Media Source Extensions
+
+MSE accepts only fragmented MP4. Cameras, phones and screen recorders write
+plain MP4, usually with the `moov` index after the media data. Playing
+those while downloading needs range requests: a service worker that serves
+a same-origin URL and decrypts the blocks for each requested range works in
+Chromium, Firefox and Safari, and makes seeking cheap as well.

@@ -18,7 +18,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const CSP: &str = concat!(
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; ",
-    "img-src 'self' blob:; media-src blob:; connect-src 'self'; worker-src 'self'; ",
+    "img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; ",
     "manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 );
 
@@ -91,6 +91,7 @@ pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
         get(move |headers: HeaderMap| async move { app.serve(name, &headers) })
     };
     let files = app.clone();
+    let sw = app.clone();
     router
         .route("/", get(|| async { Redirect::temporary("/web/") }))
         .route("/web", get(|| async { Redirect::temporary("/web/") }))
@@ -104,6 +105,18 @@ pub(crate) fn routes(assets: Assets, modulus_signer: Option<&str>) -> Router {
             "/web/{*path}",
             get(move |Path(path): Path<String>, headers: HeaderMap| async move {
                 files.serve(&path, &headers)
+            }),
+        )
+        // The media service worker controls the whole origin, so public
+        // link pages (`/urls/…`) stream too.
+        .route(
+            "/web/sw.js",
+            get(move |headers: HeaderMap| async move {
+                let mut response = sw.serve("sw.js", &headers);
+                response
+                    .headers_mut()
+                    .insert("service-worker-allowed", HeaderValue::from_static("/"));
+                response
             }),
         )
         .route(

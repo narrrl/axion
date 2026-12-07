@@ -1,10 +1,13 @@
 // File previews: images, text, PDF (through PDF.js), audio and video.
-// WebM and fragmented MP4 play while they download.
+// Audio and video play through range requests (media.js and sw.js) where a
+// service worker runs; otherwise WebM and fragmented MP4 play while they
+// download, and other files after it.
 
 import { h, trapFocus } from "./dom.js";
 import { icon } from "./icons.js";
 import { kindOf, previewType, bytes } from "./format.js";
 import { save, chooseDestination } from "./worker-client.js";
+import { openRangeMedia } from "./media.js";
 
 export function fileIcon(item, size = 20) {
   const kind = kindOf(item);
@@ -216,9 +219,11 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
     let channel = new MessageChannel();
     let url;
     let media;
+    let rangedMedia = null;
     session = {
       stop() {
         controller.abort("Closed.");
+        rangedMedia?.close();
         channel.port1.postMessage("cancel");
         channel.port1.close();
         if (media) {
@@ -264,8 +269,33 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
         media.onerror = () => { status.textContent = "Playback unavailable. Use Download to open this file."; };
         content.append(media);
       }
-      const progressive = media && window.MediaSource && /\/(mp4|webm)$/.test(type);
       let streamed = false;
+      if (media) {
+        // Range requests through the service worker: plays any layout,
+        // seeks without reading what lies before.
+        const ranged = await openRangeMedia(call, { id: target.id }, type, setProgress).catch(() => null);
+        signal.throwIfAborted();
+        if (ranged) {
+          rangedMedia = ranged;
+          const playable = await new Promise(resolve => {
+            media.addEventListener("loadedmetadata", () => resolve(true), { once: true, signal });
+            media.addEventListener("error", () => resolve(false), { once: true, signal });
+            media.src = ranged.url;
+          });
+          signal.throwIfAborted();
+          if (playable) streamed = true;
+          else {
+            const failure = ranged.failure;
+            ranged.close();
+            rangedMedia = null;
+            if (failure) throw failure;
+            media.removeAttribute("src");
+            media.load();
+            status.textContent = "";
+          }
+        }
+      }
+      const progressive = !streamed && media && window.MediaSource && /\/(mp4|webm)$/.test(type);
       if (progressive) {
         streamed = await playStream(call, target, media, type, signal, channel, setProgress);
         signal.throwIfAborted();
