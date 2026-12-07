@@ -84,7 +84,7 @@
   --focus-ring: 0 0 0 3px light-dark(rgb(180 0 85 / 0.32), rgb(255 92 170 / 0.45));
 
   --kind-folder: var(--primary);
-  --kind-image: light-dark(#1f9a62, #4fd093);
+  --kind-image: light-dark(#a3249c, #ec84e2);
   --kind-video: light-dark(#d4500d, #ff9a5c);
   --kind-audio: light-dark(#c0266a, #ff7cb4);
   --kind-pdf: light-dark(#d32f2f, #ff7b7b);

@@ -261,7 +261,8 @@ export class Explorer {
     const bar = h("div", { class: "toolbar selection-bar", role: "toolbar", "aria-label": "Selection" });
     bar.append(
       h("button", { type: "button", class: "btn icon-only ghost", "aria-label": "Clear selection", onclick: () => this.clearSelection() }, icon("x")),
-      h("span", { class: "selection-count", text: `${selection.length} selected` }));
+      h("span", { class: "selection-count" },
+        h("span", { text: String(selection.length) }), h("span", { class: "label-optional", text: " selected" })));
     for (const action of this.actionsFor(selection, { toolbar: true })) {
       if (action === "-") continue;
       bar.append(h("button", { type: "button", class: `btn ghost${action.danger ? " danger-text" : ""}`, onclick: action.run, title: action.label },
