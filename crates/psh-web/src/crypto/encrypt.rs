@@ -391,7 +391,7 @@ pub(crate) fn encrypt_and_sign(
 /// (signing) key. Mirrors C# `PgpPrivateKey.Sign` / `SignDetached`.
 pub(crate) fn sign_detached(signer: &PrivateKey, data: &[u8]) -> Result<String, CryptoError> {
     let mut rng = rand_08::thread_rng();
-    let key = &signer.key().primary_key;
+    let key = &signer.signing_key().primary_key;
     let pw = signer.password();
 
     let mut config = SignatureConfig::from_key(&mut rng, key, SignatureType::Binary)
@@ -439,7 +439,7 @@ pub(crate) fn sign_detached_binary_with_context(
     context: &str,
 ) -> Result<Vec<u8>, CryptoError> {
     let mut rng = rand_08::thread_rng();
-    let key = &signer.key().primary_key;
+    let key = &signer.signing_key().primary_key;
     let pw = signer.password();
 
     let mut config = SignatureConfig::from_key(&mut rng, key, SignatureType::Binary)
@@ -498,7 +498,7 @@ impl RecipientOp for EncryptSignOp<'_> {
         }
         if let Some(signer) = self.signer {
             builder.sign(
-                &signer.key().primary_key,
+                &signer.signing_key().primary_key,
                 signer.password(),
                 HashAlgorithm::Sha256,
             );

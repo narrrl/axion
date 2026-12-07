@@ -6,6 +6,8 @@
 //! time (see [`PrivateKey::from_armored`]) so that each later operation does not
 //! re-run the key's S2K derivation.
 
+use std::sync::{Arc, OnceLock};
+
 use pgp::composed::{Deserializable, DetachedSignature, SignedSecretKey};
 use pgp::types::Password;
 use zeroize::Zeroizing;
@@ -21,7 +23,10 @@ use super::messages;
 /// [`PrivateKey::from_armored`]); decrypted material ignores the password.
 #[derive(Clone)]
 pub struct PrivateKey {
+    /// Subkeys decrypted; the primary may still be locked (see `signing`).
     key: SignedSecretKey,
+    /// The key with its primary decrypted too, made on first signature.
+    signing: Arc<OnceLock<SignedSecretKey>>,
     passphrase: Zeroizing<Vec<u8>>,
 }
 
@@ -29,6 +34,7 @@ impl PrivateKey {
     pub(super) fn from_generated(key: SignedSecretKey) -> Self {
         Self {
             key,
+            signing: Arc::default(),
             passphrase: Zeroizing::new(Vec::new()),
         }
     }
@@ -51,25 +57,28 @@ impl PrivateKey {
         let (mut key, _headers) = SignedSecretKey::from_string(armored)
             .map_err(|e| CryptoError::Parse(format!("secret key: {e}")))?;
 
-        // Decrypting the primary key doubles as the passphrase check the C#
-        // `Unlock` does: a wrong passphrase cannot decrypt the secret params.
-        // (A key whose material is already plain is left alone and accepted, as
-        // an `unlock` check would have been.)
+        // Each S2K derivation costs a long hash loop (about 0.3 s in the
+        // browser), and every node key opened while browsing pays it. Reading
+        // needs only the encryption subkeys, so the primary (signing) key is
+        // decrypted on its first signature instead. Decrypting a subkey is
+        // also the passphrase check the C# `Unlock` does: a wrong passphrase
+        // cannot decrypt the secret params. A key without subkeys, or whose
+        // subkeys all resist, falls back to decrypting the primary now.
+        // (Material that is already plain is left alone and accepted.)
         let password = password_from_bytes(passphrase);
-        key.primary_key
-            .remove_password(&password)
-            .map_err(|e| CryptoError::Unlock(e.to_string()))?;
-
-        // Subkeys are locked with the same passphrase, so this normally succeeds
-        // for all of them. A subkey that resists is left locked rather than
-        // failing the whole key: it still works via `password()` (just at full
-        // S2K cost per use), and the primary may be all the caller needs.
+        let mut unlocked_subkey = false;
         for subkey in &mut key.secret_subkeys {
-            let _ = subkey.key.remove_password(&password);
+            unlocked_subkey |= subkey.key.remove_password(&password).is_ok();
+        }
+        if !unlocked_subkey {
+            key.primary_key
+                .remove_password(&password)
+                .map_err(|e| CryptoError::Unlock(e.to_string()))?;
         }
 
         Ok(Self {
             key,
+            signing: Arc::default(),
             passphrase: Zeroizing::new(passphrase.to_vec()),
         })
     }
@@ -141,6 +150,17 @@ impl PrivateKey {
 
     pub(crate) fn key(&self) -> &SignedSecretKey {
         &self.key
+    }
+
+    /// The key with its primary decrypted, for signing. The first call pays
+    /// the primary's S2K; a failure leaves it locked, so rPGP retries with
+    /// the passphrase and reports the error at the signature.
+    pub(crate) fn signing_key(&self) -> &SignedSecretKey {
+        self.signing.get_or_init(|| {
+            let mut key = self.key.clone();
+            let _ = key.primary_key.remove_password(&self.password());
+            key
+        })
     }
 
     pub(crate) fn password(&self) -> Password {

@@ -494,3 +494,15 @@ plain MP4, usually with the `moov` index after the media data. Playing
 those while downloading needs range requests: a service worker that serves
 a same-origin URL and decrypts the blocks for each requested range works in
 Chromium, Firefox and Safari, and makes seeking cheap as well.
+
+## OpenPGP key unlocking dominates browser start-up (2026-12-07)
+
+Every locked key costs an iterated S2K: rPGP's default count (224) hashes
+16 MiB with SHA-256, about 0.25 to 0.5 s in the WebAssembly client, and a
+key with a subkey has two locked packets. A reload unlocked the user key
+and address key (four S2K runs, about 1 s), then the root share and node
+key (four more) before the first listing: about 2.8 s from reload to files.
+Reading needs only the encryption subkeys, so `PrivateKey::from_armored`
+now leaves the primary locked until the first signature, and content keys
+try subkeys before the primary. Reload to listed files fell to about 1.1 s.
+The rest could go by keeping unlocked account keys in the sealed session.

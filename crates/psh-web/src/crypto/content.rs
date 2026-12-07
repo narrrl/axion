@@ -193,7 +193,7 @@ impl ContentKey {
         let mut builder = MessageBuilder::from_bytes(bytes::Bytes::new(), data.to_vec());
         builder.sign_text();
         builder.sign(
-            &signer.key().primary_key,
+            &signer.signing_key().primary_key,
             signer.password(),
             HashAlgorithm::Sha256,
         );
@@ -430,28 +430,24 @@ impl PrivateKey {
         };
 
         // `decrypt_session_key` returns `Result<Result<_>>`: outer = passphrase
-        // fit, inner = the decryption result. Try the primary key, then any
-        // encryption subkeys (Proton node keys may carry one).
+        // fit, inner = the decryption result.
         let pw = self.password();
         let key = self.key();
 
         // pgp 0.20: `DecryptionKey::decrypt` is implemented on the packet secret
         // (sub)keys (`SecretKey` / `SecretSubkey`), not on `SignedSecretKey`, so
         // reach through `primary_key` and each subkey's `.key`.
-        let mut last_err: CryptoError;
-        match key.primary_key.decrypt(&pw, values, esk_type) {
-            Ok(Ok(session_key)) => return Ok(ContentKey { session_key }),
-            Ok(Err(e)) | Err(e) => last_err = CryptoError::Decrypt(format!("content key: {e}")),
-        }
+        // Subkeys first: they are decrypted already, while a locked primary
+        // would pay a full S2K just to find it cannot decrypt.
         for subkey in &key.secret_subkeys {
-            match subkey.key.decrypt(&pw, values, esk_type) {
-                Ok(Ok(session_key)) => return Ok(ContentKey { session_key }),
-                Ok(Err(e)) | Err(e) => {
-                    last_err = CryptoError::Decrypt(format!("content key (subkey): {e}"))
-                }
+            if let Ok(Ok(session_key)) = subkey.key.decrypt(&pw, values, esk_type) {
+                return Ok(ContentKey { session_key });
             }
         }
-        Err(last_err)
+        match key.primary_key.decrypt(&pw, values, esk_type) {
+            Ok(Ok(session_key)) => Ok(ContentKey { session_key }),
+            Ok(Err(e)) | Err(e) => Err(CryptoError::Decrypt(format!("content key: {e}"))),
+        }
     }
 }
 
