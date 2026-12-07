@@ -606,8 +606,20 @@ export class Explorer {
     openPreview(this.call, item, {
       items: files,
       actions: target => this.space === "mine"
-        ? [h("button", { type: "button", class: "btn secondary", onclick: () => linkDialog(this, target) }, icon("link"), h("span", { text: "Share" }))]
+        ? [h("button", { type: "button", class: "btn secondary", "aria-label": "Share", onclick: () => linkDialog(this, target) }, icon("link"), h("span", { text: "Share" }))]
         : [],
+      // Plugin editors save through the same upload as a dropped file
+      // with the same name: a new version of the file.
+      saveFile: this.writable && this.mode === "files"
+        ? async (target, file) => {
+          await this.call("upload", { file, name: target.name, replace: target.id });
+          // List again before reporting success: downloads read the
+          // current version from the listing, and the user may reopen
+          // the file right away.
+          await this.refresh();
+          this.app.refreshAccount();
+        }
+        : undefined,
     });
   }
 

@@ -27,6 +27,27 @@ pub struct Config {
     pub trash: TrashConfig,
     pub jobs: JobsConfig,
     pub backup: BackupConfig,
+    pub plugins: PluginsConfig,
+}
+
+/// Where plugins come from (docs/PLUGINS.md).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PluginsConfig {
+    /// Offer the project's official repository besides the added ones.
+    pub official: bool,
+    /// Where the official repository lives. Its key is built into psh.
+    pub official_url: String,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            official: true,
+            official_url: "https://git.narl.io/nvrl/axion-official-plugins/raw/branch/main/dist/"
+                .into(),
+        }
+    }
 }
 
 /// How long the trash keeps items. The dashboard can override it.

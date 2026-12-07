@@ -174,6 +174,29 @@ on loopback and exercises range-served MP4 playback, manifest rejection,
 block corruption, grant renewal and playback with the final block held
 back.
 
+## Plugins
+
+Web plugins (docs/PLUGINS.md) come from `/web/plugins.json`, which lists
+what the operator enabled; each user can turn one off in Settings, where
+plugin colour themes are picked too (`js/plugins.js`). A file whose
+extension or type a plugin previews opens in an
+`<iframe sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox">`:
+the page runs at an opaque origin, so it reaches neither the session nor
+the keys, and its CSP allows no requests beyond its own files. The app
+waits for the page's `{axion: 1, type: "ready"}` and answers once with
+the decrypted bytes, and sends the colours again when the theme changes.
+Themes are stylesheets the server checked to set only custom properties.
+
+A previewer with `edits = true` may save. Where the user may change the
+file (My files, or a share they can edit), `open` carries `editable:
+true`; the page reports unsaved work with `changed`, which enables the
+preview's Save button and makes closing or moving to another file ask
+first. Save asks the page for its bytes (`save-request`); the page answers
+with `save`, also on its own for Ctrl+S. The app uploads them as a new
+revision of the same file (the `replace` path of an upload), lists the
+folder again so the worker reads the new revision, and answers `saved` or
+`save-failed`. One save runs at a time, up to 64 MiB.
+
 ## Downloads
 
 The worker decrypts one 4 MiB block at a time and hands it to a sink, so a

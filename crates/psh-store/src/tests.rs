@@ -459,3 +459,54 @@ async fn settings_are_set_and_cleared_together() {
         [("name".to_owned(), "Theirs".to_owned())]
     );
 }
+
+#[tokio::test]
+async fn plugins_and_repositories_round_trip() {
+    use psh_domain::model::plugins::{InstalledPlugin, PluginRepository};
+    use psh_domain::ports::PluginStore;
+    let store = store().await;
+    let repository = PluginRepository {
+        url: "https://plugins.example/".into(),
+        public_key: "key".into(),
+        added_at: UnixTime(5),
+    };
+    store.put_plugin_repository(&repository).await.unwrap();
+    store
+        .put_plugin_repository(&PluginRepository {
+            public_key: "rotated".into(),
+            ..repository.clone()
+        })
+        .await
+        .unwrap();
+    let listed = store.plugin_repositories().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].public_key, "rotated");
+    assert_eq!(listed[0].added_at, UnixTime(5));
+
+    let mut plugin = InstalledPlugin {
+        id: "markdown".into(),
+        version: "0.1.0".into(),
+        repository: repository.url.clone(),
+        enabled: true,
+        manifest: "{}".into(),
+        permissions: "[]".into(),
+        config: "{}".into(),
+        installed_at: UnixTime(7),
+    };
+    store.put_plugin(&plugin).await.unwrap();
+    plugin.version = "0.2.0".into();
+    plugin.enabled = false;
+    store.put_plugin(&plugin).await.unwrap();
+    assert_eq!(store.plugins().await.unwrap(), [plugin]);
+
+    store.delete_plugin("markdown").await.unwrap();
+    assert!(matches!(
+        store.delete_plugin("markdown").await,
+        Err(Error::NotFound(_))
+    ));
+    store
+        .delete_plugin_repository(&repository.url)
+        .await
+        .unwrap();
+    assert!(store.plugin_repositories().await.unwrap().is_empty());
+}

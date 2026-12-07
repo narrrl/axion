@@ -1,0 +1,197 @@
+// Web plugins (docs/PLUGINS.md). The operator installs and enables them
+// with `psh plugin`; each user can turn them off in Settings. A plugin's
+// page runs in an iframe sandboxed to an opaque origin: it gets a file's
+// bytes only when the user opens that file with it, and never the
+// session, the keys or the app's storage.
+
+const OFF_KEY = "psh.plugins.off";
+const THEME_KEY = "psh.plugins.theme";
+const TOKENS = ["--bg", "--surface", "--surface-raised", "--surface-sunken", "--surface-hover", "--text", "--text-muted",
+  "--text-faint", "--border", "--border-strong", "--primary", "--on-primary", "--primary-soft", "--danger", "--success",
+  "--font", "--font-mono", "--radius-md", "--radius-lg"];
+
+let plugins = null;
+
+/// The plugins the operator enabled, fetched once per page.
+export function installedPlugins() {
+  plugins ??= fetch("/web/plugins.json", { cache: "no-store", credentials: "omit" })
+    .then(response => response.ok ? response.json() : { plugins: [] })
+    .then(list => Array.isArray(list.plugins) ? list.plugins : [])
+    .catch(() => []);
+  return plugins;
+}
+
+function turnedOff() {
+  try { return new Set(JSON.parse(localStorage.getItem(OFF_KEY) ?? "[]")); } catch { return new Set(); }
+}
+
+export function pluginOn(id) {
+  return !turnedOff().has(id);
+}
+
+export function setPluginOn(id, on) {
+  const off = turnedOff();
+  if (on) off.delete(id); else off.add(id);
+  localStorage.setItem(OFF_KEY, JSON.stringify([...off]));
+}
+
+/// The first plugin turned on that previews `item`, by extension or type.
+export async function previewerFor(item, type) {
+  const dot = item.name.lastIndexOf(".");
+  const extension = dot > 0 ? item.name.slice(dot + 1).toLowerCase() : "";
+  for (const plugin of await installedPlugins()) {
+    if (!plugin.entry || !pluginOn(plugin.id)) continue;
+    const match = (plugin.previewers ?? []).find(previewer =>
+      (extension && previewer.extensions?.includes(extension)) || (type && previewer.mime?.includes(type)));
+    if (match) return { ...plugin, edits: match.edits === true };
+  }
+  return null;
+}
+
+/// The app's colours, so a plugin page can match them.
+function theme() {
+  const style = getComputedStyle(document.documentElement);
+  const colors = Object.fromEntries(TOKENS.map(name => [name, style.getPropertyValue(name).trim()]));
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const chosen = document.documentElement.dataset.theme;
+  return { scheme: chosen === "dark" || (!chosen && dark) ? "dark" : "light", tokens: colors };
+}
+
+/// The most a plugin page may hand back to be saved.
+const SAVE_LIMIT = 64 * 1024 * 1024;
+
+/// Shows `blob` with `plugin` in `container`. Resolves with a handle once
+/// the page took the file; rejects if it reports an error or does not
+/// start in time.
+///
+/// With `editable`, the page may send changes back: it reports unsaved
+/// work with `changed`, and the app saves what it sends with `save` as a
+/// new version through `host.save(bytes)`, one at a time. The handle's
+/// `requestSave()` asks the page for its current bytes (the app's Save
+/// button); `dirty` says whether the page reported unsaved changes.
+export function framePlugin(plugin, file, blob, container, signal, host = {}) {
+  const editable = Boolean(host.editable && host.save);
+  const frame = document.createElement("iframe");
+  frame.className = "plugin-frame";
+  frame.title = `${file.name} in ${plugin.name}`;
+  // Popups let links open in a new tab, outside the sandbox and without
+  // an opener; the frame itself stays at an opaque origin.
+  frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.src = plugin.entry;
+  const post = (message, transfer) => frame.contentWindow?.postMessage({ axion: 1, ...message }, "*", transfer);
+  const handle = {
+    frame,
+    dirty: false,
+    saving: false,
+    requestSave() {
+      if (editable && !handle.saving) post({ type: "save-request" });
+    },
+  };
+  const setDirty = dirty => {
+    handle.dirty = dirty;
+    host.onDirty?.(dirty);
+  };
+  const store = async data => {
+    if (!editable || handle.saving) return;
+    if (!(data instanceof ArrayBuffer) || data.byteLength > SAVE_LIMIT) {
+      post({ type: "save-failed", message: "The file is too large to save here." });
+      return;
+    }
+    handle.saving = true;
+    host.onSaving?.(true);
+    try {
+      await host.save(data);
+      if (signal.aborted) return;
+      setDirty(false);
+      post({ type: "saved" });
+    } catch (error) {
+      if (!signal.aborted) post({ type: "save-failed", message: String(error?.message ?? error) });
+    } finally {
+      handle.saving = false;
+      host.onSaving?.(false);
+    }
+  };
+  return new Promise((resolve, reject) => {
+    let sent = false;
+    const timer = setTimeout(() => finish(new Error(`${plugin.name} did not start.`)), 15_000);
+    const finish = error => {
+      clearTimeout(timer);
+      if (error) { removeEventListener("message", onMessage); reject(error); }
+      else resolve(handle);
+    };
+    const onMessage = async event => {
+      if (event.source !== frame.contentWindow || event.data?.axion !== 1) return;
+      const message = event.data;
+      if (message.type === "ready" && !sent) {
+        // Only the first ready gets the file: a page that navigated
+        // away and back does not get it again.
+        sent = true;
+        const data = await blob.arrayBuffer();
+        post({ type: "open", file: { name: file.name, type: file.type, size: blob.size }, data, theme: theme(), editable }, [data]);
+        finish();
+      } else if (message.type === "error") {
+        finish(new Error(String(message.message ?? `${plugin.name} could not show this file.`)));
+      } else if (message.type === "changed" && sent && editable) {
+        setDirty(Boolean(message.dirty));
+      } else if (message.type === "save" && sent) {
+        store(message.data);
+      }
+    };
+    addEventListener("message", onMessage);
+    // The page follows the app when the user or the system switches
+    // between light and dark, or picks another plugin theme.
+    const dark = matchMedia("(prefers-color-scheme: dark)");
+    const retheme = () => {
+      if (!sent) return;
+      const send = () => requestAnimationFrame(() => post({ type: "theme", theme: theme() }));
+      // A plugin theme's colours apply once its stylesheet has loaded.
+      const link = document.querySelector("link[data-plugin-theme]");
+      if (link && !link.sheet) link.addEventListener("load", send, { once: true });
+      else send();
+    };
+    const observer = new MutationObserver(retheme);
+    observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+    observer.observe(document.head, { childList: true });
+    dark.addEventListener("change", retheme);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      removeEventListener("message", onMessage);
+      observer.disconnect();
+      dark.removeEventListener("change", retheme);
+    }, { once: true });
+    container.append(frame);
+  });
+}
+
+// ---- Themes ------------------------------------------------------------
+
+/// Every theme the enabled plugins offer, as { id, plugin, name, css }.
+export async function pluginThemes() {
+  const themes = [];
+  for (const plugin of await installedPlugins()) {
+    if (!pluginOn(plugin.id)) continue;
+    for (const theme of plugin.themes ?? []) {
+      themes.push({ id: `${plugin.id}/${theme.name}`, plugin: plugin.name, name: theme.name, css: theme.css });
+    }
+  }
+  return themes;
+}
+
+export function chosenTheme() {
+  return localStorage.getItem(THEME_KEY);
+}
+
+/// Applies a plugin theme by ID, or none with null.
+export async function applyPluginTheme(id) {
+  if (id) localStorage.setItem(THEME_KEY, id); else localStorage.removeItem(THEME_KEY);
+  document.querySelector("link[data-plugin-theme]")?.remove();
+  if (!id) return;
+  const theme = (await pluginThemes()).find(candidate => candidate.id === id);
+  if (!theme || chosenTheme() !== id) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = theme.css;
+  link.dataset.pluginTheme = id;
+  document.head.append(link);
+}

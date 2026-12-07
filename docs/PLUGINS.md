@@ -1,9 +1,14 @@
-# Plugins (design, not built yet)
+# Plugins
 
 Plugins add features to an instance without forking it. Operators install
 them from **repositories**: an official one run by the project, and any
-others they choose to trust. This document is the design to agree on
-before any code.
+others they choose to trust.
+
+**Status.** Web plugins work: repositories, signing, the CLI, serving,
+previewers, editors that save new revisions, and themes (build order
+steps 1 and 2). Server halves (WASM)
+are designed below but not built; a package with one is refused. The
+official repository is `nvrl/axion-official-plugins`.
 
 ## The constraint that shapes everything
 
@@ -21,7 +26,8 @@ has decrypted the file. A plugin can therefore have two halves:
 
 ## Package
 
-A plugin is one `.tar.zst` archive:
+A plugin is one `.tar.gz` archive, `<id>-<version>.tar.gz`, made with
+`psh plugin pack <folder>`. It holds plain files and folders only:
 
 ```
 axion-plugin.toml
@@ -46,6 +52,7 @@ entry = "web/index.html"
 [[web.previewers]]
 mime = ["text/markdown"]
 extensions = ["md", "markdown"]
+edits = true                 # the page may save new revisions
 [[web.themes]]
 name = "Nord"
 css = "web/nord.css"
@@ -57,16 +64,20 @@ required = ["topic"]
 ```
 
 The server refuses a package whose `api` it does not support, so a
-plugin never runs against host functions that changed under it.
+plugin never runs against host functions that changed under it. It also
+refuses paths outside the package, links, entries named twice, more than
+32 MiB, and theme stylesheets that load anything (`url(`, `@import`,
+`@font-face`, `image-set(`, backslash escapes). `psh plugin pack` makes the
+same checks.
 
 ## Repositories
 
 A repository is a static HTTPS directory:
 
 ```
-index.json        every plugin and version, with sha256, size, api, permissions
-index.json.sig    Ed25519 signature of index.json
-ntfy-notify-0.1.0.tar.zst
+index.json        every plugin version: its manifest, file, sha256 and size
+index.json.sig    Ed25519 signature of index.json, base64
+ntfy-notify-0.1.0.tar.gz
 ...
 ```
 
@@ -75,9 +86,14 @@ ntfy-notify-0.1.0.tar.zst
   `psh plugin repo add <url> --key <base64 public key>`.
 - A package installs only when the index signature checks out against
   the repository's key and the package's SHA-256 matches the index.
-- `psh plugin sign <dir>` builds `index.json` from the packages in a
-  directory and signs it, for repository maintainers. The secret key
-  stays with the maintainer, never on the instance.
+- `psh plugin keygen <file>` makes a key pair; `psh plugin sign <dir>
+  --key <file>` builds `index.json` from the packages in a directory and
+  signs it. The secret key stays with the maintainer, never on the
+  instance.
+- A repository may also be a local folder (an absolute path or
+  `file://`), which the tests use.
+- `[plugins] official = false` hides the official repository;
+  `official_url` moves it.
 - Any static host works: Gitea/GitHub pages, S3, a plain web server.
 
 ## Operator flow
@@ -87,16 +103,24 @@ The CLI and the dashboard (`/admin/#/plugins`) call one service.
 ```
 psh plugin repo add|list|remove
 psh plugin search [text]
-psh plugin install <id> [--version v]   shows the permissions, asks to confirm
+psh plugin install <id> [--version v] [--yes]   shows what it asks for, asks to confirm
+psh plugin install --file <package>             unsigned, for plugin authors
 psh plugin update [<id>]
 psh plugin enable|disable|remove <id>
-psh plugin config <id> [--set key=value]
+psh plugin list
+psh plugin config <id> [--set key=value]        (not built yet)
 ```
 
-- Files are unpacked to `<data_dir>/plugins/<id>/<version>/`.
+The dashboard page is not built yet.
+
+- Files are unpacked to `<data_dir>/plugins/<id>/<version>/`, through a
+  staging folder, so a failed install leaves nothing behind.
 - A `plugins` table records id, version, repository, enabled, the
-  permissions granted and the config (JSON). `plugin_kv` holds each
-  plugin's own storage. Both get a migration for SQLite and PostgreSQL.
+  manifest, the permissions granted and the config (JSON);
+  `plugin_repositories` the added repositories and their keys. `plugin_kv`
+  (each plugin's own storage) comes with the server half.
+- An update keeps the plugin's enabled state and settings and deletes the
+  old version's files.
 - An update that asks for new permissions waits for the operator to
   grant them; until then the old version keeps running.
 - `psh diagnose` and the dashboard list installed plugins and versions.
@@ -143,20 +167,52 @@ Rules:
 
 ## Web half
 
-- `psh` serves a plugin's `web/` at `/web/plugins/<id>/<version>/` with a
-  strict CSP.
-- The app loads it in an iframe with `sandbox="allow-scripts"`, so it
-  runs at an opaque origin: no cookies, no storage of the app, no access
-  to tokens or keys.
-- The app and the plugin talk over `postMessage` with a small typed API:
-  `open(file)` hands over the decrypted bytes and metadata;
-  `saveRevision(bytes)` asks the app to encrypt and upload a new
-  revision, which the user confirms.
-- Extension points: `previewers` (by MIME type or extension),
-  `open-with` actions, `themes` (CSS custom properties only, no
-  scripts), a settings panel, new-file templates.
-- The operator enables a plugin for the instance; each user then turns
-  on the web plugins they want in Settings.
+- `/web/plugins.json` lists the enabled plugins: entry page, previewers
+  and themes. `psh` serves an enabled plugin's files at
+  `/web/plugins/<id>/<version>/web/…` with this CSP: `sandbox
+  allow-scripts allow-popups allow-popups-to-escape-sandbox;
+  default-src 'none'; script-src 'self'; style-src 'self'
+  'unsafe-inline'; img-src/media-src 'self' blob: data:;
+  frame-ancestors 'self'`. Disabled or removed plugins answer 404.
+- The app frames the entry page with the same sandbox flags, so it runs
+  at an opaque origin: no cookies, no storage of the app, no access to
+  tokens or keys, and no fetches. Popups let links open in a new tab.
+  Module scripts would need CORS at an opaque origin; plugin pages use
+  classic scripts.
+- Protocol, over `postMessage` (the official repository's
+  `sdk/axion-plugin.js` wraps it):
+  1. page → app: `{axion: 1, type: "ready"}`
+  2. app → page, once: `{axion: 1, type: "open", file: {name, type,
+     size}, data: ArrayBuffer, theme: {scheme, tokens}}`
+  3. page → app, optional: `{axion: 1, type: "error", message}`
+  4. app → page, when the user switches light and dark or picks another
+     theme: `{axion: 1, type: "theme", theme}`
+
+  Editing, for a previewer with `edits = true`. The app sets `editable:
+  true` in `open` only where the user may change the file:
+
+  5. page → app: `{axion: 1, type: "changed", dirty}`. The app enables
+     its Save button and asks before closing over unsaved changes.
+  6. app → page, when the user presses Save: `{axion: 1, type:
+     "save-request"}`
+  7. page → app, on a request or on its own (Ctrl+S): `{axion: 1, type:
+     "save", data: ArrayBuffer}`, at most 64 MiB. The app encrypts and
+     uploads it as a new revision and answers `{axion: 1, type: "saved"}`
+     or `{axion: 1, type: "save-failed", message}`.
+
+  Earlier revisions stay in the file's history, so a bad save can be
+  undone from Versions.
+- Extension points built: `previewers` (by extension or MIME type, the
+  first enabled plugin wins over the built-in preview; `edits = true`
+  lets one save new revisions) and `themes` (stylesheets of custom
+  properties). Planned: `open-with` actions, a
+  settings panel, new-file templates.
+- The operator enables a plugin for the instance; each user can turn a
+  web plugin off and pick a plugin theme in Settings (kept in the
+  browser's local storage).
+- A web plugin sees the plaintext of the file it shows and could
+  navigate itself elsewhere with it. That is why packages come only
+  from repositories the operator trusts, with signed indexes.
 
 ## Security summary
 
@@ -171,16 +227,18 @@ Rules:
 
 ## Build order
 
-1. Repository format, `psh plugin sign`, CLI install/list/remove, the
-   `plugins` table. Tests against a local fixture repository.
-2. Web half: serving, the sandboxed host in the app, previewers and
-   themes. Needs no wasmtime.
+1. Done: repository format, `psh plugin keygen|pack|sign`, CLI
+   install/list/remove/update, the `plugins` table. Tests against a
+   local fixture repository.
+2. Done: web half: serving, the sandboxed host in the app, previewers,
+   saving new revisions, and themes.
 3. `psh-plugins`: wasmtime, `EventSink`, `events`, `kv`, `http`,
    `schedule`. Measure the release build time and image size first;
    the live server is small.
 4. Plugin routes, dashboard cards and the dashboard's plugin page.
-5. The official repository, `axion-plugins`, with a Markdown
-   viewer/editor, a theme and an ntfy/webhook notifier.
+5. The official repository, `axion-official-plugins`: Markdown viewer
+   and editor, CSV/TSV table viewer and Nord theme so far; an
+   ntfy/webhook notifier (needs step 3) next.
 
 ## Ideas for the official repository
 

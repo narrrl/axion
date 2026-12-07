@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod drive;
 pub mod extensions;
 pub mod mail;
+pub mod plugins;
 pub mod public_links;
 pub mod sharing;
 

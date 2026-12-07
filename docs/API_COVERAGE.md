@@ -323,6 +323,10 @@ Notes:
   in a browser; the password after `#` never reaches the server (see
   `docs/WEB.md`). With browser assets installed, `GET /web/pdfjs/*` serves
   the viewer modules, fonts, character maps and image decoders for local PDF rendering.
+  `GET /web/plugins.json` lists the enabled web plugins, and
+  `GET /web/plugins/{id}/{version}/web/*` serves their files with a
+  sandboxing Content Security Policy (docs/PLUGINS.md). Neither is a Proton
+  endpoint; the SDK never calls them.
 - The visitor's `urls/{token}/info` opens an SRP handshake on the link's
   verifier (`SRPSession` names it, five minutes); `auth` answers a
   session (`UID`, `AccessToken`, one hour, no refresh token) and the share

@@ -4,6 +4,7 @@ import { h, $ } from "./dom.js";
 import { icon } from "./icons.js";
 import { bytes, dateTime, percentText, when } from "./format.js";
 import { modal, field, toast, confirmAction } from "./ui.js";
+import { installedPlugins, pluginOn, setPluginOn, pluginThemes, chosenTheme, applyPluginTheme } from "./plugins.js";
 
 export const THEMES = [["system", "System", "monitor"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]];
 
@@ -63,6 +64,7 @@ export function renderSettings(app) {
   const density = document.documentElement.dataset.density ?? "comfortable";
   const twoFactor = setting("Two-factor authentication", "Checking…", null);
   const sessions = h("div", { class: "session-list", "aria-busy": "true" }, h("p", { class: "muted", text: "Loading sessions…" }));
+  const plugins = h("div", { hidden: true });
 
   main.replaceChildren(
     h("div", { class: "view-header settings-header" }, h("div", { class: "view-title" }, h("h1", { id: "page-title", tabIndex: -1, text: "Settings" }))),
@@ -96,12 +98,38 @@ export function renderSettings(app) {
           try { localStorage.setItem("psh.layout", JSON.stringify(value)); } catch { /* private mode */ }
           app.explorer.layout = value;
         }))),
+      plugins,
       section("About", null,
         setting("Encryption", "Names and contents are encrypted and decrypted in this browser. The server stores only ciphertext.", h("span", { class: "status-pill on", text: "Active" })),
         setting("Keyboard shortcuts", "/ search · U upload · Shift+N new folder · I details · F2 rename · Del trash",
           h("button", { type: "button", class: "btn secondary", text: "Show all", onclick: () => app.showShortcuts() }))))));
   loadTwoFactor(app, twoFactor);
   loadSessions(app, sessions);
+  loadPlugins(plugins);
+}
+
+/// Plugins the operator enabled: each user can turn them off here, and
+/// pick a colour theme one of them offers.
+async function loadPlugins(slot) {
+  const list = await installedPlugins();
+  if (!list.length || !slot.isConnected) return;
+  const rows = list.map(plugin => setting(plugin.name, plugin.description || null,
+    segmented(`${plugin.name}`, [["on", "On"], ["off", "Off"]], pluginOn(plugin.id) ? "on" : "off", value => {
+      setPluginOn(plugin.id, value === "on");
+      if (value === "off" && chosenTheme()?.startsWith(`${plugin.id}/`)) applyPluginTheme(null);
+      loadPlugins(slot);
+    })));
+  const themes = await pluginThemes();
+  if (themes.length) {
+    const select = h("select", { class: "select", "aria-label": "Colours" },
+      h("option", { value: "", text: "Axion" }),
+      ...themes.map(theme => h("option", { value: theme.id, text: `${theme.name} (${theme.plugin})` })));
+    select.value = themes.some(theme => theme.id === chosenTheme()) ? chosenTheme() : "";
+    select.onchange = () => applyPluginTheme(select.value || null);
+    rows.unshift(setting("Colours", "Themes from plugins. Light or dark still follows the theme above.", select));
+  }
+  slot.replaceChildren(section("Plugins", "Added by your server's operator. They run apart from your account and see a file only when you open it with them.", ...rows));
+  slot.hidden = false;
 }
 
 async function loadTwoFactor(app, row) {

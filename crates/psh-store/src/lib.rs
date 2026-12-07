@@ -25,6 +25,7 @@ mod drive;
 mod files;
 mod mail;
 mod photos;
+mod plugins;
 mod public_links;
 mod search_indexes;
 mod sessions;

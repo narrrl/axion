@@ -56,6 +56,8 @@ pub struct Services {
     pub diagnostics: DiagnosticsService,
     pub admin: AdminService,
     pub settings: SettingsService,
+    /// Installed plugins and their repositories.
+    pub plugins: crate::plugins::PluginService,
     /// Request metrics the API records and `/metrics` serves.
     pub metrics: Metrics,
     /// The configured fault profile; inactive unless `[faults]` sets one.
@@ -195,6 +197,11 @@ impl Services {
             throttle.clone(),
         );
         Ok(Self {
+            plugins: crate::plugins::PluginService::new(
+                arc.clone(),
+                &config.storage.data_dir,
+                &config.plugins,
+            ),
             public_links: PublicLinkService::new(
                 arc.clone(),
                 arc.clone(),
@@ -318,7 +325,8 @@ impl Services {
         .merge(crate::web::routes(
             self.web.clone(),
             self.moduli.current().signer(),
-        ));
+        ))
+        .merge(crate::plugins::routes(self.plugins.clone()));
         if self.dashboard_setup.public_dashboard {
             router.merge(crate::dashboard::routes(
                 self.dashboard(),

@@ -44,6 +44,13 @@ opentelemetry-otlp.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
+# Plugin packages and their signed repository indexes (docs/PLUGINS.md).
+ed25519-dalek = "2"
+flate2 = "1"
+getrandom.workspace = true
+reqwest.workspace = true
+tar = { version = "0.4", default-features = false }
+toml = "0.8"
 
 [dev-dependencies]
 bytes.workspace = true

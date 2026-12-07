@@ -68,6 +68,75 @@ enum Command {
     /// Manage one-time sign-up links.
     #[command(subcommand)]
     Invite(InviteCommand),
+    /// Install and manage plugins (docs/PLUGINS.md).
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// List installed plugins.
+    List,
+    /// List what the repositories offer, optionally matching TEXT.
+    Search { text: Option<String> },
+    /// Install a plugin from a repository, or a package file.
+    Install {
+        /// Plugin ID.
+        #[arg(required_unless_present = "file")]
+        id: Option<String>,
+        /// A version other than the newest.
+        #[arg(long)]
+        version: Option<String>,
+        /// Install this package file, which no repository vouches for.
+        #[arg(long, conflicts_with_all = ["id", "version"])]
+        file: Option<PathBuf>,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Update one plugin, or every installed plugin, to its newest version.
+    Update { id: Option<String> },
+    /// Let the web app use a plugin.
+    Enable { id: String },
+    /// Stop offering a plugin without removing it.
+    Disable { id: String },
+    /// Uninstall a plugin and delete its files.
+    Remove { id: String },
+    /// Manage repositories besides the official one.
+    #[command(subcommand)]
+    Repo(RepoCommand),
+    /// For repository maintainers: make a signing key pair. The secret
+    /// goes to FILE; the public key is printed.
+    Keygen { file: PathBuf },
+    /// For plugin authors: pack a plugin source folder into OUT.
+    Pack {
+        dir: PathBuf,
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
+    /// For repository maintainers: write index.json and its signature for
+    /// the packages in DIR.
+    Sign {
+        dir: PathBuf,
+        /// File holding the secret key from `psh plugin keygen`.
+        #[arg(long)]
+        key: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RepoCommand {
+    /// Trust a repository and its signing key.
+    Add {
+        url: String,
+        /// The repository's Ed25519 public key, base64.
+        #[arg(long)]
+        key: String,
+    },
+    List,
+    Remove {
+        url: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -203,6 +272,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Healthcheck => healthcheck(&config).await,
         Command::User(command) => user(config, command).await,
         Command::Invite(command) => invite(config, command).await,
+        Command::Plugin(command) => plugin(config, command).await,
         Command::Modulus(command) => modulus(config, command).await,
         Command::Admin(command) => {
             let path = psh_server::admin_token::path(&config.storage.data_dir);
@@ -388,6 +458,215 @@ async fn modulus(config: Config, command: ModulusCommand) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+async fn plugin(config: Config, command: PluginCommand) -> anyhow::Result<()> {
+    use psh_server::plugins::{package, repository};
+    // The maintainer commands work without an instance.
+    match command {
+        PluginCommand::Keygen { file } => {
+            if file.exists() {
+                bail!("{} exists; not overwriting a key", file.display());
+            }
+            let (secret, public) = repository::generate_key()?;
+            write_private(&file, &secret)?;
+            println!(
+                "secret key written to {}; keep it safe and out of git",
+                file.display()
+            );
+            println!("public key: {public}");
+            return Ok(());
+        }
+        PluginCommand::Pack { dir, out } => {
+            let (manifest, bytes) = package::pack(&dir)?;
+            let path = out.join(package::file_name(&manifest));
+            std::fs::write(&path, bytes)?;
+            println!("{}", path.display());
+            return Ok(());
+        }
+        PluginCommand::Sign { dir, key } => {
+            let secret = Zeroizing::new(
+                std::fs::read_to_string(&key)
+                    .with_context(|| format!("reading {}", key.display()))?,
+            );
+            let index = repository::sign(&dir, &secret)?;
+            for entry in index.plugins {
+                println!("{} {}", entry.manifest.id, entry.manifest.version);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let services = Services::open(&config).await?;
+    let plugins = &services.plugins;
+    let now = SystemClock.now();
+    match command {
+        PluginCommand::List => {
+            for plugin in plugins.list().await? {
+                println!(
+                    "{:<24} {:<10} {:<9} {}",
+                    plugin.id,
+                    plugin.version,
+                    if plugin.enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    plugin.repository,
+                );
+            }
+        }
+        PluginCommand::Search { text } => {
+            let text = text.map(|text| text.to_lowercase());
+            for (source, index) in plugins.indexes().await? {
+                let index = match index {
+                    Ok(index) => index,
+                    Err(error) => {
+                        eprintln!("{}: {error:#}", source.url);
+                        continue;
+                    }
+                };
+                for entry in index.latest() {
+                    let manifest = &entry.manifest;
+                    let haystack =
+                        format!("{} {} {}", manifest.id, manifest.name, manifest.description)
+                            .to_lowercase();
+                    if text
+                        .as_ref()
+                        .is_none_or(|text| haystack.contains(text.as_str()))
+                    {
+                        println!(
+                            "{:<24} {:<10} {}",
+                            manifest.id, manifest.version, manifest.description
+                        );
+                    }
+                }
+            }
+        }
+        PluginCommand::Install {
+            id,
+            version,
+            file,
+            yes,
+        } => {
+            if let Some(file) = file {
+                if !yes && !ask("This package is not signed by any repository. Install it anyway?")?
+                {
+                    bail!("aborted");
+                }
+                let plugin = plugins.install_file(&file, now).await?;
+                println!("installed {} {}", plugin.id, plugin.version);
+                return Ok(());
+            }
+            let id = id.expect("clap requires an ID without --file");
+            let (source, entry) = plugins.find(&id, version.as_deref()).await?;
+            let manifest = &entry.manifest;
+            println!("{} {}: {}", manifest.id, manifest.version, manifest.name);
+            if !manifest.description.is_empty() {
+                println!("  {}", manifest.description);
+            }
+            println!(
+                "  from {}{}",
+                source.url,
+                if source.official { " (official)" } else { "" }
+            );
+            println!("  runs in the browser only; asks for no server permissions");
+            if !yes && !ask("Install it?")? {
+                bail!("aborted");
+            }
+            let plugin = plugins.install(&source, &entry, now).await?;
+            println!("installed {} {}", plugin.id, plugin.version);
+        }
+        PluginCommand::Update { id } => {
+            let installed = plugins.list().await?;
+            let mut updated = 0;
+            for plugin in installed
+                .iter()
+                .filter(|plugin| id.as_ref().is_none_or(|id| &plugin.id == id))
+            {
+                if plugin.repository == "local file" {
+                    continue;
+                }
+                let (source, entry) = plugins.find(&plugin.id, None).await?;
+                let newer = psh_server::plugins::manifest::parse_version(&entry.manifest.version)
+                    > psh_server::plugins::manifest::parse_version(&plugin.version);
+                if newer {
+                    plugins.install(&source, &entry, now).await?;
+                    println!(
+                        "updated {} {} -> {}",
+                        plugin.id, plugin.version, entry.manifest.version
+                    );
+                    updated += 1;
+                }
+            }
+            if let Some(id) = &id
+                && !installed.iter().any(|plugin| &plugin.id == id)
+            {
+                bail!("{id} is not installed");
+            }
+            if updated == 0 {
+                println!("everything is up to date");
+            }
+        }
+        PluginCommand::Enable { id } => {
+            plugins.set_enabled(&id, true).await?;
+            println!("enabled {id}");
+        }
+        PluginCommand::Disable { id } => {
+            plugins.set_enabled(&id, false).await?;
+            println!("disabled {id}");
+        }
+        PluginCommand::Remove { id } => {
+            plugins.remove(&id).await?;
+            println!("removed {id}");
+        }
+        PluginCommand::Repo(RepoCommand::Add { url, key }) => {
+            let index = plugins.add_repository(&url, &key, now).await?;
+            println!("added {url}: {} plugin version(s)", index.plugins.len());
+        }
+        PluginCommand::Repo(RepoCommand::List) => {
+            for source in plugins.repositories().await? {
+                println!(
+                    "{}{}",
+                    source.url,
+                    if source.official { "  (official)" } else { "" }
+                );
+            }
+        }
+        PluginCommand::Repo(RepoCommand::Remove { url }) => {
+            plugins.remove_repository(&url).await?;
+            println!("removed {url}");
+        }
+        PluginCommand::Keygen { .. } | PluginCommand::Pack { .. } | PluginCommand::Sign { .. } => {
+            unreachable!("handled above")
+        }
+    }
+    Ok(())
+}
+
+/// Writes a file only its owner can read.
+fn write_private(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    file.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// A yes/no question on the terminal.
+fn ask(question: &str) -> anyhow::Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("pass --yes to confirm when not on a terminal");
+    }
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 async fn invite(config: Config, command: InviteCommand) -> anyhow::Result<()> {

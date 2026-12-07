@@ -11,6 +11,7 @@ import { Explorer } from "./explorer.js";
 import { renderShared } from "./shared.js";
 import { Photos } from "./photos.js";
 import { renderComputers } from "./computers.js";
+import { applyPluginTheme, chosenTheme } from "./plugins.js";
 import { renderSettings, initial, THEMES, currentTheme, setTheme } from "./settings.js";
 
 class App {
@@ -730,6 +731,7 @@ class App {
       return;
     }
     this.loadInstance();
+    applyPluginTheme(chosenTheme());
     const sealed = !this.inviteToken && location.pathname !== "/signup" && sessionStorage.getItem(SESSION_KEY);
     if (sealed) $("#auth-description").textContent = "Restoring your session…";
     this.launchWorker().then(async () => {

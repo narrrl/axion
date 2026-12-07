@@ -18,7 +18,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const CSP: &str = concat!(
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; ",
-    "img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; ",
+    "img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-src 'self'; ",
     "manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 );
 

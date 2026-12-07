@@ -23,6 +23,7 @@ use crate::model::drive::{
 };
 use crate::model::extensions::{SearchIndex, SearchIndexWrite};
 use crate::model::mail::{MailMessage, MailUpdate, Mailbox, MailboxCount, SealedMail};
+use crate::model::plugins::{InstalledPlugin, PluginRepository};
 use crate::model::public_links::{
     Bookmark, PublicHandshake, PublicSession, ShareUrl, ShareUrlSettings,
 };
@@ -462,6 +463,26 @@ pub trait SettingsStore: Send + Sync {
     async fn put_settings(&self, changes: &[(String, Option<String>)]) -> Result<()>;
 }
 
+/// Installed plugins and the repositories the operator trusts.
+#[async_trait]
+pub trait PluginStore: Send + Sync {
+    async fn plugin_repositories(&self) -> Result<Vec<PluginRepository>>;
+
+    /// Add or replace (same URL) a repository.
+    async fn put_plugin_repository(&self, repository: &PluginRepository) -> Result<()>;
+
+    /// `NotFound` when no repository has this URL.
+    async fn delete_plugin_repository(&self, url: &str) -> Result<()>;
+
+    async fn plugins(&self) -> Result<Vec<InstalledPlugin>>;
+
+    /// Insert or replace (same ID) a plugin.
+    async fn put_plugin(&self, plugin: &InstalledPlugin) -> Result<()>;
+
+    /// `NotFound` when no plugin has this ID.
+    async fn delete_plugin(&self, id: &str) -> Result<()>;
+}
+
 /// The account, session, audit and settings ports, as one object.
 pub trait Store: AccountStore + SessionStore + AuditStore + SettingsStore {}
 
@@ -470,6 +491,12 @@ impl<T: AccountStore + SessionStore + AuditStore + SettingsStore> Store for T {}
 impl std::fmt::Debug for dyn DriveStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DriveStore")
+    }
+}
+
+impl std::fmt::Debug for dyn PluginStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginStore")
     }
 }
 

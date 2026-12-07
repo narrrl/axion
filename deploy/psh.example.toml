@@ -70,6 +70,13 @@ default_quota = "50 GiB"
 # dir = "/backups"
 # keep = 7
 
+[plugins]
+# Offer the project's official plugin repository to `psh plugin search` and
+# `psh plugin install`. Other repositories are added with
+# `psh plugin repo add <url> --key <public key>` (see docs/PLUGINS.md).
+# official = true
+# official_url = "https://git.narl.io/nvrl/axion-official-plugins/raw/branch/main/dist/"
+
 [jobs]
 # How often background jobs run.
 # purge_interval = "10m"   # expired sessions, old events and audit entries

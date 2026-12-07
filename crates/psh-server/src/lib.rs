@@ -8,6 +8,7 @@ mod dashboard;
 pub mod diagnose;
 pub mod jobs;
 pub mod ops;
+pub mod plugins;
 pub mod server;
 pub mod size;
 pub mod system_mail;

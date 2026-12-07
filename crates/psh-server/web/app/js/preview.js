@@ -3,10 +3,12 @@
 // service worker runs; otherwise WebM and fragmented MP4 play while they
 // download, and other files after it.
 
-import { h, trapFocus } from "./dom.js";
+import { h, trapFocus, announce } from "./dom.js";
 import { icon } from "./icons.js";
 import { kindOf, previewType, bytes } from "./format.js";
+import { previewerFor, framePlugin } from "./plugins.js";
 import { save, chooseDestination } from "./worker-client.js";
+import { confirmAction } from "./ui.js";
 import { openRangeMedia } from "./media.js";
 
 export function fileIcon(item, size = 20) {
@@ -187,14 +189,16 @@ async function readPdf(blob, content, status, signal) {
 
 /// Opens the preview for `item`. `items` are its previewable neighbours,
 /// reachable with the arrow buttons and keys. `actions` adds buttons such
-/// as Share to the header, given the shown item.
-export function openPreview(call, item, { items = [item], actions } = {}) {
+/// as Share to the header, given the shown item. `saveFile(item, file)`,
+/// where the user may change files, saves a plugin's edit as a new version.
+export function openPreview(call, item, { items = [item], actions, saveFile } = {}) {
   let index = Math.max(0, items.findIndex(candidate => candidate.id === item.id));
   const opener = document.activeElement;
   const title = h("h2", { class: "preview-title" });
   const meta = h("span", { class: "preview-meta" });
   const extra = h("div", { class: "preview-actions" });
-  const download = h("button", { type: "button", class: "btn secondary" }, icon("download"), h("span", { text: "Download" }));
+  const saveButton = h("button", { type: "button", class: "btn primary", "aria-label": "Save", hidden: true }, icon("check"), h("span", { text: "Save" }));
+  const download = h("button", { type: "button", class: "btn secondary", "aria-label": "Download" }, icon("download"), h("span", { text: "Download" }));
   const close = h("button", { type: "button", class: "btn icon-only ghost", "aria-label": "Close preview" }, icon("x"));
   const previous = h("button", { type: "button", class: "btn icon-only preview-nav prev", "aria-label": "Previous file" }, icon("chevron-left", { size: 22 }));
   const next = h("button", { type: "button", class: "btn icon-only preview-nav next", "aria-label": "Next file" }, icon("chevron-right", { size: 22 }));
@@ -203,7 +207,7 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
   const content = h("div", { class: "preview-stage" });
   const iconSlot = h("span");
   const dialog = h("dialog", { class: "preview", "aria-label": "Preview" },
-    h("header", { class: "preview-header" }, iconSlot, h("div", { class: "preview-heading" }, title, meta), extra, download, close),
+    h("header", { class: "preview-header" }, iconSlot, h("div", { class: "preview-heading" }, title, meta), extra, saveButton, download, close),
     progress,
     h("div", { class: "preview-body" }, previous, h("div", { class: "preview-scroll" }, status, content), next));
   document.body.append(dialog);
@@ -212,8 +216,17 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
   close.focus();
 
   let session;
+  // The plugin page showing the current file, while it can save.
+  let editor = null;
+  /// True when nothing unsaved would be lost, after asking if needed.
+  async function mayLeave() {
+    if (!editor?.dirty) return true;
+    return Boolean(await confirmAction({ title: "Discard changes?", message: `Your changes to “${title.textContent}” are not saved.`, submit: "Discard" }));
+  }
   async function show(target) {
     session?.stop();
+    editor = null;
+    saveButton.hidden = true;
     const controller = new AbortController();
     const { signal } = controller;
     let channel = new MessageChannel();
@@ -257,6 +270,34 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
     };
     const type = previewType(target.name);
     try {
+      const plugin = await previewerFor(target, target.mime || type);
+      signal.throwIfAborted();
+      if (plugin) {
+        const { blob } = await call("download", { id: target.id, lifetime: channel.port2 },
+          { transfer: [channel.port2], onProgress: setProgress });
+        signal.throwIfAborted();
+        meta.textContent = [meta.textContent, `Shown by ${plugin.name}`].filter(Boolean).join(" · ");
+        const editable = Boolean(plugin.edits && saveFile);
+        const handle = await framePlugin(plugin, { name: target.name, type: target.mime || type || "" }, blob, content, signal, {
+          editable,
+          save: async bytes => {
+            await saveFile(target, new File([bytes], target.name, { type: target.mime || type || "" }));
+            announce(`Saved a new version of ${target.name}.`);
+          },
+          onDirty: dirty => { saveButton.disabled = !dirty; },
+          onSaving: saving => {
+            saveButton.disabled = saving || !handle?.dirty;
+            saveButton.lastElementChild.textContent = saving ? "Saving…" : "Save";
+          },
+        });
+        if (editable && !signal.aborted) {
+          editor = handle;
+          saveButton.hidden = false;
+          saveButton.disabled = !handle.dirty;
+          saveButton.onclick = () => handle.requestSave();
+        }
+        return;
+      }
       if (!type) {
         content.append(h("div", { class: "preview-empty" }, fileIcon(target, 48),
           h("p", { text: "No preview for this kind of file." }),
@@ -333,15 +374,20 @@ export function openPreview(call, item, { items = [item], actions } = {}) {
       if (!signal.aborted) progress.hidden = true;
     }
   }
-  const step = delta => {
+  const step = async delta => {
     const target = index + delta;
-    if (target < 0 || target >= items.length) return;
+    if (target < 0 || target >= items.length || !await mayLeave()) return;
     index = target;
     show(items[index]);
   };
   previous.onclick = () => step(-1);
   next.onclick = () => step(1);
-  close.onclick = () => dialog.close();
+  close.onclick = async () => { if (await mayLeave()) dialog.close(); };
+  dialog.addEventListener("cancel", async event => {
+    if (!editor?.dirty) return;
+    event.preventDefault();
+    if (await mayLeave()) dialog.close();
+  });
   // A horizontal swipe moves through the files on touch screens, where the
   // arrow buttons are hidden. Zoomed pages and media scrubbing stay alone.
   let swipe = null;
