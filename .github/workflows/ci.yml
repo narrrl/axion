@@ -25,3 +25,24 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy --locked -p psh-web --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --workspace --locked
+
+  browser:
+    # The web app end to end: a real server, the wasm client and Chromium.
+    runs-on: ubuntu-latest
+    container: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: apt-get update && apt-get install -y --no-install-recommends chromium ffmpeg fonts-dejavu-core
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: scripts/build-web.sh
+      - run: cargo build --locked -p psh-server
+      - run: npm install --no-save --no-package-lock playwright@1.65.2
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - run: node --test --test-concurrency=1 scripts/e2e/*.test.cjs scripts/test-web-*.cjs
+        env:
+          CHROMIUM: /usr/bin/chromium
