@@ -804,7 +804,9 @@ export class Explorer {
       event.stopPropagation();
       event.dataTransfer.dropEffect = internal ? "move" : "copy";
       node.classList.add("drop-target");
-      this.app.dropHint(item ? item.name : null);
+      // Moving within the list needs only the row highlight; the
+      // overlay speaks of uploads.
+      if (!internal) this.app.dropHint(item ? item.name : null);
     });
     node.addEventListener("dragleave", () => node.classList.remove("drop-target"));
     node.addEventListener("drop", async event => {
