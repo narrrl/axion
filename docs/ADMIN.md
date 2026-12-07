@@ -16,6 +16,19 @@ on loopback and accepts only loopback Host values. For a remote native
 deployment, forward the port over SSH with
 `ssh -N -L 9464:127.0.0.1:9464 host`.
 
+In a container, loopback is the container's own, and the host cannot reach
+it. Set `PSH_METRICS__LISTEN=127.0.0.1:9464` and
+`PSH_METRICS__DASHBOARD=true`, then tunnel into the container's network
+namespace from your machine (needs `socat` locally and Docker on the host):
+
+```sh
+socat TCP-LISTEN:9464,bind=127.0.0.1,reuseaddr,fork \
+  'EXEC:"ssh -T host docker run --rm -i --network container:<psh container> busybox:1.37.0 nc 127.0.0.1 9464"'
+```
+
+Then open `http://127.0.0.1:9464/`. Get the token with
+`docker exec <psh container> psh admin token`.
+
 Everything except the overview's traffic and counters needs the operator
 token. Run `psh admin token` on the server and paste the token into the
 page. The tab keeps it until it closes or you select **Lock**.
@@ -214,6 +227,21 @@ enrollment are available through `psh user --help`; quota, disabling,
 signing out, removing two-factor and deletion are also on the dashboard. For Compose, run these
 commands with `docker compose -f deploy/compose.yaml exec psh psh` in place
 of `psh`.
+
+## Upgrades
+
+Back up first (`psh backup`, or check the dashboard's last scheduled run).
+Then pull and rebuild:
+
+```sh
+git pull
+docker compose -f deploy/compose.yaml up -d --build
+```
+
+The server migrates the database on start; migrations only add, so the
+backup restores into the old version if you need to go back. Read the
+[changelog](../CHANGELOG.md) for steps a release needs. Native installs:
+stop `psh serve`, replace the binary and web assets, start it again.
 
 ## Backup and restore
 

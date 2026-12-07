@@ -1,66 +1,84 @@
-# proton-drive-selfhosted
+# Axion
 
-A self-hosted server that speaks the Proton Drive API, so apps built on
+A self-hosted, end-to-end encrypted drive. Axion is a server and a web app:
+files, photos, sharing and public links, encrypted in the browser, so the
+server only ever stores ciphertext.
+
+The server speaks the Proton Drive API, so apps built on
 [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
 ([proton-drive-linux](https://github.com/narrrl/proton-drive-linux),
 [Proton Gallery](https://github.com/narrrl/proton-gallery),
-[Proton Stream](https://github.com/narrrl/proton-stream)) can run against
-your own hardware.
+[Proton Stream](https://github.com/narrrl/proton-stream)) run against your own
+hardware too. The repository and crates keep the working name
+`proton-drive-selfhosted`; the command is `psh`.
 
 > [!NOTE]
-> Unofficial and not affiliated with or endorsed by Proton. It does not
-> connect to Proton in any way.
+> Unofficial and not affiliated with or endorsed by Proton AG. It does not
+> connect to Proton in any way. "Proton" names the API it is compatible
+> with.
 
-Why:
+## Install with Docker
 
-- **Diagnostics.** Every request is logged server-side with route, status,
-  Proton code, latency and session, so client bugs become visible.
-- **Performance work.** A controllable server on the LAN instead of a remote
-  one, with fault-injection profiles, Prometheus metrics and OpenTelemetry
-  traces.
-- **Mail.** A mail transfer agent delivers over LMTP; each message is
-  encrypted to its recipient on arrival and read through `x/v1/mail`.
-- **Search and other extras** under an `x/v1/` extension namespace that apps
-  detect at runtime.
-- **Self-hosting.** Your data stays end-to-end encrypted: the server stores
-  ciphertext and never sees a password or passphrase.
+You need a machine with Docker and a public hostname pointing at it.
 
-## Web Drive and Account
+```sh
+git clone https://github.com/narrrl/proton-selfhosted && cd proton-selfhosted
+PSH_DOMAIN=drive.example.org docker compose -f deploy/compose.yaml up -d
+docker compose -f deploy/compose.yaml exec psh psh invite create
+```
 
-Open `/web/` on the instance to sign in with a provisioned account. The
-browser can browse, upload, download and preview encrypted files, play
-supported media progressively, manage folders and Trash, and edit the
-account display name. Docker builds and
-installs the browser assets. For source builds, see [web setup](docs/WEB.md).
+Caddy obtains a certificate for `PSH_DOMAIN`. Open the invite link, choose
+a username and password, and you are in `https://drive.example.org/web/`.
+Use `psh user create <name>` instead to make an account from the command
+line.
 
+Next steps, all in [docs/ADMIN.md](docs/ADMIN.md): the operator dashboard,
+emailing invites, backups, PostgreSQL or S3 storage, and upgrades.
 
-## Status
+## What works
 
-Milestones 1 to 5 of the [plan](docs/ARCHITECTURE.md) are done: sign-in
-(SRP, TOTP, refresh, logout), account endpoints, the drive folder tree with
-its event stream, files (block and single-request small uploads,
-downloads, revisions, thumbnails, copies, folder sizes, quota), the trash
-and devices. Photos are in progress: each account gets a photos volume,
-and photo uploads, the timeline, related photos, duplicate detection,
-tags, favorites and albums work. Sharing is in progress: users share
-nodes with each other, invite, accept, manage members and read what is
-shared with them, and editors change what is shared. Albums can be
-shared and listed by their members; the server also takes photos saved
-from a shared album, which the SDK cannot open yet. Public links and
-bookmarks work too. All pass the conformance suite against the
-published `proton-sdk` and `proton-drive-rs` crates. proton-drive-linux
-signs in with `pdfs login --server <url>` (or the login page's Advanced
-section) and mounts My Files from a self-hosted instance. See
-[docs/API_COVERAGE.md](docs/API_COVERAGE.md).
+- **Files:** upload (folders too), download, previews of images, PDFs,
+  text, audio and video (video plays and seeks before it is downloaded),
+  versions, move, copy, Trash, search by name, live updates between tabs and
+  devices.
+- **Photos:** timeline, albums, favorites, uploads from the browser.
+- **Sharing:** with other users on the instance (viewer or editor), and
+  public links with a password, an expiry or upload rights.
+- **Accounts:** invite-only sign-up, two-factor with recovery codes,
+  sessions, password change, quotas.
+- **Operations:** dashboard, audit log, scheduled backups, Prometheus
+  metrics, OpenTelemetry traces, `psh diagnose` for bug reports.
+- **Proton apps:** the published `proton-sdk` and `proton-drive-rs` crates
+  pass the conformance suite; proton-drive-linux mounts My Files with
+  `pdfs login --server <url>`. See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
 
-## Quick start
+## Not yet
+
+This is a first release by one person. Back up your data (`psh backup`, or
+`backup.interval`) and expect rough edges.
+
+- Photos saved from someone else's shared album are stored, but the SDK
+  cannot open them yet.
+- Listings show a file's encrypted size, slightly larger than the original.
+- No official Proton app (Android, iOS, Windows, macOS) can sign in: they
+  only talk to Proton's servers.
+- Video playback needs a browser with service workers (all current ones);
+  without one, a video downloads in full before it plays.
+- Mail is received and stored encrypted, but there is no mail client in the
+  web app.
+
+Report security problems privately: see [SECURITY.md](SECURITY.md). Changes
+are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Run from source
 
 ```sh
 cargo run -- user create alice          # prompts for a password
 cargo run -- serve                      # http://127.0.0.1:8080/
 ```
 
-Point a client at it:
+For the web app, build its assets first: see [web setup](docs/WEB.md).
+Point an SDK client at it:
 
 ```rust
 let config = ProtonClientConfiguration::new("external-drive-myapp@1.0.0")
@@ -69,8 +87,8 @@ let config = ProtonClientConfiguration::new("external-drive-myapp@1.0.0")
 
 Plain HTTP is fine on localhost. For anything else, put it behind TLS with
 a publicly trusted certificate (clients use the webpki root store, so
-self-signed certificates are rejected): see `deploy/compose.yaml`, which
-runs it behind Caddy.
+self-signed certificates are rejected): `deploy/compose.yaml` runs it behind
+Caddy.
 
 ## Commands
 
@@ -120,4 +138,4 @@ PSH_TEST_POSTGRES_URL=postgres://psh:psh@127.0.0.1/psh cargo test --workspace
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
