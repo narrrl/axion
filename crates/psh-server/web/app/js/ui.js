@@ -31,7 +31,7 @@ export function toast(message, { kind = "info", action, timeout } = {}) {
 /// opened since it was last shown.
 export function raiseToasts() {
   const region = $("#toasts");
-  if (!region?.showPopover || !region.children.length) return;
+  if (!region?.showPopover || !region.hasAttribute("popover") || !region.children.length) return;
   if (region.matches(":popover-open")) region.hidePopover();
   region.showPopover();
 }
