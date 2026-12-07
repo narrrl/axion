@@ -15,7 +15,7 @@ mod storage;
 mod trash;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
@@ -79,8 +79,11 @@ async fn not_implemented() -> ApiError {
 
 /// Proton rejects requests without a well-formed `x-pm-appversion`; so do
 /// we, so a misconfigured client fails here the way it would in production.
+/// A path no route matches answers 404 whatever its headers, so scanners
+/// probing for `/.env` and the like get a plain miss.
 async fn require_app_version(request: Request, next: Next) -> Response {
-    if app_version(request.headers()).is_none() {
+    let routed = request.extensions().get::<MatchedPath>().is_some();
+    if routed && app_version(request.headers()).is_none() {
         return ApiError::InvalidApp.into_response();
     }
     next.run(request).await

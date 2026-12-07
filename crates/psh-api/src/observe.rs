@@ -220,9 +220,12 @@ pub async fn log_requests(
         Some(route) => tracing::info!(
             %method, %route, status, code, latency_ms, %session, %app, %fault, "handled"
         ),
-        None => tracing::warn!(
+        // A miss under a Proton API prefix is a client calling something
+        // this server lacks; anything else is noise, mostly scanners.
+        None if api_shaped(&path) => tracing::warn!(
             %method, %path, status, latency_ms, %app, "unimplemented endpoint"
         ),
+        None => tracing::debug!(%method, status, latency_ms, "no such path"),
     });
 
     if let Ok(value) = HeaderValue::from_str(&request_id) {
@@ -233,6 +236,31 @@ pub async fn log_requests(
 
 fn content_length(headers: &axum::http::HeaderMap) -> Option<u64> {
     headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
+/// Whether `path` starts with a prefix the Proton apps call.
+fn api_shaped(path: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "auth",
+        "core",
+        "drive",
+        "photos",
+        "mail",
+        "contacts",
+        "calendar",
+        "payments",
+        "account",
+        "data",
+        "feature",
+        "keys",
+        "settings",
+        "addresses",
+        "storage",
+        "tests",
+        "x",
+    ];
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    PREFIXES.contains(&first)
 }
 
 /// Replace path segments that look like IDs or tokens with `{id}`.
@@ -250,7 +278,17 @@ fn redact(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{api_shaped, redact};
+
+    #[test]
+    fn only_api_prefixes_count_as_unimplemented() {
+        assert!(api_shaped("/drive/v2/volumes/{id}/nope"));
+        assert!(api_shaped("/core/v4/whatever"));
+        assert!(api_shaped("/x/v1/nope"));
+        assert!(!api_shaped("/.env"));
+        assert!(!api_shaped("/wp/wp-login.php"));
+        assert!(!api_shaped("/"));
+    }
 
     #[test]
     fn redacts_ids_but_keeps_route_words() {

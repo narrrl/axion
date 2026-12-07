@@ -357,6 +357,23 @@ async fn unknown_endpoints_and_methods_are_envelopes() {
 }
 
 #[tokio::test]
+async fn unknown_paths_miss_without_an_app_version() {
+    let app = app().await;
+    let (status, _, body) = Call::new("GET", "/.env")
+        .without_app_version()
+        .send(&app)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["Code"], 404);
+    // A real route still demands the header.
+    let (status, _, _) = Call::new("GET", "/core/v4/users")
+        .without_app_version()
+        .send(&app)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn health_and_capabilities() {
     let app = app().await;
     let (status, _, body) = Call::new("GET", "/healthz")

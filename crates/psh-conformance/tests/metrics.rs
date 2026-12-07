@@ -115,6 +115,19 @@ async fn the_api_port_does_not_serve_metrics() {
     assert!(!response.contains("psh_http_requests_total"));
 }
 
+/// Scanners probe for `/.env` and the like without Proton headers; they get
+/// a plain 404, not the 400 a real route gives a request without an app
+/// version.
+#[tokio::test]
+async fn unknown_paths_answer_404_without_an_app_version() {
+    let instance = Instance::start().await;
+    let host = instance.running.addr.to_string();
+    let probe = fetch(instance.running.addr, &host, "/.env").await;
+    assert!(probe.starts_with("HTTP/1.1 404"), "{probe}");
+    let route = fetch(instance.running.addr, &host, "/core/v4/users").await;
+    assert!(route.starts_with("HTTP/1.1 400"), "{route}");
+}
+
 #[tokio::test]
 async fn dashboard_is_opt_in_and_counts_sdk_traffic_on_loopback() {
     let disabled = Instance::start().await;

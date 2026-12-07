@@ -4,6 +4,11 @@ Endpoints the SDK (`proton-sdk` / `proton-drive-rs` 0.13) calls, and their
 state here. Paths are relative to the base URL. ✅ implemented and covered by
 conformance tests, ⬜ not yet.
 
+A request no route matches answers HTTP 404 with code `404`, whatever its
+headers; a matched route without `x-pm-appversion` answers 400 / `5002`.
+Only misses under an API prefix (`core/`, `drive/`, `x/` and the like) are
+logged as unimplemented endpoints; others, mostly scanners, log at debug.
+
 ## Auth — M1
 
 | Endpoint | State |
