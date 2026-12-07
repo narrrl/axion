@@ -65,7 +65,7 @@ export function renderSettings(app) {
   const sessions = h("div", { class: "session-list", "aria-busy": "true" }, h("p", { class: "muted", text: "Loading sessions…" }));
 
   main.replaceChildren(
-    h("div", { class: "view-header" }, h("div", { class: "view-title" }, h("h1", { id: "page-title", tabIndex: -1, text: "Settings" }))),
+    h("div", { class: "view-header settings-header" }, h("div", { class: "view-title" }, h("h1", { id: "page-title", tabIndex: -1, text: "Settings" }))),
     h("div", { class: "settings" }, h("div", { class: "settings-inner" },
       section("Account", null,
         h("div", { class: "profile-card" },
