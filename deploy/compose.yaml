@@ -14,8 +14,15 @@ services:
       # Caddy reaches psh over the compose network; trust its forwarded
       # client address for sign-in throttling.
       PSH_SERVER__TRUSTED_PROXIES: '["172.16.0.0/12"]'
+      PSH_CONFIG: /etc/psh/psh.toml
+      # Daily backups into the psh-backups volume; copy that volume to
+      # another disk. See docs/ADMIN.md.
+      PSH_BACKUP__INTERVAL: 1day
+      PSH_BACKUP__DIR: /backups
     volumes:
       - psh-data:/data
+      - psh-backups:/backups
+      - ./psh.toml:/etc/psh/psh.toml:ro
 
   caddy:
     image: caddy:2
