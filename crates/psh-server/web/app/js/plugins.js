@@ -39,11 +39,19 @@ export function setPluginOn(id, on) {
 export async function previewerFor(item, type) {
   const dot = item.name.lastIndexOf(".");
   const extension = dot > 0 ? item.name.slice(dot + 1).toLowerCase() : "";
-  for (const plugin of await installedPlugins()) {
-    if (!plugin.entry || !pluginOn(plugin.id)) continue;
-    const match = (plugin.previewers ?? []).find(previewer =>
-      (extension && previewer.extensions?.includes(extension)) || (type && previewer.mime?.includes(type)));
-    if (match) return { ...plugin, edits: match.edits === true };
+  const plugins = (await installedPlugins()).filter(plugin => plugin.entry && pluginOn(plugin.id));
+  // A plugin that names the file's extension wins over one that only
+  // accepts its MIME type, so a general text editor taking text/plain
+  // does not take .csv files from a table viewer.
+  const tests = [
+    previewer => extension && previewer.extensions?.includes(extension),
+    previewer => type && previewer.mime?.includes(type),
+  ];
+  for (const test of tests) {
+    for (const plugin of plugins) {
+      const match = (plugin.previewers ?? []).find(test);
+      if (match) return { ...plugin, edits: match.edits === true };
+    }
   }
   return null;
 }

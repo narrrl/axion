@@ -202,11 +202,12 @@ Rules:
 
   Earlier revisions stay in the file's history, so a bad save can be
   undone from Versions.
-- Extension points built: `previewers` (by extension or MIME type, the
-  first enabled plugin wins over the built-in preview; `edits = true`
-  lets one save new revisions) and `themes` (stylesheets of custom
-  properties). Planned: `open-with` actions, a
-  settings panel, new-file templates.
+- Extension points built: `previewers` (by extension or MIME type; a
+  plugin naming the file's extension wins over one matching only its
+  MIME type, then the first enabled plugin wins, and any plugin wins over
+  the built-in preview; `edits = true` lets one save new revisions) and
+  `themes` (stylesheets of custom properties). Planned: `open-with`
+  actions, a settings panel, new-file templates.
 - The operator enables a plugin for the instance; each user can turn a
   web plugin off and pick a plugin theme in Settings (kept in the
   browser's local storage).

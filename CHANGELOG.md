@@ -13,8 +13,9 @@ the notes say so.
 - Web plugins (docs/PLUGINS.md): `psh plugin` installs signed packages from
   the official repository or added ones; the web app previews files with
   them in a sandboxed frame and offers their colour themes. Users can turn
-  plugins off in Settings. Maintainers use `psh plugin keygen`, `pack` and
-  `sign`.
+  plugins off in Settings. A plugin that names a file's extension wins
+  over one that only accepts its MIME type. Maintainers use `psh plugin
+  keygen`, `pack` and `sign`.
 - Plugin editors: a previewer with `edits = true` can save the file as a
   new version through the preview's Save button or Ctrl+S, and closing
   asks before unsaved changes are lost.
