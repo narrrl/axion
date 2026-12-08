@@ -1,15 +1,41 @@
-# Axion
+<p align="center">
+  <img src="docs/images/axion-mark.svg" width="88" height="88" alt="">
+  <br>
+  <img src="docs/images/axion-wordmark.svg" width="190" alt="Axion">
+</p>
 
-A self-hosted, end-to-end encrypted drive. Axion is a server and a web app:
-files, photos, sharing and public links, encrypted in the browser, so the
-server only ever stores ciphertext.
+<p align="center">
+  <strong>Your own end-to-end encrypted drive.</strong><br>
+  Files, photos, sharing and public links, encrypted in the browser.<br>
+  The server only ever stores ciphertext.
+</p>
 
-The server speaks the Proton Drive API, so apps built on
-[proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
+<p align="center">
+  <a href="https://git.narl.io/nvrl/axion/actions"><img src="https://git.narl.io/nvrl/axion/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b40055" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/rust-1.96-b40055?logo=rust" alt="Rust 1.96">
+  <img src="https://img.shields.io/badge/self--hosted-Docker%20%C2%B7%20binary-b40055" alt="Self-hosted with Docker or a single binary">
+</p>
+
+<p align="center">
+  <a href="#install-with-docker">Install</a> ·
+  <a href="#what-works">Features</a> ·
+  <a href="#plugins">Plugins</a> ·
+  <a href="docs/ADMIN.md">Operating</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/hero.webp" alt="The Axion web app: My files in light mode on the left, dark mode on the right">
+</p>
+
+Axion is a server and a web app. The server speaks the Proton Drive API,
+so apps built on [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
 ([proton-drive-linux](https://github.com/narrrl/proton-drive-linux),
 [Proton Gallery](https://github.com/narrrl/proton-gallery),
-[Proton Stream](https://github.com/narrrl/proton-stream)) run against your own
-hardware too. The repository and crates keep the working name
+[Proton Stream](https://github.com/narrrl/proton-stream)) run against your
+own hardware too. The repository and crates keep the working name
 `proton-drive-selfhosted`; the command is `psh`.
 
 > [!NOTE]
@@ -37,13 +63,34 @@ emailing invites, backups, PostgreSQL or S3 storage, and upgrades.
 
 ## What works
 
+<table>
+<tr>
+<td width="50%"><img src="docs/images/photos-dark.webp" alt="Photos timeline grouped by month, dark mode"></td>
+<td width="50%"><img src="docs/images/share-light.webp" alt="Sharing a folder with another user as editor"></td>
+</tr>
+<tr>
+<td><b>Photos.</b> Timeline by month, albums, favorites, uploads from the
+browser, and backups from the Proton Photos apps and compatible clients.</td>
+<td><b>Sharing.</b> With other users on the instance as viewer or editor,
+and public links with a password, an expiry or upload rights. Keys are
+encrypted to the person; the server never sees them.</td>
+</tr>
+<tr>
+<td><img src="docs/images/editor-dark.webp" alt="A Markdown file edited beside its live preview, through a plugin"></td>
+<td align="center"><img src="docs/images/phones.webp" width="320" alt="My files and Photos on a phone, dark mode"></td>
+</tr>
+<tr>
+<td><b>Plugins.</b> Viewers, editors and themes from signed repositories,
+running in a sandboxed frame. Edits save as new versions.</td>
+<td><b>Phones too.</b> The web app is built for touch and small screens,
+in light and dark.</td>
+</tr>
+</table>
+
 - **Files:** upload (folders too), download, previews of images, PDFs,
   text, audio and video (video plays and seeks before it is downloaded),
   versions, move, copy, Trash, search by name, live updates between tabs and
   devices.
-- **Photos:** timeline, albums, favorites, uploads from the browser.
-- **Sharing:** with other users on the instance (viewer or editor), and
-  public links with a password, an expiry or upload rights.
 - **Accounts:** invite-only sign-up, two-factor with recovery codes,
   sessions, password change, quotas.
 - **Operations:** dashboard, audit log, scheduled backups, Prometheus
@@ -51,6 +98,30 @@ emailing invites, backups, PostgreSQL or S3 storage, and upgrades.
 - **Proton apps:** the published `proton-sdk` and `proton-drive-rs` crates
   pass the conformance suite; proton-drive-linux mounts My Files with
   `pdfs login --server <url>`. See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
+
+## Plugins
+
+Operators install plugins from signed repositories; every server knows
+the [official one](https://git.narl.io/nvrl/axion-official-plugins):
+
+```sh
+psh plugin search
+psh plugin install markdown-viewer
+```
+
+| Official plugin | |
+|---|---|
+| `markdown-viewer` | Formatted Markdown; edit beside a live preview |
+| `code-editor` | Source and config files with syntax colours; edit and save |
+| `csv-viewer` | CSV and TSV as a sortable, filterable table |
+| `json-viewer` | JSON and JSON Lines as a foldable, searchable tree |
+| `archive-viewer` | Browse ZIP and tar archives; read `.cbz` comics |
+| `epub-reader` | EPUB e-books with contents and text size |
+| Themes | Nord, Catppuccin, Gruvbox, Solarized |
+
+A web plugin sees a file's plaintext only when the user opens that file
+with it, at an opaque origin with no network. How to write one, and how
+signing works: [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Not yet
 
