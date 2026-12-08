@@ -42,10 +42,15 @@ async fn upload(photos: &ProtonPhotosClient, name: &str, seed: u8, at: i64) -> N
         .unwrap()
 }
 
+/// Album invitations belong to the Photos client: the Drive client's
+/// listing asks for Drive target types only.
 async fn accept_all(member: &ProtonPhotosClient) {
     let drive = member.drive_client();
-    for invitation in drive.list_incoming_invitations().await.unwrap() {
-        drive
+    assert!(drive.list_incoming_invitations().await.unwrap().is_empty());
+    let invitations = member.list_incoming_invitations().await.unwrap();
+    assert!(!invitations.is_empty());
+    for invitation in invitations {
+        member
             .accept_invitation(&invitation.invitation_id)
             .await
             .unwrap();

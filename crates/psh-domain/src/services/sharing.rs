@@ -486,6 +486,30 @@ impl SharingService {
         self.sharing.incoming_invitations(ctx.user_id()).await
     }
 
+    /// `GET v2/user-link-access`: the caller's pending invitations to `link`
+    /// or to one of its ancestors, oldest first. Only invitations addressed
+    /// to the caller are ever returned, so asking about any link reveals
+    /// nothing beyond what `incoming` already lists.
+    pub async fn link_access(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        link: &LinkId,
+    ) -> Result<Vec<Invitation>> {
+        ctx.require(Scope::Full)?;
+        let incoming = self.sharing.incoming_invitations(ctx.user_id()).await?;
+        if incoming.is_empty() {
+            return Ok(incoming);
+        }
+        let chain = self.sharing.ancestors(volume, link).await?;
+        Ok(incoming
+            .into_iter()
+            .filter(|invitation| {
+                &invitation.volume_id == volume && chain.contains(&invitation.root_link_id)
+            })
+            .collect())
+    }
+
     /// `GET v2/shares/invitations/{id}`
     pub async fn invitation(
         &self,

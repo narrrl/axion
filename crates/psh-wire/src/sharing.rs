@@ -288,9 +288,32 @@ pub struct IncomingInvitationItem {
     pub volume_id: String,
     #[serde(rename = "ShareID")]
     pub share_id: String,
-    /// `1` folder, `2` file.
+    /// `1` folder, `2` file, `3` album.
     #[serde(rename = "ShareTargetType")]
     pub share_target_type: u8,
+}
+
+/// `GET v2/user-link-access` (upstream `LinkAccessesResponseDto`; SDK
+/// `UserLinkAccessResponse`): the caller's pending invitations that grant
+/// access to a link, directly or through an ancestor. `ContextShare` is the
+/// share the caller already reaches the link through; this server leaves it
+/// null, which the schema allows.
+#[derive(Debug, Serialize)]
+pub struct LinkAccessResponse {
+    #[serde(rename = "ContextShare")]
+    pub context_share: Option<()>,
+    #[serde(rename = "Invitations")]
+    pub invitations: Vec<IncomingInvitationItem>,
+}
+
+/// Query of `GET v2/user-link-access` (upstream
+/// `get_drive-v2-user-link-access`). `ShareID` is accepted and ignored.
+#[derive(Debug, Default, Deserialize)]
+pub struct LinkAccessQuery {
+    #[serde(rename = "VolumeID", default)]
+    pub volume_id: Option<String>,
+    #[serde(rename = "LinkID", default)]
+    pub link_id: Option<String>,
 }
 
 /// `GET v2/shares/invitations/{id}` (upstream

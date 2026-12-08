@@ -68,6 +68,22 @@ async fn a_shared_folder_opens_for_the_invitee() {
     assert_eq!(incoming[0].node_name.as_deref(), Some("Holiday"));
     assert!(incoming[0].is_folder);
     assert_eq!(incoming[0].role, MemberRole::Editor);
+
+    // `v2/user-link-access`: the folder's invitation covers the folder and
+    // the file inside it, and names the folder; Alice's other file is not
+    // covered.
+    for covered in [&folder, &file] {
+        let for_node = bob.list_incoming_invitations_for(covered).await.unwrap();
+        assert_eq!(for_node.len(), 1, "{covered}");
+        assert_eq!(for_node[0].invitation_id, incoming[0].invitation_id);
+        assert_eq!(for_node[0].node_uid, folder);
+    }
+    assert!(
+        bob.list_incoming_invitations_for(&private)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         bob.enumerate_shared_with_me_node_uids()
             .await

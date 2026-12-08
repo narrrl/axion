@@ -239,7 +239,8 @@ Notes:
 | `GET`/`POST drive/v2/shares/{sid}/invitations`, `PUT`/`DELETE …/{iid}` | ✅ |
 | `GET drive/v2/shares/{sid}/members`, `PUT`/`DELETE …/{mid}` | ✅ |
 | `GET`/`POST drive/v2/shares/{sid}/external-invitations`, `DELETE …/{iid}` | ✅ (stored only) |
-| `GET drive/v2/shares/invitations`, `GET …/{iid}`, `POST …/{iid}/accept`, `…/reject` | ✅ |
+| `GET drive/v2/shares/invitations` (honours `ShareTargetTypes[]`), `GET …/{iid}`, `POST …/{iid}/accept`, `…/reject` | ✅ |
+| `GET drive/v2/user-link-access` (invitations to a link or its ancestors; `ContextShare` always null) | ✅ |
 | `GET drive/v2/sharedwithme` | ✅ |
 | `GET drive/v2/volumes/{vid}/shares` (shared by me) | ✅ |
 | Member writes (editors uploading, renaming, moving, trashing) | ✅ |

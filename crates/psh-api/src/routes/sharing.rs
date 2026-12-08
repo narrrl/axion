@@ -3,7 +3,7 @@
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::routing::{get, post, put};
 use psh_domain::ids::{
     AddressId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId, VolumeId,
@@ -17,9 +17,10 @@ use psh_wire::sharing::{
     DeleteShareQuery, EditorsCanShareRequest, ExternalInvitation, ExternalInvitationResponse,
     ExternalInvitationsResponse, IncomingInvitation, IncomingInvitationItem,
     IncomingInvitationsResponse, InvitationDetailsResponse, InvitationLink, InvitationResponse,
-    InvitationShare, InvitationsResponse, LinkMembership, MembersResponse, PermissionsRequest,
-    ShareInvitation, ShareMember, SharedAlbum, SharedAlbumsResponse, SharedByMeLink,
-    SharedByMeResponse, SharedWithMeLink, SharedWithMeResponse,
+    InvitationShare, InvitationsResponse, LinkAccessQuery, LinkAccessResponse, LinkMembership,
+    MembersResponse, PermissionsRequest, ShareInvitation, ShareMember, SharedAlbum,
+    SharedAlbumsResponse, SharedByMeLink, SharedByMeResponse, SharedWithMeLink,
+    SharedWithMeResponse,
 };
 
 use super::drive::{Reply, reply};
@@ -60,6 +61,7 @@ pub fn routes() -> Router<AppState> {
             axum::routing::delete(delete_external_invitation),
         )
         .route("/drive/v2/shares/invitations", get(incoming))
+        .route("/drive/v2/user-link-access", get(link_access))
         .route("/drive/v2/shares/invitations/{invitation}", get(invitation))
         .route(
             "/drive/v2/shares/invitations/{invitation}/accept",
@@ -461,6 +463,7 @@ async fn incoming(
     State(state): State<AppState>,
     Authed(ctx): Authed,
     query: Result<Query<AnchorQuery>, QueryRejection>,
+    RawQuery(raw): RawQuery,
 ) -> Reply<IncomingInvitationsResponse> {
     if anchor_query(query)?.is_some() {
         return reply(IncomingInvitationsResponse {
@@ -469,20 +472,77 @@ async fn incoming(
             anchor_id: None,
         });
     }
+    let wanted = share_target_types(raw.as_deref())?;
     let invitations = state.sharing.incoming(&ctx).await?;
     reply(IncomingInvitationsResponse {
         invitations: invitations
             .into_iter()
-            .map(|invitation| IncomingInvitationItem {
-                invitation_id: invitation.id.into_string(),
-                volume_id: invitation.volume_id.into_string(),
-                share_id: invitation.share_id.into_string(),
-                share_target_type: target_type(invitation.root_link_type),
+            .map(incoming_item)
+            .filter(|item| {
+                wanted
+                    .as_ref()
+                    .is_none_or(|w| w.contains(&item.share_target_type))
             })
             .collect(),
         more: false,
         anchor_id: None,
     })
+}
+
+/// `GET v2/user-link-access?VolumeID=…&LinkID=…`
+async fn link_access(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    query: Result<Query<LinkAccessQuery>, QueryRejection>,
+) -> Reply<LinkAccessResponse> {
+    let Query(query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let (Some(volume), Some(link)) = (
+        query.volume_id.filter(|v| !v.is_empty()),
+        query.link_id.filter(|l| !l.is_empty()),
+    ) else {
+        return Err(ApiError::BadRequest(
+            "VolumeID and LinkID are required".into(),
+        ));
+    };
+    let invitations = state
+        .sharing
+        .link_access(&ctx, &VolumeId::new(volume), &LinkId::new(link))
+        .await?;
+    reply(LinkAccessResponse {
+        context_share: None,
+        invitations: invitations.into_iter().map(incoming_item).collect(),
+    })
+}
+
+fn incoming_item(invitation: model::Invitation) -> IncomingInvitationItem {
+    IncomingInvitationItem {
+        invitation_id: invitation.id.into_string(),
+        volume_id: invitation.volume_id.into_string(),
+        share_id: invitation.share_id.into_string(),
+        share_target_type: target_type(invitation.root_link_type),
+    }
+}
+
+/// The `ShareTargetTypes[]` filter of a listing (repeated, so not a serde
+/// query field), or `None` when the client sent none: then everything is
+/// listed, as before the filter existed.
+fn share_target_types(raw: Option<&str>) -> ApiResult<Option<Vec<u8>>> {
+    let mut wanted = Vec::new();
+    for pair in raw.unwrap_or_default().split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if matches!(
+            key,
+            "ShareTargetTypes[]" | "ShareTargetTypes%5B%5D" | "ShareTargetTypes"
+        ) {
+            let kind = value.parse().map_err(|_| {
+                ApiError::BadRequest(format!("bad ShareTargetTypes value {value:?}"))
+            })?;
+            wanted.push(kind);
+        }
+    }
+    Ok((!wanted.is_empty()).then_some(wanted))
 }
 
 async fn invitation(
