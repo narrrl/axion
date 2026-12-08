@@ -40,6 +40,8 @@ jobs:
       - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: scripts/build-web.sh
       - run: cargo build --locked -p psh-server
+      # The photos and accessibility tests fill an account with it.
+      - run: cargo build --locked -p psh-conformance --example seed
       - run: npm install --no-save --no-package-lock playwright@1.65.2
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"

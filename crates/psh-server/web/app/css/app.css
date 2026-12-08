@@ -139,7 +139,13 @@
 .toolbar .spacer { flex: 1; }
 .toolbar .filter { width: min(240px, 100%); }
 .toolbar .filter input { min-height: var(--control-height) !important; }
-.selection-bar { background: var(--primary-soft); }
+/* One row at every width, scrolling sideways when the actions do not fit:
+   a bar that wraps grows taller than the bar it replaces and moves the
+   rows under the pointer between the two clicks of a double click. Every
+   action is also in the More menu at its end. */
+.selection-bar { background: var(--primary-soft); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.selection-bar > * { flex: none; }
+.selection-bar > :last-child { position: sticky; right: 0; background: var(--primary-soft); box-shadow: -12px 0 12px -4px var(--primary-soft); }
 .selection-bar .selection-count { font-weight: var(--weight-semibold); margin-right: var(--space-2); }
 .selection-bar .btn.ghost:not(:disabled):hover { background: var(--primary-soft-hover); }
 .destination-bar { background: var(--warning-soft); }
@@ -446,8 +452,7 @@ html:has(dialog.preview[open]) { overscroll-behavior-x: none; }
 
 @media (max-width: 560px) {
   /* One row of icon buttons that scrolls rather than wrapping. */
-  .selection-bar { flex-wrap: nowrap; overflow-x: auto; gap: var(--space-1); scrollbar-width: none; }
-  .selection-bar > * { flex: none; }
+  .selection-bar { gap: var(--space-1); }
   .file-table th.col-modified, .file-table td.cell-modified { display: none; }
   .file-table .name-meta { display: block; }
   .row-actions .btn { opacity: 1 !important; }

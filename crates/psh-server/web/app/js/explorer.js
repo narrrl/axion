@@ -10,6 +10,9 @@ import { fileIcon, openPreview } from "./preview.js";
 import { chooseDestination, save } from "./worker-client.js";
 import { linkDialog, accessDialog, versionsDialog } from "./dialogs.js";
 
+/// Two clicks on the same item within this many milliseconds open it.
+const DOUBLE_CLICK_MS = 500;
+
 const stored = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(`psh.${key}`)) ?? fallback; } catch { return fallback; }
 };
@@ -435,7 +438,6 @@ export class Explorer {
 
   wireItem(node, item) {
     node.addEventListener("click", event => this.clickItem(event, item));
-    node.addEventListener("dblclick", () => this.open(item));
     node.addEventListener("keydown", event => this.keyItem(event, item));
     node.addEventListener("focus", () => { this.focusId = item.id; });
     node.addEventListener("contextmenu", event => {
@@ -460,6 +462,14 @@ export class Explorer {
     if (event.target.closest("button, input, label")) return;
     // Touch opens on tap, as phones have no double click.
     if (event.pointerType === "touch" && !this.selected.size) return this.open(item);
+    // A double click is two clicks on the same item, counted here: the
+    // first click re-renders the rows, and some browsers then fire no
+    // dblclick because the second click lands on a new element.
+    const now = performance.now();
+    const plain = !event.shiftKey && !event.ctrlKey && !event.metaKey;
+    const again = plain && this.lastClick?.id === item.id && now - this.lastClick.at < DOUBLE_CLICK_MS;
+    this.lastClick = again || !plain ? null : { id: item.id, at: now };
+    if (again) return this.open(item);
     if (event.shiftKey && this.anchorId) {
       const items = this.items;
       const from = items.findIndex(candidate => candidate.id === this.anchorId);

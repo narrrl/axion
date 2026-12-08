@@ -30,6 +30,12 @@ the notes say so.
 - Moving rows onto a folder no longer shows the upload overlay.
 - The preview's Share, Download and Save buttons keep their names on
   phones, where only their icons show.
+- Double-clicking a file or folder opens it in every browser. The first
+  click re-renders the list, and some browsers (Chromium 156) fired no
+  double click on the new row.
+- The bar of actions for selected items stays one row high, scrolling
+  sideways when it does not fit, instead of wrapping and pushing the list
+  down under the pointer.
 
 ## [0.1.0]
 
