@@ -354,18 +354,24 @@ Notes:
   as for visitors and `Name` as `[NameKeyPacket, data]`. Removing the link
   removes its bookmarks.
 
-## Extensions
+## Axion's own API (`axion/v1`)
+
+Not part of the Proton API, and no Proton endpoint lives here. Apps call it
+only through [axion-client](https://github.com/narrrl/axion-client). The
+same endpoints answer under the old `x/v1/` prefix for one release, with a
+`Deprecation: true` header and a `Link` to their `axion/v1` path.
 
 | Endpoint | State |
 |---|---|
-| `GET x/v1/capabilities` | ✅ |
-| `GET x/v1/instance` (unauthenticated) | ✅ name, announcement and trash retention from the dashboard settings or the config file |
-| `PUT x/v1/account/profile` | ✅ |
-| `POST x/v1/signup/check`, `POST x/v1/signup` (unauthenticated) | ✅ one-time invites from `psh invite create`; failures count toward the sign-in throttle |
-| `GET x/v1/search-indexes`, `GET`/`PUT`/`DELETE x/v1/search-indexes/{name}` | ✅ |
-| `GET x/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
-| `GET x/v1/mail/mailboxes`, `GET x/v1/mail/messages?Mailbox=&Page=&PageSize=` | ✅ |
-| `GET`/`PUT`/`DELETE x/v1/mail/messages/{id}`, `GET x/v1/mail/messages/{id}/body` | ✅ |
+| `GET axion/v1/server` (unauthenticated, no app version) | ✅ product, version, instance name, own modulus key, public-link origin |
+| `GET axion/v1/capabilities` | ✅ `Proton` and `Axion` feature lists; flat `Features` kept for old apps |
+| `GET axion/v1/instance` (unauthenticated) | ✅ name, announcement and trash retention from the dashboard settings or the config file |
+| `PUT axion/v1/account/profile` | ✅ |
+| `POST axion/v1/signup/check`, `POST axion/v1/signup` (unauthenticated) | ✅ one-time invites from `psh invite create`; failures count toward the sign-in throttle |
+| `GET axion/v1/search-indexes`, `GET`/`PUT`/`DELETE axion/v1/search-indexes/{name}` | ✅ |
+| `GET axion/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
+| `GET axion/v1/mail/mailboxes`, `GET axion/v1/mail/messages?Mailbox=&Page=&PageSize=` | ✅ |
+| `GET`/`PUT`/`DELETE axion/v1/mail/messages/{id}`, `GET axion/v1/mail/messages/{id}/body` | ✅ |
 | LMTP on `mail.lmtp_listen` (not HTTP; for the mail transfer agent) | ✅ |
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
@@ -387,16 +393,16 @@ Notes:
   whoever drives a test. `fault_control.rs` switches faults on and off
   under a signed-in SDK client and checks the routes are absent unless
   configured, and never on the API port.
-- The SDK has no client for `x/v1`; the conformance tests call these
+- The SDK has no client for `axion/v1`; the conformance tests call these
   endpoints through its authenticated `ApiHttpClient`, as an app would.
 - `x.account-profile` lets a full-scope session set its own user
-  `DisplayName` with `PUT x/v1/account/profile`. The updated name is visible
+  `DisplayName` with `PUT axion/v1/account/profile`. The updated name is visible
   through `GET core/v4/users`. An empty name clears the override. The
   extension conformance tests drive the write and read through the SDK.
 - Sign-up through an invite: the client generates the user key locked with
   `bcrypt(password, KeySalt)`, the address key with its token and
   signature, and the SRP verifier over `auth/v4/modulus`, then posts them to
-  `x/v1/signup`. The server checks their shape, creates the account as
+  `axion/v1/signup`. The server checks their shape, creates the account as
   `{Username}@{instance.domain}` with the invite's quota, and marks the
   invite used, in one transaction. `crates/psh-conformance/tests/signup.rs`
   signs in to the new account with the SDK.

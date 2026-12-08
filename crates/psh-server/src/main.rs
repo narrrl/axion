@@ -16,7 +16,7 @@ use tracing_subscriber::prelude::*;
 use zeroize::Zeroizing;
 
 #[derive(Debug, Parser)]
-#[command(name = "psh", version, about = "proton-drive-selfhosted server")]
+#[command(name = "psh", version, about = "Axion server")]
 struct Cli {
     /// TOML configuration file. `PSH_*` environment variables override it.
     #[arg(long, short, env = "PSH_CONFIG", global = true)]
@@ -184,8 +184,14 @@ enum ModulusCommand {
         dir: PathBuf,
     },
     /// Print the key apps must trust to sign in, or nothing if the instance
-    /// uses Proton's modulus.
-    Key,
+    /// uses Proton's modulus. Apps fetch it from `axion/v1/server` and pin
+    /// it on first use.
+    Key {
+        /// Print only its OpenPGP fingerprint, the one apps pin: give it to
+        /// users so they can compare before their first sign-in.
+        #[arg(long)]
+        fingerprint: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -391,7 +397,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         database = %config.database_label(),
-        "starting proton-drive-selfhosted"
+        "starting Axion"
     );
     let running = server::spawn(services.clone(), config.server.listen).await?;
     let metrics = match config.metrics.listen {
@@ -451,9 +457,15 @@ async fn modulus(config: Config, command: ModulusCommand) -> anyhow::Result<()> 
                 "set auth.srp_modulus and auth.srp_modulus_key to them; apps need the key to sign in"
             );
         }
-        ModulusCommand::Key => {
+        ModulusCommand::Key { fingerprint } => {
             if let Some(key) = config.auth.moduli()?.current().signer() {
-                print!("{key}");
+                if fingerprint {
+                    let parsed = proton_sdk::crypto::PublicKey::from_armored(key)
+                        .context("the configured modulus key does not parse")?;
+                    println!("{}", parsed.fingerprint());
+                } else {
+                    print!("{key}");
+                }
             }
         }
     }

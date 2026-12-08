@@ -203,7 +203,7 @@ virtual_transport = lmtp:inet:127.0.0.1:2424
 
 Unknown recipients are refused before the message is sent, a full account
 answers `552 5.2.2`, and the agent bounces or retries as usual. Mail
-counts against the account's quota. Apps read it through `x/v1/mail`.
+counts against the account's quota. Apps read it through `axion/v1/mail`.
 
 ## Accounts and quotas
 

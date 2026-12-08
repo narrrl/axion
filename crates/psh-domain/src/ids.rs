@@ -104,7 +104,7 @@ entity_id!(
 );
 
 entity_id!(
-    /// A received mail message (`x/v1/mail`).
+    /// A received mail message (`axion/v1/mail`).
     MailId
 );
 

@@ -1,6 +1,6 @@
 [package]
 name = "psh-web"
-description = "Browser client for proton-drive-selfhosted"
+description = "Browser client for Axion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

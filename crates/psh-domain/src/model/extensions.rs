@@ -1,4 +1,4 @@
-//! What the `x/v1` extensions keep: features this server adds on top of the
+//! What the `axion/v1` extensions keep: features this server adds on top of the
 //! Proton API.
 
 use crate::ids::BlockId;

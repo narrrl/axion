@@ -1,4 +1,5 @@
-//! `x/v1/mail`: received mail, encrypted to its recipient.
+//! `axion/v1/mail`: received mail, encrypted to its recipient. Paths here
+//! are relative; `routes.rs` mounts them under `axion/v1` (and `axion/v1`).
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
@@ -21,13 +22,13 @@ use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/x/v1/mail/mailboxes", get(mailboxes))
-        .route("/x/v1/mail/messages", get(messages))
+        .route("/mail/mailboxes", get(mailboxes))
+        .route("/mail/messages", get(messages))
         .route(
-            "/x/v1/mail/messages/{id}",
+            "/mail/messages/{id}",
             get(message).put(update).delete(delete),
         )
-        .route("/x/v1/mail/messages/{id}/body", get(body))
+        .route("/mail/messages/{id}/body", get(body))
 }
 
 fn info(message: MailMessage) -> MailMessageInfo {

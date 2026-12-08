@@ -315,7 +315,7 @@ impl Services {
             mail: self.mail.clone(),
             settings: self.settings.clone(),
             public_url: self.public_url.clone(),
-            info: ServerInfo::default(),
+            info: ServerInfo::default().with_modulus_key(self.moduli.current().signer()),
             health: Some(Arc::new(StoreHealth(self.store.clone()))),
             metrics: self.metrics.clone(),
             faults: self.faults.clone(),

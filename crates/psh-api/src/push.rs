@@ -1,4 +1,4 @@
-//! Push notifications for volume events: `GET x/v1/events/stream`.
+//! Push notifications for volume events: `GET axion/v1/events/stream`.
 //!
 //! The stream carries no event content, only "volume V's latest event is
 //! now E"; clients read the events through the Proton endpoints they

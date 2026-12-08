@@ -1,4 +1,4 @@
-# proton-drive-selfhosted configuration.
+# Axion (psh) configuration.
 #
 # Every key can also be set with an environment variable: PSH_<SECTION>__<KEY>,
 # e.g. PSH_SERVER__LISTEN=0.0.0.0:8080.
@@ -134,7 +134,7 @@ filter = "info,sqlx=warn,pgp=error"
 # Unset, nothing is exported. A hosted collector's API key goes into the
 # OTEL_EXPORTER_OTLP_HEADERS environment variable ("key=value,...").
 # otlp_endpoint = "http://127.0.0.1:4318"
-# service_name = "proton-drive-selfhosted"
+# service_name = "axion"
 # Share of new traces to keep; requests with a traceparent keep its choice.
 # sample_ratio = 1.0
 

@@ -1,6 +1,6 @@
 [package]
 name = "psh-mail"
-description = "Mail adapters of proton-drive-selfhosted: OpenPGP sealing of received mail and the LMTP listener"
+description = "Mail adapters of Axion: OpenPGP sealing of received mail and the LMTP listener"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

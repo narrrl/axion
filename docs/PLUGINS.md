@@ -149,7 +149,7 @@ Host functions, each behind a permission:
 | `http:<host>` | outbound HTTP(S) to that host only |
 | `mail` | send system mail through the configured relay |
 | `schedule` | run on a cron-like schedule |
-| `routes` | endpoints under `/x/v1/plugins/<id>/…`, called with the user's session |
+| `routes` | endpoints under `/axion/v1/plugins/<id>/…`, called with the user's session |
 | `admin` | a card on the dashboard, rendered from JSON |
 | `stats` | the instance counters `psh diagnose` reads |
 
@@ -162,7 +162,7 @@ Rules:
   dashboard's health panel.
 - No ambient authority: no file system, no sockets, no clock beyond
   what the host hands over.
-- `x/v1/capabilities` lists enabled plugins and their web entries, so
+- `axion/v1/capabilities` lists enabled plugins and their web entries, so
   apps can tell what an instance offers.
 
 ## Web half
@@ -272,5 +272,5 @@ Web (client side, sees plaintext):
 - Photos: map from EXIF GPS, duplicate finder (perceptual hash),
   on-device object tagging with tags stored encrypted.
 - Full-text search for text and PDF, indexed in the browser and synced
-  encrypted through `x/v1/search-indexes`.
+  encrypted through `axion/v1/search-indexes`.
 - Themes, and a notes app on top of Drive files.

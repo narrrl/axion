@@ -1,4 +1,4 @@
-//! Sign-up with a one-time invite (`x/v1/signup`, psh-wire::extensions).
+//! Sign-up with a one-time invite (`axion/v1/signup`, psh-wire::extensions).
 //!
 //! Everything secret is made here: the user key locked with the passphrase
 //! derived from the password, the address key with its token and
@@ -18,7 +18,7 @@ use super::account::Account;
 pub async fn check(token: &str) -> Result<Value> {
     let offer = json_request(
         "POST",
-        "/x/v1/signup/check",
+        "/axion/v1/signup/check",
         Some(&json!({"Token": token})),
         None,
         None,
@@ -63,7 +63,7 @@ pub async fn sign_up(
     }
     let offer = json_request(
         "POST",
-        "/x/v1/signup/check",
+        "/axion/v1/signup/check",
         Some(&json!({"Token": token})),
         None,
         None,
@@ -122,7 +122,7 @@ pub async fn sign_up(
             "Salt": verifier.salt, "Verifier": verifier.verifier,
         },
     });
-    let created = json_request("POST", "/x/v1/signup", Some(&body), None, None)
+    let created = json_request("POST", "/axion/v1/signup", Some(&body), None, None)
         .await
         .map_err(|error| {
             if error.code(2500) {

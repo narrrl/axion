@@ -1,6 +1,6 @@
 [package]
 name = "psh-provision"
-description = "Key material for new proton-drive-selfhosted accounts"
+description = "Key material for new Axion accounts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

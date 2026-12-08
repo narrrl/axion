@@ -1,6 +1,6 @@
 [package]
 name = "psh-api"
-description = "HTTP API of proton-drive-selfhosted: Proton wire protocol over axum"
+description = "HTTP API of Axion: the Proton Drive wire protocol and axion/v1, over axum"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

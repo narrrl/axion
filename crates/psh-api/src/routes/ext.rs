@@ -1,4 +1,6 @@
-//! `x/v1/*` extensions and the health probe.
+//! Axion's own endpoints and the health probe. Paths here are relative:
+//! `routes.rs` mounts them under `axion/v1`, and under the deprecated
+//! `x/v1` for one release.
 
 use axum::extract::rejection::QueryRejection;
 use std::convert::Infallible;
@@ -24,8 +26,8 @@ use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
     AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
     InstanceResponse, PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo,
-    SearchIndexResponse, SearchIndexesResponse, SignupCheckRequest, SignupCheckResponse,
-    SignupRequest, SignupResponse, VolumeEventNotice,
+    SearchIndexResponse, SearchIndexesResponse, ServerResponse, SignupCheckRequest,
+    SignupCheckResponse, SignupRequest, SignupResponse, VolumeEventNotice,
 };
 use serde::Serialize;
 
@@ -35,9 +37,9 @@ use crate::extract::{Authed, ClientAddress, UID_HEADER, WireJson, base64_field, 
 use crate::push;
 use crate::state::AppState;
 
-/// Feature names a client can rely on, one per milestone of the API
-/// surface (see docs/API_COVERAGE.md).
-const FEATURES: &[&str] = &[
+/// Milestones of the Proton Drive API this server implements (see
+/// docs/API_COVERAGE.md).
+const PROTON_FEATURES: &[&str] = &[
     "auth",
     "auth.totp",
     "core.keys",
@@ -50,11 +52,15 @@ const FEATURES: &[&str] = &[
     "drive.albums",
     "drive.sharing",
     "drive.public-links",
-    "x.search-indexes",
-    "x.account-profile",
-    "x.events-stream",
-    "x.signup",
-    "x.mail",
+];
+
+/// Axion's own features, each an `axion/v1` surface.
+const AXION_FEATURES: &[&str] = &[
+    "search-indexes",
+    "account-profile",
+    "events-stream",
+    "signup",
+    "mail",
 ];
 
 /// Room for three armored keys, a token, a signature and the verifier.
@@ -65,23 +71,23 @@ const SEARCH_INDEX_BODY_LIMIT: usize = MAX_SEARCH_INDEX_SIZE / 3 * 4 + 64 * 1024
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/x/v1/capabilities", get(capabilities))
+        .route("/capabilities", get(capabilities))
         .route(
-            "/x/v1/account/profile",
+            "/account/profile",
             put(update_profile).layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/x/v1/events/stream", get(event_stream))
+        .route("/events/stream", get(event_stream))
         .route(
-            "/x/v1/signup/check",
+            "/signup/check",
             post(signup_check).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
-            "/x/v1/signup",
+            "/signup",
             post(signup).layer(DefaultBodyLimit::max(SIGNUP_BODY_LIMIT)),
         )
-        .route("/x/v1/search-indexes", get(search_indexes))
+        .route("/search-indexes", get(search_indexes))
         .route(
-            "/x/v1/search-indexes/{name}",
+            "/search-indexes/{name}",
             get(search_index)
                 .put(put_search_index)
                 .delete(delete_search_index)
@@ -89,22 +95,53 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-/// Outside the app-version check: probes are not Proton clients.
-pub fn health_routes() -> Router<AppState> {
+/// Outside the app-version check: probes are not Proton clients. Relative
+/// like [`routes`].
+pub fn public_routes() -> Router<AppState> {
     Router::new()
-        .route("/healthz", get(health))
-        .route("/x/v1/instance", get(instance))
+        .route("/instance", get(instance))
+        .route("/server", get(server))
+}
+
+/// `/healthz`, at the root.
+pub fn health_routes() -> Router<AppState> {
+    Router::new().route("/healthz", get(health))
 }
 
 async fn capabilities(State(state): State<AppState>) -> Json<Ok<CapabilitiesResponse>> {
     Json(Ok::new(CapabilitiesResponse {
         server: state.info.name,
+        product: state.info.product,
         version: state.info.version,
-        features: FEATURES.to_vec(),
+        proton: PROTON_FEATURES.to_vec(),
+        axion: AXION_FEATURES.to_vec(),
+        features: PROTON_FEATURES
+            .iter()
+            .map(|feature| (*feature).to_owned())
+            .chain(AXION_FEATURES.iter().map(|feature| format!("x.{feature}")))
+            .collect(),
     }))
 }
 
-/// `GET x/v1/instance`: outside the app-version check, so the sign-in
+/// `GET axion/v1/server`: outside the app-version check, so an app can ask
+/// before it signs in whether it talks to Axion, and which modulus key to
+/// trust.
+async fn server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Ok<ServerResponse>>> {
+    let settings = state.settings.effective().await?;
+    Result::Ok(Json(Ok::new(ServerResponse {
+        product: state.info.product.to_owned(),
+        api: "proton-drive".to_owned(),
+        version: state.info.version.to_owned(),
+        name: settings.name,
+        modulus_key: state.info.modulus_key.as_deref().map(str::to_owned),
+        public_link_base: super::storage::public_base(&state, &headers),
+    })))
+}
+
+/// `GET axion/v1/instance`: outside the app-version check, so the sign-in
 /// page can ask before any client headers exist.
 async fn instance(State(state): State<AppState>) -> ApiResult<Json<Ok<InstanceResponse>>> {
     let settings = state.settings.effective().await?;
@@ -215,7 +252,7 @@ async fn health(State(state): State<AppState>) -> Response {
 
 // ---- Event push -------------------------------------------------------------
 
-/// `GET x/v1/events/stream?Volumes=a,b`: server-sent events, one
+/// `GET axion/v1/events/stream?Volumes=a,b`: server-sent events, one
 /// `event: volume` frame per volume on connect and whenever its latest event
 /// ID changes. See [`crate::push`].
 async fn event_stream(
@@ -342,7 +379,7 @@ impl Watch {
     }
 }
 
-/// `POST x/v1/signup/check`: what an invite offers. Unauthenticated.
+/// `POST axion/v1/signup/check`: what an invite offers. Unauthenticated.
 async fn signup_check(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,
@@ -356,7 +393,7 @@ async fn signup_check(
     })
 }
 
-/// `POST x/v1/signup`: create an account with an invite. Unauthenticated.
+/// `POST axion/v1/signup`: create an account with an invite. Unauthenticated.
 async fn signup(
     State(state): State<AppState>,
     ClientAddress(address): ClientAddress,

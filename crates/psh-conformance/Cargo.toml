@@ -1,6 +1,6 @@
 [package]
 name = "psh-conformance"
-description = "Drives a real proton-drive-selfhosted server with the published Proton SDK"
+description = "Drives a real Axion server with the published Proton SDK"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,8 +26,9 @@ tokio = { workspace = true, features = ["io-util"] }
 zeroize.workspace = true
 
 [dev-dependencies]
-psh-client.workspace = true
+axion-client.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true

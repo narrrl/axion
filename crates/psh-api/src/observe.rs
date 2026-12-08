@@ -258,6 +258,7 @@ fn api_shaped(path: &str) -> bool {
         "storage",
         "tests",
         "x",
+        "axion",
     ];
     let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
     PREFIXES.contains(&first)
@@ -285,6 +286,7 @@ mod tests {
         assert!(api_shaped("/drive/v2/volumes/{id}/nope"));
         assert!(api_shaped("/core/v4/whatever"));
         assert!(api_shaped("/x/v1/nope"));
+        assert!(api_shaped("/axion/v1/nope"));
         assert!(!api_shaped("/.env"));
         assert!(!api_shaped("/wp/wp-login.php"));
         assert!(!api_shaped("/"));

@@ -382,8 +382,8 @@ async fn health_and_capabilities() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["Status"], "ok");
-    let (_, _, caps) = Call::new("GET", "/x/v1/capabilities").send(&app).await;
-    assert_eq!(caps["Server"], "proton-drive-selfhosted");
+    let (_, _, caps) = Call::new("GET", "/axion/v1/capabilities").send(&app).await;
+    assert_eq!(caps["Server"], "axion");
     assert!(
         caps["Features"]
             .as_array()

@@ -3,7 +3,7 @@
 //! The server cannot search names it never sees, so the worker builds the
 //! index itself: it walks the tree once, decrypting every name, and keeps the
 //! result in memory. It stores the index on the server as a search-index
-//! blob (`x/v1/search-indexes`), encrypted to and signed by the account's
+//! blob (`axion/v1/search-indexes`), encrypted to and signed by the account's
 //! primary address key, so later sessions and other browsers start from it.
 //! Each search first pulls the volume events since the index's cursor and
 //! re-reads only the links they name.
@@ -30,7 +30,7 @@ use super::drive::{Drive, Link};
 const VERSION: u8 = 1;
 /// Results returned for one query.
 const LIMIT: usize = 200;
-/// Stale-revision refusal from `PUT x/v1/search-indexes/{name}`.
+/// Stale-revision refusal from `PUT axion/v1/search-indexes/{name}`.
 const STALE_REVISION: u64 = 2000;
 /// The log never forces a new base below this many changes.
 const LOG_FLOOR: usize = 256;
@@ -159,7 +159,7 @@ impl Search {
 
     fn blob_path(&self, log: bool) -> String {
         let suffix = if log { ".log" } else { "" };
-        format!("/x/v1/search-indexes/{}{suffix}", component(&self.name))
+        format!("/axion/v1/search-indexes/{}{suffix}", component(&self.name))
     }
 
     /// Brings the index up to date, then matches `query` against names.

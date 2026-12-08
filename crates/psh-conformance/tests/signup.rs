@@ -1,4 +1,4 @@
-//! Invite sign-up: `x/v1/signup/check` and `x/v1/signup`. The keys are made
+//! Invite sign-up: `axion/v1/signup/check` and `axion/v1/signup`. The keys are made
 //! the way a client makes them (here with psh-provision, which uses the
 //! SDK's crypto), and the new account is then used through the SDK.
 
@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 const PASSWORD: &str = "a password chosen in the browser";
 
-/// The `x/v1/signup` body for `username`, with keys built as a client
+/// The `axion/v1/signup` body for `username`, with keys built as a client
 /// builds them.
 fn signup_body(instance: &Instance, token: &str, username: &str) -> Value {
     let spec = AccountSpec {
@@ -77,9 +77,10 @@ async fn an_invite_creates_an_account_the_sdk_signs_into() {
         .unwrap();
     let config = instance.client_config();
 
-    let capabilities: Value = proton_sdk::http::get_unauthenticated(&config, "x/v1/capabilities")
-        .await
-        .unwrap();
+    let capabilities: Value =
+        proton_sdk::http::get_unauthenticated(&config, "axion/v1/capabilities")
+            .await
+            .unwrap();
     assert!(
         capabilities["Features"]
             .as_array()
@@ -89,7 +90,7 @@ async fn an_invite_creates_an_account_the_sdk_signs_into() {
     );
 
     let offer: Value =
-        post_unauthenticated(&config, "x/v1/signup/check", &json!({"Token": *token}))
+        post_unauthenticated(&config, "axion/v1/signup/check", &json!({"Token": *token}))
             .await
             .unwrap();
     assert_eq!(offer["MaxSpace"], 3_i64 << 30);
@@ -97,7 +98,7 @@ async fn an_invite_creates_an_account_the_sdk_signs_into() {
 
     let created: Value = post_unauthenticated(
         &config,
-        "x/v1/signup",
+        "axion/v1/signup",
         &signup_body(&instance, &token, "carol"),
     )
     .await
@@ -112,14 +113,16 @@ async fn an_invite_creates_an_account_the_sdk_signs_into() {
 
     // The invite is used up.
     assert_eq!(
-        status(post_unauthenticated(&config, "x/v1/signup/check", &json!({"Token": *token})).await),
+        status(
+            post_unauthenticated(&config, "axion/v1/signup/check", &json!({"Token": *token})).await
+        ),
         ResponseCode::DoesNotExist
     );
     assert_eq!(
         status(
             post_unauthenticated(
                 &config,
-                "x/v1/signup",
+                "axion/v1/signup",
                 &signup_body(&instance, &token, "dave"),
             )
             .await
@@ -155,7 +158,9 @@ async fn bad_tokens_and_taken_names_are_refused() {
     instance.create_user("alice", "pw").await;
     let config = instance.client_config();
     assert_eq!(
-        status(post_unauthenticated(&config, "x/v1/signup/check", &json!({"Token": "nope"})).await),
+        status(
+            post_unauthenticated(&config, "axion/v1/signup/check", &json!({"Token": "nope"})).await
+        ),
         ResponseCode::DoesNotExist
     );
 
@@ -169,7 +174,7 @@ async fn bad_tokens_and_taken_names_are_refused() {
         status(
             post_unauthenticated(
                 &config,
-                "x/v1/signup",
+                "axion/v1/signup",
                 &signup_body(&instance, &token, "alice"),
             )
             .await
@@ -179,7 +184,7 @@ async fn bad_tokens_and_taken_names_are_refused() {
     // The refused attempt left the invite open.
     let _: Value = post_unauthenticated(
         &config,
-        "x/v1/signup",
+        "axion/v1/signup",
         &signup_body(&instance, &token, "bob"),
     )
     .await

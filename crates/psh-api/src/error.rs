@@ -133,7 +133,7 @@ impl ApiError {
             ApiError::NotImplemented => (
                 S::NOT_FOUND,
                 Code::NOT_FOUND,
-                "This endpoint is not implemented by proton-drive-selfhosted".into(),
+                "This endpoint is not implemented by Axion".into(),
             ),
         }
     }

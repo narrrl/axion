@@ -334,7 +334,7 @@ pub fn generate_modulus() -> Result<OwnModulus, ProvisionError> {
         .key_type(KeyType::Ed25519)
         .can_certify(true)
         .can_sign(true)
-        .primary_user_id("SRP modulus <srp-modulus@proton-drive-selfhosted>".into())
+        .primary_user_id("SRP modulus <srp-modulus@axion>".into())
         .build()
         .map_err(|e| pgp_error(&e))?;
     let key = params

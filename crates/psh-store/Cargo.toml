@@ -1,6 +1,6 @@
 [package]
 name = "psh-store"
-description = "SQLite and PostgreSQL persistence for proton-drive-selfhosted"
+description = "SQLite and PostgreSQL persistence for Axion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

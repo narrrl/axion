@@ -194,7 +194,7 @@ impl Client {
                 js_json(&self.account.as_ref().ok_or(DATA)?.profile())
             }
             "streamTarget" => {
-                // What the worker script needs to open `x/v1/events/stream`
+                // What the worker script needs to open `axion/v1/events/stream`
                 // for the drives open now. `fresh` first proves the tokens
                 // with a request, refreshing them when they expired.
                 let account = self

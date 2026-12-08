@@ -1,7 +1,7 @@
 # Architecture
 
-proton-drive-selfhosted is a server that speaks the Proton Drive API wire
-protocol. Clients built on [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
+Axion (`psh`) is a server that speaks the Proton Drive API wire protocol,
+plus its own API under `/axion/v1/`. Clients built on [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
 point their base URL at it and work unchanged.
 
 ## Principles
@@ -43,7 +43,7 @@ psh-wire ──► psh-client (for apps, over proton-sdk)
 | `psh-mail` | Mail adapters: the OpenPGP sealer that encrypts received mail to its recipient, and the LMTP listener. | psh-domain, rPGP, mail-parser |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
-| `psh-client` | For apps: probes `x/v1/capabilities`, follows `x/v1/events/stream` (reconnects, refreshes tokens), syncs search indexes, over a `proton-sdk` session. | proton-sdk, psh-wire |
+| `psh-client` | For apps: probes `axion/v1/capabilities`, follows `axion/v1/events/stream` (reconnects, refreshes tokens), syncs search indexes, over a `proton-sdk` session. | proton-sdk, psh-wire |
 | `psh-conformance` | Starts real servers and drives them with the SDK. | proton-sdk, psh-server |
 
 ## Metadata storage
@@ -341,7 +341,7 @@ share passphrase and the shared node's passphrase and name
   and bodies never reach logs.
 - `x-request-id` is accepted from clients and echoed, so app logs and server
   logs can be joined.
-- `GET /healthz` checks the database; `GET /x/v1/capabilities` tells clients
+- `GET /healthz` checks the database; `GET /axion/v1/capabilities` tells clients
   they talk to a self-hosted instance and which features it has.
 - `log.format = "json"` for log collectors.
 - `psh diagnose` prints a JSON report to attach to a bug report: versions,
@@ -409,13 +409,13 @@ share passphrase and the shared node's passphrase and name
 
 ## Extensions
 
-Endpoints Proton does not have live under `/x/v1/`. Real Proton answers them
-with an error, so apps can probe `x/v1/capabilities` and switch features on
+Endpoints Proton does not have live under `/axion/v1/`. Real Proton answers them
+with an error, so apps can probe `axion/v1/capabilities` and switch features on
 only against a self-hosted instance.
 
 ### Event push
 
-`GET x/v1/events/stream?Volumes=a,b` is a server-sent event stream that
+`GET axion/v1/events/stream?Volumes=a,b` is a server-sent event stream that
 tells clients when to pull, so they need not poll `events/latest`. It sends
 one `event: volume` frame per volume on connect, then one whenever a
 volume's latest event ID changes, with data `{"VolumeID", "EventID"}`. The
@@ -436,7 +436,7 @@ volumes.
 The server never sees plaintext names or content, so it cannot index them
 without breaking end-to-end encryption. The design is a client-built index:
 apps index locally, encrypt the index with a key only they hold, and sync it
-through `x/v1/search-indexes`, so search works across devices without
+through `axion/v1/search-indexes`, so search works across devices without
 trusting the server. A server-side indexer holding an unlocked key would be
 an explicit per-account opt-in, never a default.
 
@@ -474,7 +474,7 @@ search indexes, the body is stored first under a fresh ID and deleted again
 if the row is refused, and a trigger queues a deleted message's body for
 the orphan sweep.
 
-Reading is `x/v1/mail`. Clients decrypt with the address keys they already
+Reading is `axion/v1/mail`. Clients decrypt with the address keys they already
 unlock for Drive. Not built yet: import from IMAP or POP3 accounts (a
 `MailSource` adapter that fetches, seals and stores the same way), sending
 (client-encrypted, through a configured relay), and a local IMAP bridge for

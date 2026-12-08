@@ -28,7 +28,7 @@ use crate::{Error, Result};
 
 /// Longest armored key accepted at sign-up.
 const MAX_ARMORED_KEY: usize = 64 * 1024;
-/// Longest display name, in characters, as for `x/v1/account/profile`.
+/// Longest display name, in characters, as for `axion/v1/account/profile`.
 const MAX_DISPLAY_NAME: usize = 80;
 /// Throttle target shared by every invite token: guessing tokens is
 /// braked per address and overall.
@@ -141,7 +141,7 @@ impl SignupService {
         Ok(())
     }
 
-    /// `x/v1/signup/check`: what an open invite offers. Unknown, used and
+    /// `axion/v1/signup/check`: what an open invite offers. Unknown, used and
     /// expired tokens fail alike and count toward the throttle.
     pub async fn check(&self, token: &str, address: Option<IpAddr>) -> Result<InviteOffer> {
         self.throttle.check(THROTTLE_TARGET, address)?;
@@ -164,7 +164,7 @@ impl SignupService {
         }
     }
 
-    /// `x/v1/signup`: create the account and use up the invite.
+    /// `axion/v1/signup`: create the account and use up the invite.
     pub async fn sign_up(
         &self,
         token: &str,

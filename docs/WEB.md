@@ -119,7 +119,7 @@ focus stays in dialogs.
 
 ## Live updates
 
-While signed in, the worker reads `x/v1/events/stream` for the volumes it
+While signed in, the worker reads `axion/v1/events/stream` for the volumes it
 has open: My files, and Photos or a shared item once opened. The stream
 needs the session's headers, which `EventSource` cannot send, so the
 worker script reads it with `fetch`. It says only that a volume has new
@@ -284,13 +284,13 @@ here.
 
 `/signup#<token>` opens the sign-in page in sign-up mode. The token stays in
 the fragment, so it reaches the server only in the API calls, never in a
-request line. The page checks the invite (`x/v1/signup/check`) and shows
+request line. The page checks the invite (`axion/v1/signup/check`) and shows
 the address domain and quota. On submit the worker checks the modulus
 signature, derives the user key passphrase from the password and a new
 key salt, generates the user key and the address key (Ed25519 with an
 X25519 subkey, as `psh user create` does), encrypts the address key's
 passphrase to the user key and signs it, makes the SRP verifier and posts
-everything to `x/v1/signup`. It then signs in as usual and creates the
+everything to `axion/v1/signup`. It then signs in as usual and creates the
 photos volume, which the photo apps need and cannot make.
 
 ## Password change
@@ -332,8 +332,8 @@ in and was last used. **Sign out** ends one (`DELETE auth/v4/sessions/{uid}`);
 
 ## Photos
 
-`#/photos` shows the Photos library: what the Proton Photos apps and other
-SDK clients back up. The worker opens the photos share
+`#/photos` shows the Photos library: what SDK clients, such as Proton
+Gallery's Axion build, back up. The worker opens the photos share
 (`drive/v2/shares/photos`, creating the photos volume on first use) as a
 separate space and pages through `drive/volumes/{id}/photos`, newest first.
 Photos are grouped by the month they were taken and shown as thumbnails.
@@ -375,7 +375,7 @@ links they name, unlocking a parent's key through its ancestors when the
 walk did not see it. A cursor past event retention, or **Rebuild index**,
 rebuilds the index.
 
-The index is stored on the server through `x/v1/search-indexes` as two
+The index is stored on the server through `axion/v1/search-indexes` as two
 blobs: a base snapshot, `web-names-v1-{volume}`, and a log of the items
 changed or removed since it, `web-names-v1-{volume}.log`. Updates rewrite
 only the log, which names the base cursor it applies to; after a walk, or

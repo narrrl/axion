@@ -311,7 +311,7 @@ async function resume({ sealed }) {
 
 // ---- Live updates ------------------------------------------------------
 
-// `x/v1/events/stream` says when a watched volume has new events; the page
+// `axion/v1/events/stream` says when a watched volume has new events; the page
 // then lists again what it shows. The stream needs the session's headers,
 // which EventSource cannot send, so it is read here with fetch. It ends
 // when the access token does, or after an hour; then it reconnects.
@@ -334,7 +334,7 @@ function watch() {
       try {
         const target = await exec("streamTarget", { fresh });
         if (!target.volumes.length) return;
-        const response = await fetch(`/x/v1/events/stream?Volumes=${target.volumes.map(encodeURIComponent).join(",")}`, {
+        const response = await fetch(`/axion/v1/events/stream?Volumes=${target.volumes.map(encodeURIComponent).join(",")}`, {
           headers: { "x-pm-uid": target.uid, authorization: `Bearer ${target.access}`, "x-pm-appversion": "web-psh@0.1.0", accept: "text/event-stream" },
           cache: "no-store", credentials: "omit", signal: controller.signal,
         });

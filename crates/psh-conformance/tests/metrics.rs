@@ -509,10 +509,13 @@ async fn dashboard_invites_open_sign_up_until_revoked() {
 
     // The link's token opens sign-up through the API.
     let config = instance.client_config();
-    let offer: Value =
-        post_unauthenticated(&config, "x/v1/signup/check", &json!({"Token": link_token}))
-            .await
-            .unwrap();
+    let offer: Value = post_unauthenticated(
+        &config,
+        "axion/v1/signup/check",
+        &json!({"Token": link_token}),
+    )
+    .await
+    .unwrap();
     assert_eq!(offer["MaxSpace"], 1_i64 << 30);
 
     let (_, body) = send(addr, "GET", "/admin/invites", Some(&token), None).await;
@@ -552,7 +555,7 @@ async fn dashboard_invites_open_sign_up_until_revoked() {
     assert!(
         post_unauthenticated::<_, Value>(
             &config,
-            "x/v1/signup/check",
+            "axion/v1/signup/check",
             &json!({"Token": link_token})
         )
         .await

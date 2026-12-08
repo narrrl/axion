@@ -59,7 +59,7 @@ class App {
   /// keep the defaults: the page works without them.
   async loadInstance() {
     try {
-      const response = await fetch("/x/v1/instance", { credentials: "omit", cache: "no-store" });
+      const response = await fetch("/axion/v1/instance", { credentials: "omit", cache: "no-store" });
       if (!response.ok) return;
       const info = await response.json();
       if (typeof info.Name === "string" && info.Name) this.instanceName = info.Name;

@@ -35,8 +35,14 @@ so apps built on [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs)
 ([proton-drive-linux](https://github.com/narrrl/proton-drive-linux),
 [Proton Gallery](https://github.com/narrrl/proton-gallery),
 [Proton Stream](https://github.com/narrrl/proton-stream)) run against your
-own hardware too. The repository and crates keep the working name
-`proton-drive-selfhosted`; the command is `psh`.
+own hardware too, in their Axion builds. The command is `psh`; its crates
+keep the internal prefix `psh-`.
+
+Axion has two APIs, kept apart. For files, photos and sharing it speaks
+the **Proton Drive API** (`auth/`, `core/`, `drive/`), so the SDK works
+unchanged. Everything of its own lives under **`/axion/v1/`** and is called
+only through [axion-client](https://github.com/narrrl/axion-client); none of
+it is part of Proton's API. See [docs/AXION.md](docs/AXION.md).
 
 > [!NOTE]
 > Unofficial and not affiliated with or endorsed by Proton AG. It does not
@@ -70,7 +76,8 @@ emailing invites, backups, PostgreSQL or S3 storage, and upgrades.
 </tr>
 <tr>
 <td><b>Photos.</b> Timeline by month, albums, favorites, uploads from the
-browser, and backups from the Proton Photos apps and compatible clients.</td>
+browser, and backups from compatible clients such as Proton Gallery's Axion
+build.</td>
 <td><b>Sharing.</b> With other users on the instance as viewer or editor,
 and public links with a password, an expiry or upload rights. Keys are
 encrypted to the person; the server never sees them.</td>

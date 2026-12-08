@@ -1,5 +1,5 @@
 // Live updates: two browsers signed in as the same user; what one adds
-// shows up in the other without a refresh, through x/v1/events/stream.
+// shows up in the other without a refresh, through axion/v1/events/stream.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { start } = require("./harness.cjs");

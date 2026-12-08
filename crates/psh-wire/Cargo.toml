@@ -1,6 +1,6 @@
 [package]
 name = "psh-wire"
-description = "Wire types of the Proton API as spoken by proton-drive-selfhosted"
+description = "Wire types of the Proton Drive API as Axion speaks it, and of Axion's own API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

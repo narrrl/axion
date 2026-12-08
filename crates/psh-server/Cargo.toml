@@ -1,6 +1,6 @@
 [package]
 name = "psh-server"
-description = "The proton-drive-selfhosted server and admin CLI"
+description = "The Axion server and admin CLI (psh)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,6 +19,7 @@ psh-blobs.workspace = true
 psh-domain.workspace = true
 psh-mail.workspace = true
 psh-provision.workspace = true
+proton-sdk.workspace = true
 psh-srp.workspace = true
 psh-store.workspace = true
 lettre = { version = "0.11.22", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] }

@@ -103,3 +103,42 @@ async fn accounts_and_links_from_before_the_switch_keep_working() {
         .unwrap();
     assert_eq!(visitor.get_root_node().await.unwrap().name, "Old");
 }
+
+/// An app that knows nothing but the address: axion-client finds the
+/// modulus key in `axion/v1/server`, the app signs in with it, and a later
+/// sign-in refuses a key other than the one pinned.
+#[tokio::test]
+async fn axion_client_discovers_and_pins_the_modulus_key() {
+    let instance = Instance::start_with(own_modulus()).await;
+    instance.create_user("alice", PASSWORD).await;
+    let mut base = instance.client_config();
+    base.trusted_modulus_keys.clear();
+
+    let server = axion_client::Server::parse(&instance.running.base_url())
+        .unwrap()
+        .expect("not Proton");
+    let identity = axion_client::ServerIdentity::probe(&server, &base)
+        .await
+        .unwrap();
+    let key = identity
+        .modulus_key()
+        .expect("the own modulus key is published");
+    assert_eq!(
+        Some(key.armored()),
+        instance.services.moduli.current().signer()
+    );
+
+    let config = identity.configure(base.clone(), None).unwrap();
+    let step = login::begin(config, "alice", PASSWORD, None).await.unwrap();
+    let login::Step::Unlock(pending) = step else {
+        panic!("expected a single-password account");
+    };
+    pending.unlock().await.unwrap();
+
+    let pinned = key.fingerprint().to_owned();
+    assert!(identity.configure(base.clone(), Some(&pinned)).is_ok());
+    assert!(matches!(
+        identity.configure(base, Some("0123456789ABCDEF0123456789ABCDEF01234567")),
+        Err(axion_client::Error::ModulusKeyChanged { .. })
+    ));
+}

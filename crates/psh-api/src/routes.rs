@@ -38,8 +38,11 @@ pub fn router(state: AppState) -> Router {
         .merge(public_writes::routes())
         .merge(trash::routes())
         .merge(devices::routes())
-        .merge(ext::routes())
-        .merge(mail::routes())
+        .nest(AXION_PREFIX, axion_routes())
+        .nest(
+            LEGACY_PREFIX,
+            axion_routes().layer(middleware::from_fn(deprecated)),
+        )
         .fallback(not_implemented)
         .method_not_allowed_fallback(not_implemented)
         .layer(middleware::from_fn_with_state(
@@ -64,6 +67,11 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .merge(ext::health_routes())
+        .nest(AXION_PREFIX, ext::public_routes())
+        .nest(
+            LEGACY_PREFIX,
+            ext::public_routes().layer(middleware::from_fn(deprecated)),
+        )
         .merge(storage)
         .merge(api)
         .layer(middleware::from_fn_with_state(
@@ -71,6 +79,34 @@ pub fn router(state: AppState) -> Router {
             log_requests,
         ))
         .with_state(state)
+}
+
+/// Where Axion's own endpoints live. Nothing under it is part of the
+/// Proton API, and no Proton endpoint lives under it.
+pub const AXION_PREFIX: &str = "/axion/v1";
+
+/// The same endpoints' old home, kept for one release.
+const LEGACY_PREFIX: &str = "/x/v1";
+
+/// Axion's own endpoints behind the app-version check, relative to a prefix.
+fn axion_routes() -> Router<AppState> {
+    ext::routes().merge(mail::routes())
+}
+
+/// Marks answers under the old `x/v1` prefix as deprecated (RFC 9745) and
+/// names their new home.
+async fn deprecated(request: Request, next: Next) -> Response {
+    // A nested router sees its path without the prefix.
+    let path = request.uri().path();
+    let rest = path.strip_prefix(LEGACY_PREFIX).unwrap_or(path);
+    let successor = format!("<{AXION_PREFIX}{rest}>; rel=\"successor-version\"");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert("deprecation", axum::http::HeaderValue::from_static("true"));
+    if let Ok(link) = successor.parse() {
+        headers.insert(axum::http::header::LINK, link);
+    }
+    response
 }
 
 async fn not_implemented() -> ApiError {

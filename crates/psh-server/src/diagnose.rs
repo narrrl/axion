@@ -89,7 +89,7 @@ pub async fn report(config: &Config, services: &Services) -> anyhow::Result<Repo
         }
     };
     Ok(Report {
-        server: "proton-drive-selfhosted",
+        server: "axion",
         version: env!("CARGO_PKG_VERSION"),
         generated_at: SystemClock.now().0,
         platform: Platform {

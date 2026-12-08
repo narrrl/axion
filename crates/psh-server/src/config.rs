@@ -415,7 +415,7 @@ impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
             otlp_endpoint: None,
-            service_name: "proton-drive-selfhosted".into(),
+            service_name: "axion".into(),
             sample_ratio: 1.0,
         }
     }

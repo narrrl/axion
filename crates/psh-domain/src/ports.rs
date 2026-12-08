@@ -602,7 +602,7 @@ impl std::fmt::Debug for dyn DiagnosticsStore {
     }
 }
 
-/// Search indexes clients sync through `x/v1/search-indexes`.
+/// Search indexes clients sync through `axion/v1/search-indexes`.
 #[async_trait]
 pub trait SearchIndexStore: Send + Sync {
     /// The user's indexes, by name.
@@ -633,7 +633,7 @@ pub trait SearchIndexStore: Send + Sync {
     ) -> Result<()>;
 }
 
-/// Received mail, `x/v1/mail`.
+/// Received mail, `axion/v1/mail`.
 #[async_trait]
 pub trait MailStore: Send + Sync {
     /// Store a message of `user`, its body already in the blob store, and

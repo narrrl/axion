@@ -1,5 +1,5 @@
 //! Runtime instance settings: the operator changes the name, announcement,
-//! default quota and trash retention from the dashboard; `x/v1/instance`
+//! default quota and trash retention from the dashboard; `axion/v1/instance`
 //! shows them to the web app, invites use the quota, and the retention job
 //! empties old trash that the SDK then no longer lists.
 
@@ -62,7 +62,7 @@ async fn dashboard_settings_reach_the_web_app_and_invites() {
     let api = instance.running.addr;
 
     // Without overrides, the configuration file decides.
-    let (status, body) = send(api, "GET", "/x/v1/instance", None, None).await;
+    let (status, body) = send(api, "GET", "/axion/v1/instance", None, None).await;
     assert_eq!(status, 200, "{body}");
     let info: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(info["Name"], "Configured");
@@ -100,7 +100,7 @@ async fn dashboard_settings_reach_the_web_app_and_invites() {
     assert_eq!(settings["defaults"]["name"], "Configured");
     assert_eq!(settings["defaults"]["trashRetentionDays"], 0);
 
-    let (_, body) = send(api, "GET", "/x/v1/instance", None, None).await;
+    let (_, body) = send(api, "GET", "/axion/v1/instance", None, None).await;
     let info: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(info["Name"], "Family drive");
     assert_eq!(info["Announcement"], "Backups run tonight.");

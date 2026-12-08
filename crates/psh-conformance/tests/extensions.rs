@@ -1,5 +1,5 @@
-//! `x/v1` extensions, driven through the SDK's authenticated HTTP client the
-//! way an app would call them after probing `x/v1/capabilities`.
+//! Axion's own `axion/v1` endpoints, driven through the SDK's authenticated
+//! HTTP client and through axion-client, the way an app calls them.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -22,9 +22,70 @@ async fn capabilities_name_the_search_index_extension() {
     let instance = Instance::start().await;
     instance.create_user("alice", PASSWORD).await;
     let session = instance.sign_in("alice", PASSWORD).await.session;
-    let capabilities: Value = session.http().get("x/v1/capabilities").await.unwrap();
+    let capabilities: Value = session.http().get("axion/v1/capabilities").await.unwrap();
+    assert_eq!(capabilities["Server"], "axion");
+    assert_eq!(capabilities["Product"], "Axion");
+    let axion = capabilities["Axion"].as_array().unwrap();
+    assert!(axion.iter().any(|f| f == "search-indexes"));
+    let proton = capabilities["Proton"].as_array().unwrap();
+    assert!(proton.iter().any(|f| f == "drive.sharing"));
+    assert!(!proton.iter().any(|f| f == "search-indexes"));
+    // The flat list older apps read keeps its `x.` names.
     let features = capabilities["Features"].as_array().unwrap();
     assert!(features.iter().any(|f| f == "x.search-indexes"));
+}
+
+/// The old `x/v1` prefix answers the same endpoints for one release, marked
+/// deprecated and pointing at `axion/v1`.
+#[tokio::test]
+async fn the_x_v1_prefix_still_answers_but_is_deprecated() {
+    let instance = Instance::start().await;
+    let client = reqwest::Client::new();
+    let base = instance.running.base_url();
+    for path in ["x/v1/instance", "axion/v1/instance"] {
+        let response = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let deprecated = response.headers().get("deprecation").is_some();
+        assert_eq!(deprecated, path.starts_with("x/"), "{path}");
+        if deprecated {
+            assert_eq!(
+                response.headers()["link"],
+                "</axion/v1/instance>; rel=\"successor-version\""
+            );
+        }
+    }
+}
+
+/// Before sign-in, axion-client learns who the server is from
+/// `axion/v1/server`, without an app version or a session.
+#[tokio::test]
+async fn axion_client_identifies_the_server_before_sign_in() {
+    let instance = Instance::start().await;
+    let server = axion_client::Server::parse(&instance.running.base_url())
+        .unwrap()
+        .expect("not Proton");
+    let identity = axion_client::ServerIdentity::probe(&server, &instance.client_config())
+        .await
+        .unwrap();
+    assert_eq!(identity.name(), "Axion");
+    assert_eq!(identity.version(), env!("CARGO_PKG_VERSION"));
+    assert!(
+        identity.modulus_key().is_none(),
+        "Proton's modulus by default"
+    );
+    assert_eq!(
+        format!("{}/", identity.public_link_base()),
+        instance.running.base_url()
+    );
+
+    let raw: Value = reqwest::get(format!("{}axion/v1/server", instance.running.base_url()))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(raw["Product"], "Axion");
+    assert_eq!(raw["Api"], "proton-drive");
 }
 
 #[tokio::test]
@@ -35,7 +96,7 @@ async fn devices_sync_an_encrypted_search_index() {
     let laptop = instance.sign_in("alice", PASSWORD).await.session;
     let phone = instance.sign_in("alice", PASSWORD).await.session;
     let bob = instance.sign_in("bob", PASSWORD).await.session;
-    let path = "x/v1/search-indexes/drive-names-v1";
+    let path = "axion/v1/search-indexes/drive-names-v1";
 
     // The laptop creates the index; the content is opaque to the server.
     let first = b"ciphertext of the first index".to_vec();
@@ -48,7 +109,7 @@ async fn devices_sync_an_encrypted_search_index() {
     assert_eq!(created["Index"]["Size"], first.len());
 
     // The phone lists and fetches it.
-    let listed: Value = phone.http().get("x/v1/search-indexes").await.unwrap();
+    let listed: Value = phone.http().get("axion/v1/search-indexes").await.unwrap();
     assert_eq!(listed["Indexes"][0]["Name"], "drive-names-v1");
     assert!(listed["MaxSize"].as_u64().unwrap() > 0);
     let fetched: Value = phone.http().get(path).await.unwrap();
@@ -77,7 +138,7 @@ async fn devices_sync_an_encrypted_search_index() {
     assert_eq!(api_code(&stale), Some(ResponseCode::InvalidRequirements));
 
     // Another user sees none of it.
-    let bobs: Value = bob.http().get("x/v1/search-indexes").await.unwrap();
+    let bobs: Value = bob.http().get("axion/v1/search-indexes").await.unwrap();
     assert!(bobs["Indexes"].as_array().unwrap().is_empty());
     let probe: Result<Value, _> = bob.http().get(path).await;
     assert_eq!(api_code(&probe), Some(ResponseCode::DoesNotExist));
@@ -102,7 +163,7 @@ async fn search_index_names_and_content_are_checked() {
     let bad_name: Result<Value, _> = session
         .http()
         .put(
-            "x/v1/search-indexes/not%20plain",
+            "axion/v1/search-indexes/not%20plain",
             &json!({"Revision": 0, "Data": BASE64.encode(b"x")}),
         )
         .await;
@@ -110,7 +171,7 @@ async fn search_index_names_and_content_are_checked() {
     let not_base64: Result<Value, _> = session
         .http()
         .put(
-            "x/v1/search-indexes/names",
+            "axion/v1/search-indexes/names",
             &json!({"Revision": 0, "Data": "***"}),
         )
         .await;
@@ -124,7 +185,7 @@ async fn authenticated_profile_edit_is_visible_through_core_and_scoped_to_the_se
     instance.create_user("bob", PASSWORD).await;
     let alice = instance.sign_in("alice", PASSWORD).await.session;
     let bob = instance.sign_in("bob", PASSWORD).await.session;
-    let route = "x/v1/account/profile";
+    let route = "axion/v1/account/profile";
 
     let changed: Value = alice
         .http()
@@ -148,7 +209,7 @@ async fn authenticated_profile_edit_is_visible_through_core_and_scoped_to_the_se
     assert_ne!(other["User"]["DisplayName"], "Alice Example");
 }
 
-/// An open `x/v1/events/stream` response, read frame by frame. The SDK's
+/// An open `axion/v1/events/stream` response, read frame by frame. The SDK's
 /// HTTP client buffers whole bodies, so the test speaks HTTP/1.1 itself,
 /// with the headers the SDK sends.
 struct EventStream {
@@ -169,7 +230,7 @@ impl EventStream {
             .await
             .unwrap();
         let request = format!(
-            "GET /x/v1/events/stream?Volumes={volumes} HTTP/1.1\r\n\
+            "GET /axion/v1/events/stream?Volumes={volumes} HTTP/1.1\r\n\
              Host: {}\r\nAccept: text/event-stream\r\n\
              x-pm-appversion: {}\r\nx-pm-uid: {uid}\r\n\
              Authorization: Bearer {token}\r\n\r\n",
@@ -256,18 +317,23 @@ async fn the_event_stream_announces_new_events() {
     let (status, _) = EventStream::open(&instance, &bob, &volume).await;
     assert_ne!(status, 200);
 
-    let features: Value = alice.session.http().get("x/v1/capabilities").await.unwrap();
+    let features: Value = alice
+        .session
+        .http()
+        .get("axion/v1/capabilities")
+        .await
+        .unwrap();
     assert!(
-        features["Features"]
+        features["Axion"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f == "x.events-stream")
+            .any(|f| f == "events-stream")
     );
 }
 
 #[tokio::test]
-async fn psh_client_follows_the_event_stream() {
+async fn axion_client_follows_the_event_stream() {
     let instance = Instance::start().await;
     instance.create_user("alice", PASSWORD).await;
     let alice = instance.sign_in("alice", PASSWORD).await;
@@ -278,11 +344,11 @@ async fn psh_client_follows_the_event_stream() {
     let root = drive.get_my_files_folder().await.unwrap();
     let volume = root.uid.volume_id.as_str().to_owned();
 
-    let server = psh_client::SelfHosted::probe(alice.session.http())
+    let server = axion_client::AxionSession::connect(alice.session.http())
         .await
         .unwrap()
-        .expect("a self-hosted instance");
-    assert!(server.supports(psh_client::features::EVENTS_STREAM));
+        .expect("an Axion server");
+    assert!(server.supports(axion_client::features::EVENTS_STREAM));
     let mut notices = server.event_stream(vec![volume.clone()]);
     let opened = next_notice(&mut notices).await;
     assert_eq!(opened.volume_id, volume);
@@ -309,7 +375,7 @@ async fn psh_client_follows_the_event_stream() {
     assert!(server.search_index("names-v1").await.unwrap().is_none());
 }
 
-async fn next_notice(notices: &mut psh_client::EventStream) -> psh_client::VolumeEventNotice {
+async fn next_notice(notices: &mut axion_client::EventStream) -> axion_client::VolumeEventNotice {
     use futures_util::StreamExt;
     tokio::time::timeout(std::time::Duration::from_secs(10), notices.next())
         .await

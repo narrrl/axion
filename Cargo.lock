@@ -258,6 +258,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "axion-client"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78592b66c916c26545deb3a0337a534ab9375de778bf1c9226e173059274308d"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "proton-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2895,9 +2912,9 @@ dependencies = [
 
 [[package]]
 name = "proton-drive-rs"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b517e8560e1bd741428c63587a9a9f959bfe068bd7c232e0d2761a2b05a4a2dd"
+checksum = "9c7699e73081b3ff79d7e5aa6a895f5fd446c11316d997f01400692185b76d0c"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2923,9 +2940,9 @@ dependencies = [
 
 [[package]]
 name = "proton-sdk"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7fa9cc26ae0962ff6d6eead0c73bdc4384fad3eaa8223ec636bb294b23a30ee"
+checksum = "b7f41503e934d19a6771ac80fdb93ba20ed44e1ca83d101ab5abf03e156eabed"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-trait",
@@ -2995,25 +3012,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "psh-client"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "futures-util",
- "proton-sdk",
- "psh-wire",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "psh-conformance"
 version = "0.1.0"
 dependencies = [
+ "axion-client",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3023,12 +3025,12 @@ dependencies = [
  "proton-drive-rs",
  "proton-sdk",
  "psh-api",
- "psh-client",
  "psh-domain",
  "psh-provision",
  "psh-server",
  "psh-srp",
  "psh-store",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3107,6 +3109,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "proton-sdk",
  "psh-api",
  "psh-blobs",
  "psh-domain",

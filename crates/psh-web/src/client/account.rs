@@ -363,7 +363,7 @@ impl Account {
             .session
             .call(
                 "PUT",
-                "/x/v1/account/profile",
+                "/axion/v1/account/profile",
                 Some(&json!({"DisplayName": name})),
             )
             .await?;

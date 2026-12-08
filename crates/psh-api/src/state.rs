@@ -14,19 +14,36 @@ use psh_domain::services::sharing::SharingService;
 use psh_domain::services::signup::SignupService;
 use psh_domain::services::trash::TrashService;
 
-/// Static facts about this server, for `x/v1/capabilities` and logs.
+/// Static facts about this server, for `axion/v1/server`,
+/// `axion/v1/capabilities` and logs.
 #[derive(Debug, Clone)]
 pub struct ServerInfo {
+    /// Machine name, `"axion"`.
     pub name: &'static str,
+    /// Product name, `"Axion"`.
+    pub product: &'static str,
     pub version: &'static str,
+    /// The armored key the instance's own SRP modulus is signed with; `None`
+    /// while it uses Proton's modulus.
+    pub modulus_key: Option<Arc<str>>,
 }
 
 impl Default for ServerInfo {
     fn default() -> Self {
         Self {
-            name: "proton-drive-selfhosted",
+            name: "axion",
+            product: "Axion",
             version: env!("CARGO_PKG_VERSION"),
+            modulus_key: None,
         }
+    }
+}
+
+impl ServerInfo {
+    /// Publish `key` as the modulus signing key in `axion/v1/server`.
+    pub fn with_modulus_key(mut self, key: Option<&str>) -> Self {
+        self.modulus_key = key.map(Arc::from);
+        self
     }
 }
 
@@ -48,11 +65,11 @@ pub struct AppState {
     pub trash: TrashService,
     pub devices: DeviceService,
     pub search_indexes: SearchIndexService,
-    /// Invite sign-up; `x/v1/signup*`.
+    /// Invite sign-up; `axion/v1/signup*`.
     pub signup: SignupService,
-    /// Received mail; `x/v1/mail`.
+    /// Received mail; `axion/v1/mail`.
     pub mail: MailService,
-    /// Operator settings; `x/v1/instance`.
+    /// Operator settings; `axion/v1/instance`.
     pub settings: SettingsService,
     /// The base URL clients reach this server at, e.g.
     /// `https://drive.example.org/`. Storage URLs are built from it. When
@@ -67,6 +84,6 @@ pub struct AppState {
     pub faults: crate::faults::Faults,
     /// Proxies whose `X-Forwarded-For` names the client.
     pub proxies: crate::client_address::TrustedProxies,
-    /// Wakes `x/v1/events/stream` after writes.
+    /// Wakes `axion/v1/events/stream` after writes.
     pub push: crate::push::EventPush,
 }

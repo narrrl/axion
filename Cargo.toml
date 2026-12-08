@@ -10,7 +10,6 @@ members = [
     "crates/psh-mail",
     "crates/psh-api",
     "crates/psh-server",
-    "crates/psh-client",
     "crates/psh-conformance",
     "crates/psh-web",
 ]
@@ -36,13 +35,16 @@ psh-provision = { path = "crates/psh-provision" }
 psh-mail = { path = "crates/psh-mail" }
 psh-api = { path = "crates/psh-api" }
 psh-server = { path = "crates/psh-server" }
-psh-client = { path = "crates/psh-client" }
 
 # The client SDK the server must stay compatible with. Used by the
 # provisioning crate (key material is generated with the exact primitives the
 # clients unlock it with) and by the conformance suite.
-proton-sdk = "0.15.0"
-proton-drive-rs = "0.15.0"
+proton-sdk = "0.15.1"
+proton-drive-rs = "0.15.1"
+# Axion's own API, as the apps call it. Published from its own repository
+# (github.com/narrrl/axion-client); the conformance suite holds it to this
+# server the way it holds the SDK.
+axion-client = "0.1"
 
 anyhow = "1"
 async-trait = "0.1"

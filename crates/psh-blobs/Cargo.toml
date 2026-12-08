@@ -1,6 +1,6 @@
 [package]
 name = "psh-blobs"
-description = "Block payload storage for proton-drive-selfhosted"
+description = "Block payload storage for Axion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

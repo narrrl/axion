@@ -1,8 +1,9 @@
-//! `x/v1/*`: endpoints proton-drive-selfhosted adds on top of the Proton API.
+//! `axion/v1/*`: Axion's own endpoints, which are not part of the Proton
+//! API. Also served under the deprecated `x/v1/*` for one release.
 //!
-//! Proton itself answers these paths with an error, so a client that probes
-//! `GET x/v1/capabilities` learns whether it talks to a self-hosted instance
-//! and which extras it may use.
+//! Proton itself answers these paths with an error. Before sign-in a client
+//! asks `GET axion/v1/server` whether it talks to Axion; after, `GET
+//! axion/v1/capabilities` says which of Axion's features it may use.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,19 +15,56 @@ pub struct AccountProfile {
     pub display_name: String,
 }
 
-/// `GET x/v1/capabilities`
+/// `GET axion/v1/capabilities`
 #[derive(Debug, Serialize)]
 pub struct CapabilitiesResponse {
+    /// `"axion"`.
     #[serde(rename = "Server")]
     pub server: &'static str,
+    /// `"Axion"`.
+    #[serde(rename = "Product")]
+    pub product: &'static str,
     #[serde(rename = "Version")]
     pub version: &'static str,
-    /// Stable feature names, e.g. `"auth"`, `"drive.tree"`.
+    /// Milestones of the Proton Drive API this server implements, e.g.
+    /// `"drive.sharing"`.
+    #[serde(rename = "Proton")]
+    pub proton: Vec<&'static str>,
+    /// Axion's own features, e.g. `"events-stream"`.
+    #[serde(rename = "Axion")]
+    pub axion: Vec<&'static str>,
+    /// Both lists in one, Axion's with an `x.` prefix, as servers before
+    /// `axion/v1` sent them. Deprecated.
     #[serde(rename = "Features")]
-    pub features: Vec<&'static str>,
+    pub features: Vec<String>,
 }
 
-/// `GET x/v1/instance`: what the web app shows before and after sign-in.
+/// `GET axion/v1/server`: who this server is, before anyone signs in.
+/// Unauthenticated and outside the app-version check (axion-client
+/// `ServerIdentity`).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerResponse {
+    /// `"Axion"`.
+    #[serde(rename = "Product")]
+    pub product: String,
+    /// The API it speaks besides its own: `"proton-drive"`.
+    #[serde(rename = "Api")]
+    pub api: String,
+    #[serde(rename = "Version")]
+    pub version: String,
+    /// The instance name its operator set; "Axion" by default.
+    #[serde(rename = "Name")]
+    pub name: String,
+    /// The armored key its own SRP modulus is signed with; null when it
+    /// uses Proton's modulus. Clients pin it on first use.
+    #[serde(rename = "ModulusKey")]
+    pub modulus_key: Option<String>,
+    /// `scheme://host` where public links (`/urls/{token}`) are served.
+    #[serde(rename = "PublicLinkBase")]
+    pub public_link_base: String,
+}
+
+/// `GET axion/v1/instance`: what the web app shows before and after sign-in.
 /// Unauthenticated.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InstanceResponse {
@@ -56,7 +94,7 @@ pub struct SearchIndexInfo {
     pub modify_time: i64,
 }
 
-/// `GET x/v1/search-indexes`
+/// `GET axion/v1/search-indexes`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchIndexesResponse {
     #[serde(rename = "Indexes")]
@@ -69,7 +107,7 @@ pub struct SearchIndexesResponse {
     pub max_count: usize,
 }
 
-/// `GET x/v1/search-indexes/{name}`
+/// `GET axion/v1/search-indexes/{name}`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SearchIndexResponse {
     #[serde(rename = "Index")]
@@ -79,7 +117,7 @@ pub struct SearchIndexResponse {
     pub data: String,
 }
 
-/// `PUT x/v1/search-indexes/{name}`
+/// `PUT axion/v1/search-indexes/{name}`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PutSearchIndexRequest {
     /// The revision the client last read, 0 to create the index. Any other
@@ -91,14 +129,14 @@ pub struct PutSearchIndexRequest {
     pub data: String,
 }
 
-/// `PUT x/v1/search-indexes/{name}` answer.
+/// `PUT axion/v1/search-indexes/{name}` answer.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PutSearchIndexResponse {
     #[serde(rename = "Index")]
     pub index: SearchIndexInfo,
 }
 
-/// `DELETE x/v1/search-indexes/{name}` query.
+/// `DELETE axion/v1/search-indexes/{name}` query.
 #[derive(Debug, Default, Deserialize)]
 pub struct DeleteSearchIndexQuery {
     /// When given, the delete is refused with `2000` unless the index is
@@ -109,7 +147,7 @@ pub struct DeleteSearchIndexQuery {
 
 // ---- Event push -------------------------------------------------------------
 
-/// `GET x/v1/events/stream` query: the volumes to watch, comma-separated
+/// `GET axion/v1/events/stream` query: the volumes to watch, comma-separated
 /// IDs, as returned by `GET drive/volumes` or a share's `VolumeID`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EventStreamQuery {
@@ -117,7 +155,7 @@ pub struct EventStreamQuery {
     pub volumes: String,
 }
 
-/// Data of an `event: volume` frame on `x/v1/events/stream`: the volume's
+/// Data of an `event: volume` frame on `axion/v1/events/stream`: the volume's
 /// latest event ID changed. Clients then read
 /// `v2/volumes/{VolumeID}/events/{cursor}` as they would after polling
 /// `volumes/{VolumeID}/events/latest`.
@@ -131,14 +169,14 @@ pub struct VolumeEventNotice {
 
 // ---- Invite sign-up -----------------------------------------------------------
 
-/// `POST x/v1/signup/check`
+/// `POST axion/v1/signup/check`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SignupCheckRequest {
     #[serde(rename = "Token")]
     pub token: String,
 }
 
-/// `POST x/v1/signup/check` answer: what the invite offers.
+/// `POST axion/v1/signup/check` answer: what the invite offers.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SignupCheckResponse {
     /// The new address is `{Username}@{Domain}`.
@@ -151,7 +189,7 @@ pub struct SignupCheckResponse {
     pub expire_time: i64,
 }
 
-/// `POST x/v1/signup`: an account the client prepared. Every key arrives
+/// `POST axion/v1/signup`: an account the client prepared. Every key arrives
 /// locked; the server never sees the password. The key shapes follow
 /// `core/v4/users` and `core/v4/addresses` (psh-wire::core), and `Auth`
 /// follows the password verifier of `core/v4/keys/private`.
@@ -213,7 +251,7 @@ pub struct SignupVerifier {
     pub verifier: String,
 }
 
-/// `POST x/v1/signup` answer.
+/// `POST axion/v1/signup` answer.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SignupResponse {
     #[serde(rename = "UserID")]
@@ -226,7 +264,7 @@ pub struct SignupResponse {
 
 // ---- Mail -------------------------------------------------------------------
 
-/// A received message as `x/v1/mail` lists it. `Header` is an armored
+/// A received message as `axion/v1/mail` lists it. `Header` is an armored
 /// OpenPGP message encrypted to the recipient address's key; it holds a
 /// JSON summary: `From`, `To`, `Cc` and `ReplyTo` as lists of
 /// `{Name, Address}`, `Subject`, `Date` (Unix time), `MessageID`,
@@ -265,14 +303,14 @@ pub struct MailboxInfo {
     pub unread: i64,
 }
 
-/// `GET x/v1/mail/mailboxes`
+/// `GET axion/v1/mail/mailboxes`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MailboxesResponse {
     #[serde(rename = "Mailboxes")]
     pub mailboxes: Vec<MailboxInfo>,
 }
 
-/// `GET x/v1/mail/messages?Mailbox=&Page=&PageSize=`
+/// `GET axion/v1/mail/messages?Mailbox=&Page=&PageSize=`
 #[derive(Debug, Deserialize)]
 pub struct MailMessagesQuery {
     #[serde(rename = "Mailbox", default)]
@@ -287,21 +325,21 @@ fn default_mail_page_size() -> u32 {
     50
 }
 
-/// `GET x/v1/mail/messages`, newest first.
+/// `GET axion/v1/mail/messages`, newest first.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MailMessagesResponse {
     #[serde(rename = "Messages")]
     pub messages: Vec<MailMessageInfo>,
 }
 
-/// `GET` and `PUT x/v1/mail/messages/{id}`
+/// `GET` and `PUT axion/v1/mail/messages/{id}`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MailMessageResponse {
     #[serde(rename = "Message")]
     pub message: MailMessageInfo,
 }
 
-/// `GET x/v1/mail/messages/{id}/body`
+/// `GET axion/v1/mail/messages/{id}/body`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MailBodyResponse {
     /// Base64 of a binary OpenPGP message encrypted to the recipient
@@ -310,7 +348,7 @@ pub struct MailBodyResponse {
     pub data: String,
 }
 
-/// `PUT x/v1/mail/messages/{id}`: fields left out stay as they are.
+/// `PUT axion/v1/mail/messages/{id}`: fields left out stay as they are.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct UpdateMailRequest {
     #[serde(rename = "Mailbox", default, skip_serializing_if = "Option::is_none")]

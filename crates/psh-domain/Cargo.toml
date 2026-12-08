@@ -1,6 +1,6 @@
 [package]
 name = "psh-domain"
-description = "Domain model, ports and application services of proton-drive-selfhosted"
+description = "Domain model, ports and application services of Axion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

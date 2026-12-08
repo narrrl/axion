@@ -1,5 +1,5 @@
 //! Mail: a transfer agent delivers over LMTP, the server encrypts each
-//! message to its recipient, and the recipient reads it through `x/v1/mail`
+//! message to its recipient, and the recipient reads it through `axion/v1/mail`
 //! with the address key the SDK unlocks.
 
 use base64::Engine;
@@ -91,7 +91,7 @@ async fn delivered_mail_is_encrypted_to_the_recipient() {
     // What the server stored holds none of the plain text.
     let unlocked = instance.sign_in("alice", PASSWORD).await;
     let session = &unlocked.session;
-    let capabilities: Value = session.http().get("x/v1/capabilities").await.unwrap();
+    let capabilities: Value = session.http().get("axion/v1/capabilities").await.unwrap();
     assert!(
         capabilities["Features"]
             .as_array()
@@ -100,14 +100,14 @@ async fn delivered_mail_is_encrypted_to_the_recipient() {
             .any(|f| f == "x.mail")
     );
 
-    let boxes: Value = session.http().get("x/v1/mail/mailboxes").await.unwrap();
+    let boxes: Value = session.http().get("axion/v1/mail/mailboxes").await.unwrap();
     assert_eq!(
         boxes["Mailboxes"][0],
         json!({"Mailbox": 0, "Total": 1, "Unread": 1})
     );
     let listed: Value = session
         .http()
-        .get("x/v1/mail/messages?Mailbox=0&PageSize=10")
+        .get("axion/v1/mail/messages?Mailbox=0&PageSize=10")
         .await
         .unwrap();
     let message = &listed["Messages"][0];
@@ -116,7 +116,7 @@ async fn delivered_mail_is_encrypted_to_the_recipient() {
     assert!(!header.contains("Lunch"));
     let body: Value = session
         .http()
-        .get(&format!("x/v1/mail/messages/{id}/body"))
+        .get(&format!("axion/v1/mail/messages/{id}/body"))
         .await
         .unwrap();
     let body = BASE64.decode(body["Data"].as_str().unwrap()).unwrap();
@@ -144,14 +144,14 @@ async fn delivered_mail_is_encrypted_to_the_recipient() {
     let updated: Value = session
         .http()
         .put(
-            &format!("x/v1/mail/messages/{id}"),
+            &format!("axion/v1/mail/messages/{id}"),
             &json!({"Mailbox": 1, "Seen": true}),
         )
         .await
         .unwrap();
     assert_eq!(updated["Message"]["Mailbox"], 1);
     assert_eq!(updated["Message"]["Seen"], true);
-    let boxes: Value = session.http().get("x/v1/mail/mailboxes").await.unwrap();
+    let boxes: Value = session.http().get("axion/v1/mail/mailboxes").await.unwrap();
     assert_eq!(
         boxes["Mailboxes"][1],
         json!({"Mailbox": 1, "Total": 1, "Unread": 0})
@@ -159,17 +159,20 @@ async fn delivered_mail_is_encrypted_to_the_recipient() {
 
     // Bob sees none of it.
     let bob = instance.sign_in("bob", PASSWORD).await.session;
-    let probe: Result<Value, _> = bob.http().get(&format!("x/v1/mail/messages/{id}")).await;
+    let probe: Result<Value, _> = bob
+        .http()
+        .get(&format!("axion/v1/mail/messages/{id}"))
+        .await;
     assert_eq!(api_code(&probe), Some(ResponseCode::DoesNotExist));
 
     let _: Value = session
         .http()
-        .delete(&format!("x/v1/mail/messages/{id}"))
+        .delete(&format!("axion/v1/mail/messages/{id}"))
         .await
         .unwrap();
     let gone: Result<Value, _> = session
         .http()
-        .get(&format!("x/v1/mail/messages/{id}"))
+        .get(&format!("axion/v1/mail/messages/{id}"))
         .await;
     assert_eq!(api_code(&gone), Some(ResponseCode::DoesNotExist));
     lmtp.stop().await.unwrap();

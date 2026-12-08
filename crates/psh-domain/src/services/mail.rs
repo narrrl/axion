@@ -1,4 +1,4 @@
-//! Mail: delivery of received messages and `x/v1/mail`.
+//! Mail: delivery of received messages and `axion/v1/mail`.
 //!
 //! A mail transfer agent in front of the server hands each message over
 //! (LMTP, see `psh-mail`), and [`MailService::deliver`] encrypts it to the
@@ -24,7 +24,7 @@ use crate::{Error, Result};
 
 /// Largest message accepted by default, in bytes as received.
 pub const DEFAULT_MAX_MAIL_SIZE: usize = 32 * 1024 * 1024;
-/// Most messages per page of `x/v1/mail/messages`.
+/// Most messages per page of `axion/v1/mail/messages`.
 pub const MAX_PAGE_SIZE: u32 = 150;
 
 #[derive(Debug, Clone)]
@@ -142,13 +142,13 @@ impl MailService {
         Ok(message.id)
     }
 
-    /// `GET x/v1/mail/mailboxes`
+    /// `GET axion/v1/mail/mailboxes`
     pub async fn counts(&self, ctx: &AuthContext) -> Result<Vec<MailboxCount>> {
         ctx.require(Scope::Full)?;
         self.store.mail_counts(ctx.user_id()).await
     }
 
-    /// `GET x/v1/mail/messages`: one page of a mailbox, newest first.
+    /// `GET axion/v1/mail/messages`: one page of a mailbox, newest first.
     pub async fn list(
         &self,
         ctx: &AuthContext,
@@ -167,7 +167,7 @@ impl MailService {
             .await
     }
 
-    /// `GET x/v1/mail/messages/{id}`
+    /// `GET axion/v1/mail/messages/{id}`
     pub async fn get(&self, ctx: &AuthContext, id: &MailId) -> Result<MailMessage> {
         ctx.require(Scope::Full)?;
         self.store
@@ -176,7 +176,7 @@ impl MailService {
             .ok_or(Error::NotFound("message"))
     }
 
-    /// `GET x/v1/mail/messages/{id}/body`: the encrypted message.
+    /// `GET axion/v1/mail/messages/{id}/body`: the encrypted message.
     pub async fn body(&self, ctx: &AuthContext, id: &MailId) -> Result<Bytes> {
         let message = self.get(ctx, id).await?;
         self.blobs
@@ -185,7 +185,7 @@ impl MailService {
             .ok_or_else(|| Error::internal("a message lost its body"))
     }
 
-    /// `PUT x/v1/mail/messages/{id}`
+    /// `PUT axion/v1/mail/messages/{id}`
     pub async fn update(
         &self,
         ctx: &AuthContext,
@@ -199,7 +199,7 @@ impl MailService {
             .ok_or(Error::NotFound("message"))
     }
 
-    /// `DELETE x/v1/mail/messages/{id}`: delete for good.
+    /// `DELETE axion/v1/mail/messages/{id}`: delete for good.
     pub async fn delete(&self, ctx: &AuthContext, id: &MailId) -> Result<()> {
         ctx.require(Scope::Full)?;
         if self.store.delete_mail(ctx.user_id(), id).await? {

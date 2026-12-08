@@ -1,4 +1,4 @@
-//! `x/v1/search-indexes`: search indexes clients build, encrypt and sync.
+//! `axion/v1/search-indexes`: search indexes clients build, encrypt and sync.
 //!
 //! The server cannot index names or content it never sees, so search is the
 //! client's job: an app indexes locally, encrypts the index with a key only
@@ -46,13 +46,13 @@ impl SearchIndexService {
         }
     }
 
-    /// `GET x/v1/search-indexes`
+    /// `GET axion/v1/search-indexes`
     pub async fn list(&self, ctx: &AuthContext) -> Result<Vec<SearchIndex>> {
         ctx.require(Scope::Full)?;
         self.store.search_indexes(ctx.user_id()).await
     }
 
-    /// `GET x/v1/search-indexes/{name}`: the index and its content.
+    /// `GET axion/v1/search-indexes/{name}`: the index and its content.
     pub async fn get(&self, ctx: &AuthContext, name: &str) -> Result<(SearchIndex, Bytes)> {
         ctx.require(Scope::Full)?;
         check_name(name)?;
@@ -69,7 +69,7 @@ impl SearchIndexService {
         Ok((index, data))
     }
 
-    /// `PUT x/v1/search-indexes/{name}`: store a new revision.
+    /// `PUT axion/v1/search-indexes/{name}`: store a new revision.
     /// `expected_revision` is the revision the client last read, 0 to create
     /// the index.
     pub async fn put(
@@ -120,7 +120,7 @@ impl SearchIndexService {
         }
     }
 
-    /// `DELETE x/v1/search-indexes/{name}`
+    /// `DELETE axion/v1/search-indexes/{name}`
     pub async fn delete(
         &self,
         ctx: &AuthContext,
