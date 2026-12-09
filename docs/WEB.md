@@ -142,12 +142,38 @@ origin's IndexedDB; the page stores only the sealed copy, in
 opens it, refreshes the session and unlocks the keys again.
 
 The copy lives as long as the tab: a new tab or window signs in afresh,
-closing the tab forgets it, and signing out removes it. A password change
+closing the tab forgets it, and signing out removes it, unless the user
+chose "Keep me signed in" (below). A password change
 or 2FA change re-saves it. The trade-off: script running in this origin
 while the tab is open could ask the worker to open the sealed copy, which
 the strict content security policy guards against. A reload during the
 moment a refreshed token is being saved can leave a stale copy, in which
 case the page asks for the password.
+
+### Keep me signed in
+
+The checkbox on the sign-in form, off by default and remembered for the
+next sign-in, keeps the user signed in across tabs, windows and browser
+restarts. After sign-in the worker forks a second session from the tab's
+(`POST axion/v1/sessions/fork`) and seals it like the tab's copy; the page
+keeps that copy in `localStorage`. No tab calls with this kept session. A
+tab that opens without its own copy forks a new session from the kept one,
+unlocks the keys with the kept passphrases and from then on works like a
+signed-in tab. Forking leaves the parent's refresh token valid and extends
+its lifetime (`auth.refresh_token_ttl`, 180 days), so a browser used at
+least that often stays signed in.
+
+Why a fork per tab: refresh tokens rotate. Tabs that shared one session
+would each refresh it and the first to do so would sign the others out.
+
+Signing out ends the kept session too. A password or 2FA change, or "Sign
+out everywhere else", ends it or leaves it with stale key passphrases, so
+the page keeps a new one. A kept session revoked from Settings → Sessions
+or by an operator is dropped by the next tab that fails to fork from it,
+which then shows the sign-in form. The trade-off is that of the tab's copy,
+for longer: script in this origin, or anyone at this browser profile, can
+open the account until sign-out. The form says to leave it off on a shared
+computer.
 
 ## Previews
 

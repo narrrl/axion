@@ -119,6 +119,9 @@ class App {
       }
       $("#code").value = "";
       this.setProfile(result);
+      const keep = $("#keep-signed-in").checked;
+      try { localStorage.setItem(KEEP_CHOICE, keep ? "1" : "0"); } catch { /* private mode */ }
+      if (keep) this.keepSignedIn();
       if (this.newAccount) {
         this.newAccount = false;
         // The photo apps need a photos volume and cannot make one.
@@ -135,15 +138,36 @@ class App {
     }
   }
 
-  /// Resumes the session this tab saved before a reload. Returns whether
-  /// it worked; if not, the saved copy is dropped and sign-in shows.
-  async resume(sealed) {
+  /// Saves a kept session for new tabs (see worker.js), replacing and
+  /// ending an older one. Failing leaves this tab signed in as it is.
+  async keepSignedIn() {
     try {
-      this.setProfile(await this.call("resume", { sealed }));
+      const sealed = await this.call("keep");
+      const old = keptSession();
+      localStorage.setItem(KEPT_KEY, sealed);
+      if (old) this.call("forget", { sealed: old }).catch(() => {});
+    } catch (error) {
+      toast(`Could not keep you signed in: ${errorText(error)}`, { kind: "error" });
+    }
+  }
+
+  /// After a password or 2FA change, or signing out other sessions, the
+  /// kept session has ended or holds stale keys: keep a new one.
+  renewKept() {
+    if (keptSession()) return this.keepSignedIn();
+  }
+
+  /// Resumes the session this tab saved before a reload, or with `kept`,
+  /// forks a session from the one this browser keeps. Returns whether it
+  /// worked; if not, the saved copy is dropped and sign-in shows.
+  async resume(sealed, kept = false) {
+    try {
+      this.setProfile(await this.call(kept ? "resumeKept" : "resume", { sealed }));
       this.enterWorkspace();
       return true;
     } catch {
-      sessionStorage.removeItem(SESSION_KEY);
+      if (kept) localStorage.removeItem(KEPT_KEY);
+      else sessionStorage.removeItem(SESSION_KEY);
       this.watchKey = null;
       this.watchedPhotos = false;
       this.profile = null;
@@ -227,6 +251,9 @@ class App {
       this.transfers.cancelAll();
     }
     sessionStorage.removeItem(SESSION_KEY);
+    const kept = keptSession();
+    localStorage.removeItem(KEPT_KEY);
+    if (kept) await this.call("forget", { sealed: kept }).catch(() => {});
     let failed = false;
     try { await this.call("logout"); } catch { failed = true; }
     this.explorer.reset();
@@ -732,10 +759,13 @@ class App {
     }
     this.loadInstance();
     applyPluginTheme(chosenTheme());
-    const sealed = !this.inviteToken && location.pathname !== "/signup" && sessionStorage.getItem(SESSION_KEY);
-    if (sealed) $("#auth-description").textContent = "Restoring your session…";
+    const signingUp = Boolean(this.inviteToken) || location.pathname === "/signup";
+    const sealed = !signingUp && sessionStorage.getItem(SESSION_KEY);
+    const kept = !signingUp && keptSession();
+    $("#keep-signed-in").checked = Boolean(kept) || keepChoice();
+    if (sealed || kept) $("#auth-description").textContent = "Restoring your session…";
     this.launchWorker().then(async () => {
-      const resumed = sealed && await this.resume(sealed);
+      const resumed = (sealed && await this.resume(sealed)) || (kept && await this.resume(kept, true));
       delete document.documentElement.dataset.resuming;
       if (resumed) return;
       $("#login-button").disabled = false;
@@ -757,6 +787,19 @@ function focusIfIdle(element) {
 
 /// Where this tab keeps its sealed session (see worker.js).
 const SESSION_KEY = "psh.session";
+/// Where this browser keeps the sealed session new tabs fork from, when
+/// the user chose "Keep me signed in".
+const KEPT_KEY = "psh.kept";
+/// The last "Keep me signed in" choice, for the next sign-in form.
+const KEEP_CHOICE = "psh.keepSignedIn";
+
+function keptSession() {
+  try { return localStorage.getItem(KEPT_KEY); } catch { return null; }
+}
+
+function keepChoice() {
+  try { return localStorage.getItem(KEEP_CHOICE) === "1"; } catch { return false; }
+}
 
 function freeName(name, taken) {
   const dot = name.lastIndexOf(".");

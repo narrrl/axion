@@ -278,6 +278,11 @@ impl Account {
     /// the session's refresh token and the user keys' passphrases. The
     /// worker encrypts it before it leaves the WebAssembly client.
     pub fn saved(&self) -> Zeroizing<String> {
+        self.saved_as(&self.session.uid, self.session.refresh_token())
+    }
+
+    /// [`saved`](Self::saved) for another session of this account.
+    fn saved_as(&self, uid: &str, refresh: &str) -> Zeroizing<String> {
         let keys: Vec<Value> = self
             .key_passphrases
             .iter()
@@ -285,20 +290,43 @@ impl Account {
             .collect();
         Zeroizing::new(
             json!({
-                "uid": self.session.uid, "refresh": self.session.refresh_token(),
+                "uid": uid, "refresh": refresh,
                 "modulus": self.trusted_modulus, "totp": self.totp, "keys": keys,
             })
             .to_string(),
         )
     }
 
-    /// Brings back a session saved by [`saved`](Self::saved).
-    pub async fn resume(saved: &Value) -> Result<Account> {
+    /// A session this browser keeps to sign in new tabs: forked from this
+    /// one and never called with, so tabs that fork their own sessions from
+    /// it never rotate each other's tokens. Saved like [`saved`](Self::saved).
+    pub async fn keep(&self) -> Result<Zeroizing<String>> {
+        let kept = Session::fork(&self.session.uid, self.session.refresh_token()).await?;
+        Ok(self.saved_as(&kept.uid, kept.refresh_token()))
+    }
+
+    /// Ends a session saved by [`keep`](Self::keep).
+    pub async fn forget(saved: &Value) -> Result<()> {
         let mut session = Session::resumed(
             field(saved, "uid")?.to_owned(),
             Zeroizing::new(field(saved, "refresh")?.to_owned()),
         );
         session.refresh().await?;
+        session.call("DELETE", "/auth/v4", None).await?;
+        Ok(())
+    }
+
+    /// Brings back a session saved by [`saved`](Self::saved), or with
+    /// `fork`, a new session forked from one saved by [`keep`](Self::keep).
+    pub async fn resume(saved: &Value, fork: bool) -> Result<Account> {
+        let (uid, refresh) = (field(saved, "uid")?, field(saved, "refresh")?);
+        let session = if fork {
+            Session::fork(uid, refresh).await?
+        } else {
+            let mut session = Session::resumed(uid.to_owned(), Zeroizing::new(refresh.to_owned()));
+            session.refresh().await?;
+            session
+        };
         let keys = array(saved, "keys")?
             .iter()
             .map(|pair| {
