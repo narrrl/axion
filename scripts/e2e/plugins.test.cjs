@@ -113,3 +113,48 @@ test("Web plugins install from a signed repository and preview files in Chromium
 
   assert.deepEqual(instance.errors, []);
 });
+
+test("The dashboard plugin store installs with progress in Chromium", { timeout: 240_000 }, async t => {
+  const instance = await start(t, "plugin-store", { dashboard: true, env: { PSH_PLUGINS__OFFICIAL: "false" } });
+  const psh = args => execFileSync("target/debug/psh", args, { env: instance.env, encoding: "utf8" });
+  const work = path.join(instance.directory, "work");
+  const repo = path.join(work, "repo");
+  fs.mkdirSync(repo, { recursive: true });
+  writePlugin(work);
+  psh(["plugin", "pack", path.join(work, "viewer"), "--out", repo]);
+  const key = path.join(work, "repo.key");
+  const publicKey = psh(["plugin", "keygen", key]).match(/public key: (\S+)/)[1];
+  psh(["plugin", "sign", repo, "--key", key]);
+
+  const admin = await instance.openDashboard("plugins");
+  await admin.getByRole("heading", { name: "Plugins" }).waitFor();
+  await admin.getByRole("button", { name: /^Repositories/ }).click();
+  await admin.getByRole("button", { name: "Add repository" }).click();
+  const add = admin.getByRole("dialog", { name: "Add a repository" });
+  await add.getByLabel("Address").fill(repo);
+  await add.getByLabel("Public key").fill(publicKey);
+  await add.getByRole("button", { name: "Add" }).click();
+  await admin.getByText("Repository added with 1 plugin.").waitFor();
+
+  await admin.getByRole("button", { name: /^Browse/ }).click();
+  const card = admin.locator(".plugin-card").filter({ hasText: "Upper viewer" });
+  await card.getByRole("button", { name: "Install" }).click();
+  const consent = admin.getByRole("dialog", { name: "Install Upper viewer?" });
+  await consent.getByText("It asks for no server permissions").waitFor();
+  await consent.getByRole("button", { name: "Install" }).click();
+  await admin.getByText("Upper viewer 1.0.0 installed.").waitFor();
+  await instance.shot(admin, "store");
+
+  await admin.getByRole("button", { name: /^Installed/ }).click();
+  await card.getByRole("group", { name: "Upper viewer on or off" }).getByRole("button", { name: "Off" }).click();
+  await admin.getByText("Upper viewer turned off for everyone.").waitFor();
+  assert.match(psh(["plugin", "list"]), /upper-viewer\s+1\.0\.0\s+disabled/);
+
+  await card.getByRole("button", { name: "Remove Upper viewer" }).click();
+  await admin.getByRole("dialog", { name: "Remove Upper viewer?" }).getByRole("button", { name: "Remove" }).click();
+  await admin.getByText("No plugins installed yet.").waitFor();
+  await admin.goto(`http://${instance.admin}/admin/#/audit`);
+  await admin.getByText("Installed plugin").first().waitFor();
+
+  assert.deepEqual(instance.errors, []);
+});

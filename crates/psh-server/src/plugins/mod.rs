@@ -2,6 +2,8 @@
 //! and serving their web halves. Server halves are not supported yet, so a
 //! package with one is refused at install.
 
+pub mod catalog;
+pub mod jobs;
 pub mod manifest;
 pub mod package;
 pub mod repository;
@@ -15,6 +17,8 @@ use psh_domain::model::plugins::{InstalledPlugin, PluginRepository};
 use psh_domain::ports::PluginStore;
 use psh_domain::time::UnixTime;
 
+pub use self::catalog::Catalog;
+use self::jobs::{InstallJobs, Job, Phase};
 pub use self::manifest::Manifest;
 use self::repository::{Entry, Index};
 pub use self::web::routes;
@@ -37,6 +41,17 @@ pub struct PluginService {
     store: Arc<dyn PluginStore>,
     dir: PathBuf,
     official: Option<String>,
+    jobs: InstallJobs,
+}
+
+/// Why a background install did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// Another install of the same plugin is still running.
+    Busy,
+    /// The operator did not accept exactly these permissions.
+    Permissions(Vec<String>),
+    Other(anyhow::Error),
 }
 
 impl PluginService {
@@ -48,7 +63,13 @@ impl PluginService {
                 .official
                 .then(|| repository::normalize(&config.official_url).ok())
                 .flatten(),
+            jobs: InstallJobs::default(),
         }
+    }
+
+    /// Background installs, for the dashboard.
+    pub fn jobs(&self) -> &InstallJobs {
+        &self.jobs
     }
 
     /// The official repository (unless turned off), then the added ones.
@@ -142,7 +163,25 @@ impl PluginService {
         entry: &Entry,
         now: UnixTime,
     ) -> anyhow::Result<InstalledPlugin> {
-        let bytes = repository::fetch_package(&source.url, entry).await?;
+        self.install_reporting(source, entry, now, &|_| {}).await
+    }
+
+    /// [`Self::install`], telling `report` how far it got.
+    pub async fn install_reporting(
+        &self,
+        source: &Source,
+        entry: &Entry,
+        now: UnixTime,
+        report: &(dyn Fn(Phase) + Send + Sync),
+    ) -> anyhow::Result<InstalledPlugin> {
+        let total = entry.size;
+        let bytes = repository::download_package(&source.url, entry, &|done| {
+            report(Phase::Downloading { done, total });
+        })
+        .await?;
+        report(Phase::Verifying);
+        repository::verify_package(entry, &bytes)?;
+        report(Phase::Unpacking);
         let plugin = self.unpack(&bytes, &source.url, now).await?;
         if plugin.version != entry.manifest.version || plugin.id != entry.manifest.id {
             self.remove_files(&plugin.id, &plugin.version);
@@ -153,6 +192,67 @@ impl PluginService {
             );
         }
         self.record(plugin).await
+    }
+
+    /// Looks up plugin `id` and installs it in the background; the job
+    /// reports its progress through [`Self::jobs`]. `accepted` must be the
+    /// permissions the package asks for, as the operator saw them.
+    /// `finished` runs once the job is done or failed.
+    pub async fn start_install<F, Fut>(
+        &self,
+        id: &str,
+        version: Option<&str>,
+        accepted: &[String],
+        now: UnixTime,
+        finished: F,
+    ) -> Result<Job, StartError>
+    where
+        F: FnOnce(Job) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        if self.jobs.running().iter().any(|job| job.plugin == id) {
+            return Err(StartError::Busy);
+        }
+        let (source, entry) = self.find(id, version).await.map_err(StartError::Other)?;
+        let mut asked = entry.manifest.permissions.clone();
+        let mut given = accepted.to_vec();
+        asked.sort();
+        given.sort();
+        if asked != given {
+            return Err(StartError::Permissions(entry.manifest.permissions.clone()));
+        }
+        let update = self.get(id).await.map_err(StartError::Other)?.is_some();
+        let job = self
+            .jobs
+            .begin(id, &entry.manifest.version, update, entry.size)
+            .ok_or(StartError::Busy)?;
+        let service = self.clone();
+        let job_id = job.id.clone();
+        tokio::spawn(async move {
+            let jobs = service.jobs.clone();
+            let report = |phase: Phase| jobs.report(&job_id, phase);
+            let phase = match service
+                .install_reporting(&source, &entry, now, &report)
+                .await
+            {
+                Ok(plugin) => Phase::Done {
+                    version: plugin.version,
+                },
+                Err(error) => Phase::Failed {
+                    message: format!("{error:#}"),
+                },
+            };
+            jobs.report(&job_id, phase);
+            if let Some(job) = jobs.get(&job_id) {
+                finished(job).await;
+            }
+        });
+        Ok(job)
+    }
+
+    /// What every repository offers, beside what is installed.
+    pub async fn catalog(&self) -> anyhow::Result<Catalog> {
+        Ok(Catalog::build(self.indexes().await?, self.list().await?))
     }
 
     /// Installs a package file without a repository: for plugin authors.

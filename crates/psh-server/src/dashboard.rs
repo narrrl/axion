@@ -1,5 +1,5 @@
-//! The operator dashboard: traffic, health, accounts, invites and the audit
-//! log.
+//! The operator dashboard: traffic, health, accounts, invites, the audit
+//! log and the plugin store.
 //!
 //! It runs on the loopback metrics listener, where traffic and counters are
 //! open to anyone who reaches it, and optionally at `/admin/` on the API
@@ -35,6 +35,8 @@ use crate::config::SmtpConfig;
 use crate::jobs::{JobBoard, JobRun};
 use crate::web::{ADMIN_ASSETS, Embedded};
 
+mod plugins;
+
 /// Longest an invite made in the dashboard may stay open.
 const MAX_INVITE_TTL: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// Most audit entries in one CSV export.
@@ -54,6 +56,8 @@ pub(crate) struct Dashboard {
     pub jobs: JobBoard,
     pub setup: Arc<Setup>,
     pub settings: SettingsService,
+    /// The plugin store.
+    pub plugins: crate::plugins::PluginService,
     /// Set by [`routes`].
     pub mount: Mount,
 }
@@ -109,7 +113,18 @@ pub(crate) fn routes(mut dashboard: Dashboard, mount: Mount) -> Router {
         .route("/admin/audit.csv", get(audit_csv))
         .route("/admin/health", get(health))
         .route("/admin/config", get(effective_config))
-        .route("/admin/settings", get(settings).put(update_settings));
+        .route("/admin/settings", get(settings).put(update_settings))
+        .route("/admin/plugins", get(plugins::catalog))
+        .route("/admin/plugins/install", post(plugins::install))
+        .route("/admin/plugins/jobs/{id}", get(plugins::job))
+        .route(
+            "/admin/plugins/repositories",
+            get(plugins::repositories)
+                .post(plugins::add_repository)
+                .delete(plugins::remove_repository),
+        )
+        .route("/admin/plugins/{id}", delete(plugins::remove))
+        .route("/admin/plugins/{id}/enabled", put(plugins::set_enabled));
     let monitoring = Router::new()
         .route("/admin/traffic", get(traffic))
         .route("/admin/diagnostics", get(diagnostics_snapshot));

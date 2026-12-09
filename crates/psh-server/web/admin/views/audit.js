@@ -20,6 +20,13 @@ const ACTIONS = {
   "invite.revoke": "Revoked invite",
   "account.signup": "Signed up with invite",
   "settings.update": "Changed settings",
+  "plugin.install": "Installed plugin",
+  "plugin.update": "Updated plugin",
+  "plugin.enable": "Turned plugin on",
+  "plugin.disable": "Turned plugin off",
+  "plugin.remove": "Removed plugin",
+  "plugin.repository.add": "Added plugin repository",
+  "plugin.repository.remove": "Removed plugin repository",
 };
 
 export class Audit {
@@ -36,7 +43,7 @@ export class Audit {
     this.filter = h("input", { type: "search", placeholder: "Filter by account, action or actor", "aria-label": "Filter the audit log", oninput: () => this.renderRows() });
     this.failures = h("input", { type: "checkbox", onchange: () => this.renderRows() });
     $("#main").replaceChildren(
-      pageHeader("Audit log", "Every account and invite change from the dashboard and the psh command. Entries are kept for 400 days.",
+      pageHeader("Audit log", "Every account, invite, settings and plugin change from the dashboard and the psh command. Entries are kept for 400 days.",
         h("button", { type: "button", class: "btn secondary", onclick: () => this.export() }, icon("download", { size: 16 }), h("span", { text: "Export CSV" }))),
       h("section", { class: "panel flush", "aria-label": "Audit log" },
         h("div", { class: "panel-header" }, h("div", { class: "toolbar" }, this.filter,

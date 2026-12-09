@@ -19,8 +19,17 @@ the notes say so.
 - Plugin editors: a previewer with `edits = true` can save the file as a
   new version through the preview's Save button or Ctrl+S, and closing
   asks before unsaved changes are lost.
+- Plugin store: the dashboard's Plugins page browses the repositories,
+  installs and updates plugins in the background with live progress
+  (download, signature and hash check, unpacking), turns them on or off,
+  removes them and manages repositories. Changes are in the audit log.
 
 ### Changed
+
+- The official plugin repository moved to
+  `github.com/narrrl/axion-official-plugins`, and `plugins.official_url`
+  now defaults to its GitHub address. The Gitea address keeps working as
+  a mirror.
 
 - A reload restores the session about twice as fast: signing keys unlock
   on first use, not on every page load, and a spinner replaces the

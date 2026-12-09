@@ -9,9 +9,10 @@ import { Accounts } from "./views/accounts.js";
 import { Invites } from "./views/invites.js";
 import { Audit, Config } from "./views/audit.js";
 import { Settings } from "./views/settings.js";
+import { Plugins } from "./views/plugins.js";
 
 const THEMES = [["system", "System", "monitor"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]];
-const TITLES = { overview: "Overview", accounts: "Accounts", invites: "Invites", audit: "Audit log", settings: "Settings", config: "Configuration" };
+const TITLES = { overview: "Overview", accounts: "Accounts", invites: "Invites", audit: "Audit log", plugins: "Plugins", settings: "Settings", config: "Configuration" };
 
 class Dashboard {
   constructor() {
@@ -21,6 +22,7 @@ class Dashboard {
       accounts: new Accounts(this),
       invites: new Invites(this),
       audit: new Audit(this),
+      plugins: new Plugins(this),
       settings: new Settings(this),
       config: new Config(this),
     };

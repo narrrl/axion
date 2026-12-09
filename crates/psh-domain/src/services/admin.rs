@@ -74,6 +74,13 @@ impl AdminService {
             Err(Error::AlreadyExists(_)) => "exists",
             Err(_) => "failed",
         };
+        self.record(action, target, outcome).await;
+        result
+    }
+
+    /// Record an action done outside this service, such as a plugin
+    /// install, under this service's actor. A failed write is logged.
+    pub async fn record(&self, action: &str, target: Option<&str>, outcome: &str) {
         let entry = AuditEntry {
             id: 0,
             at: self.clock.now(),
@@ -85,7 +92,6 @@ impl AdminService {
         if let Err(error) = self.store.append_audit(&entry).await {
             tracing::warn!(%error, action, "writing the audit log failed");
         }
-        result
     }
 
     /// Replace the runtime settings overrides.

@@ -103,8 +103,9 @@ in light and dark.</td>
 - **Operations:** dashboard, audit log, scheduled backups, Prometheus
   metrics, OpenTelemetry traces, `psh diagnose` for bug reports.
 - **Proton apps:** the published `proton-sdk` and `proton-drive-rs` crates
-  pass the conformance suite; proton-drive-linux mounts My Files with
-  `pdfs login --server <url>`. See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
+  pass the conformance suite; the Axion build of proton-drive-linux
+  (`axion-drive-linux`) mounts My Files with `pdfs login --server <url>`.
+  See [docs/API_COVERAGE.md](docs/API_COVERAGE.md).
 
 ## Plugins
 

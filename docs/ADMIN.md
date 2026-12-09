@@ -75,12 +75,25 @@ password. The option is off by default.
   link is shown once. With `[smtp]` configured, the dashboard can email it
   instead (see [Email an invitation](#email-an-invitation)). Open invites
   can be revoked, and used or expired ones removed from the list.
-- **Audit log** records every account and invite change made from the
-  dashboard or the `psh` command: when, what, which account or invite, who
+- **Audit log** records every account, invite, settings and plugin
+  change made from the dashboard, and account and invite changes made
+  with the `psh` command: when, what, which account or invite, who
   (dashboard or command) and whether it worked. Accounts created through
   an invite link appear as "Signed up with invite". It never holds tokens,
   passwords, keys or file names. Entries are kept for 400 days. **Export
   CSV** downloads the log.
+- **Plugins** is the plugin store (see [docs/PLUGINS.md](PLUGINS.md)).
+  **Browse** lists what the repositories offer, with the file types each
+  plugin previews and the themes it brings. **Install** shows where the
+  package comes from and the permissions it asks for, then installs in the
+  background: the card shows the download, the check against the signed
+  index and the unpacking as they happen, and a failed install says why
+  and leaves the installed version alone. **Installed** turns plugins on
+  or off for everyone and removes them; an **Update** button appears when
+  a repository offers a newer version. **Repositories** adds a repository
+  by address and public key (its index must verify) and removes added
+  ones. A repository that cannot be read is named above the list. Every
+  change is in the audit log as `plugin.*`.
 - **Settings** changes the instance at runtime, without a restart: the
   **name** users see (in titles and on the sign-in page, replacing the
   Axion wordmark), an **announcement** shown above every page of the web

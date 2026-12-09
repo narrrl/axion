@@ -155,17 +155,33 @@ pub async fn fetch_index(url: &str, key: &str) -> anyhow::Result<Index> {
 
 /// Fetches a package the verified index lists, and checks its hash.
 pub async fn fetch_package(url: &str, entry: &Entry) -> anyhow::Result<Vec<u8>> {
+    let bytes = download_package(url, entry, &|_| {}).await?;
+    verify_package(entry, &bytes)?;
+    Ok(bytes)
+}
+
+/// Downloads a package the verified index lists, reporting the bytes
+/// received so far. Check it with [`verify_package`] before use.
+pub async fn download_package(
+    url: &str,
+    entry: &Entry,
+    received: &(dyn Fn(u64) + Send + Sync),
+) -> anyhow::Result<Vec<u8>> {
     if entry.file.contains('/') || entry.file.contains('\\') || entry.file.starts_with('.') {
         bail!("{url}: bad package name {:?}", entry.file);
     }
-    let bytes = fetch(url, &entry.file, package::MAX_SIZE).await?;
-    if bytes.len() as u64 != entry.size || hex::encode(Sha256::digest(&bytes)) != entry.sha256 {
+    fetch_with(url, &entry.file, package::MAX_SIZE, received).await
+}
+
+/// Checks a downloaded package against the index's size and SHA-256.
+pub fn verify_package(entry: &Entry, bytes: &[u8]) -> anyhow::Result<()> {
+    if bytes.len() as u64 != entry.size || hex::encode(Sha256::digest(bytes)) != entry.sha256 {
         bail!(
             "{}: the package does not match the index's SHA-256",
             entry.file
         );
     }
-    Ok(bytes)
+    Ok(())
 }
 
 /// `url` ending in a slash. A local folder may be given as a path or a
@@ -186,6 +202,15 @@ pub fn normalize(url: &str) -> anyhow::Result<String> {
 }
 
 async fn fetch(base: &str, name: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
+    fetch_with(base, name, limit, &|_| {}).await
+}
+
+async fn fetch_with(
+    base: &str,
+    name: &str,
+    limit: u64,
+    received: &(dyn Fn(u64) + Send + Sync),
+) -> anyhow::Result<Vec<u8>> {
     if let Some(path) = base.strip_prefix("file://") {
         let path = Path::new(path).join(name);
         let bytes = tokio::fs::read(&path)
@@ -194,6 +219,7 @@ async fn fetch(base: &str, name: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
         if bytes.len() as u64 > limit {
             bail!("{} is too large", path.display());
         }
+        received(bytes.len() as u64);
         return Ok(bytes);
     }
     let url = format!("{base}{name}");
@@ -224,6 +250,7 @@ async fn fetch(base: &str, name: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
         if bytes.len() as u64 > limit {
             bail!("{url} is too large");
         }
+        received(bytes.len() as u64);
     }
     Ok(bytes)
 }

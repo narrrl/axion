@@ -111,7 +111,32 @@ psh plugin list
 psh plugin config <id> [--set key=value]        (not built yet)
 ```
 
-The dashboard page is not built yet.
+The dashboard's **Plugins** page is the store: it browses every
+repository, installs and updates in the background with progress, turns
+plugins on and off, removes them, and adds or removes repositories. Its
+operator routes (all need the operator token):
+
+```
+GET    /admin/plugins                         catalogue: offered and installed plugins,
+                                              repository status, installs still running
+POST   /admin/plugins/install                 {id, version?, permissions} -> 202 job
+GET    /admin/plugins/jobs/{job}              downloading {done,total} | verifying |
+                                              unpacking | done {version} | failed {message}
+PUT    /admin/plugins/{id}/enabled            {enabled}
+DELETE /admin/plugins/{id}
+GET    /admin/plugins/repositories
+POST   /admin/plugins/repositories            {url, key}; the index must verify
+DELETE /admin/plugins/repositories?url=…
+```
+
+`permissions` must list exactly what the package asks for, as the
+operator was shown it; otherwise the install answers `400`. One install
+per plugin runs at a time (`409` for a second). Jobs live in memory and
+are forgotten ten minutes after they finish. The page polls a job rather
+than streaming it, because `EventSource` cannot send the operator's
+`Authorization` header. Dashboard changes are audited as `plugin.install`,
+`plugin.update`, `plugin.enable`, `plugin.disable`, `plugin.remove`,
+`plugin.repository.add` and `plugin.repository.remove`.
 
 - Files are unpacked to `<data_dir>/plugins/<id>/<version>/`, through a
   staging folder, so a failed install leaves nothing behind.
@@ -236,7 +261,8 @@ Rules:
 3. `psh-plugins`: wasmtime, `EventSink`, `events`, `kv`, `http`,
    `schedule`. Measure the release build time and image size first;
    the live server is small.
-4. Plugin routes, dashboard cards and the dashboard's plugin page.
+4. Done: the dashboard's plugin page (the store). Still open: plugin
+   routes and dashboard cards, which need step 3.
 5. The official repository, `axion-official-plugins`: Markdown viewer
    and editor, CSV/TSV table viewer and Nord theme so far; an
    ntfy/webhook notifier (needs step 3) next.

@@ -1,7 +1,8 @@
 # API coverage
 
-Endpoints the SDK (`proton-sdk` / `proton-drive-rs` 0.13) calls, and their
-state here. Paths are relative to the base URL. ✅ implemented and covered by
+Endpoints the SDK (`proton-sdk` / `proton-drive-rs`) calls, and their
+state here. The list was written against 0.13; the conformance suite now
+runs against 0.15.1. Paths are relative to the base URL. ✅ implemented and covered by
 conformance tests, ⬜ not yet.
 
 A request no route matches answers HTTP 404 with code `404`, whatever its
@@ -137,8 +138,10 @@ Notes:
 
 ## App wiring — M5
 
-No new endpoints. proton-drive-linux names a server with `pdfs login
---server <url>` or the login page's Advanced section, stores it with the
+No new endpoints. The Axion build of proton-drive-linux (the `axion`
+cargo feature, packaged as `axion-drive-linux`) names a server with
+`pdfs login --server <url>` or the login page's Advanced section; the
+Proton build has neither, stores it with the
 session and resumes there. An end-to-end run (sign-in, mount, uploads,
 revisions, rename, trash, cold remount, logout) passes against this
 server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
@@ -327,7 +330,9 @@ Notes:
   `GET /web/plugins.json` lists the enabled web plugins, and
   `GET /web/plugins/{id}/{version}/web/*` serves their files with a
   sandboxing Content Security Policy (docs/PLUGINS.md). Neither is a Proton
-  endpoint; the SDK never calls them.
+  endpoint; the SDK never calls them. The dashboard's plugin store routes
+  (`/admin/plugins*`, operator token only, docs/PLUGINS.md) are not either;
+  `tests/plugin_store.rs` drives them.
 - The visitor's `urls/{token}/info` opens an SRP handshake on the link's
   verifier (`SRPSession` names it, five minutes); `auth` answers a
   session (`UID`, `AccessToken`, one hour, no refresh token) and the share

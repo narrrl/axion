@@ -295,6 +295,7 @@ impl Services {
             jobs: self.jobs.clone(),
             setup: self.dashboard_setup.clone(),
             settings: self.settings.clone(),
+            plugins: self.plugins.clone(),
             mount: crate::dashboard::Mount::Local,
         }
     }
