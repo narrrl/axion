@@ -75,7 +75,7 @@ default_quota = "50 GiB"
 # `psh plugin install`. Other repositories are added with
 # `psh plugin repo add <url> --key <public key>` (see docs/PLUGINS.md).
 # official = true
-# official_url = "https://git.narl.io/nvrl/axion-official-plugins/raw/branch/main/dist/"
+# official_url = "https://raw.githubusercontent.com/narrrl/axion-official-plugins/main/dist/"
 
 [jobs]
 # How often background jobs run.

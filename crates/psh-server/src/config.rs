@@ -44,8 +44,8 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             official: true,
-            official_url: "https://git.narl.io/nvrl/axion-official-plugins/raw/branch/main/dist/"
-                .into(),
+            official_url:
+                "https://raw.githubusercontent.com/narrrl/axion-official-plugins/main/dist/".into(),
         }
     }
 }

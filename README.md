@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://git.narl.io/nvrl/axion/actions"><img src="https://git.narl.io/nvrl/axion/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/narrrl/axion/actions/workflows/ci.yml"><img src="https://github.com/narrrl/axion/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b40055" alt="MIT licence"></a>
   <img src="https://img.shields.io/badge/rust-1.96-b40055?logo=rust" alt="Rust 1.96">
   <img src="https://img.shields.io/badge/self--hosted-Docker%20%C2%B7%20binary-b40055" alt="Self-hosted with Docker or a single binary">
@@ -109,7 +109,7 @@ in light and dark.</td>
 ## Plugins
 
 Operators install plugins from signed repositories; every server knows
-the [official one](https://git.narl.io/nvrl/axion-official-plugins):
+the [official one](https://github.com/narrrl/axion-official-plugins):
 
 ```sh
 psh plugin search
