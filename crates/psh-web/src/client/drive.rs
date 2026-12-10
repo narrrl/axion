@@ -468,7 +468,13 @@ impl Drive {
             let Some(entry) = photo["LinkID"].as_str().and_then(|id| entries.get(id)) else {
                 continue;
             };
-            let Some(mut item) = listed(entry, &root.key) else {
+            // A photo that lives in an album (a hidden one, or a copy from a
+            // shared album) opens with the album's key.
+            let key = entry["Link"]["ParentLinkID"]
+                .as_str()
+                .and_then(|parent| self.known_folder(parent).ok())
+                .map_or(&root.key, |folder| &folder.key);
+            let Some(mut item) = listed(entry, key) else {
                 continue;
             };
             annotate(&mut item, entry);
@@ -487,9 +493,17 @@ impl Drive {
         format!("/drive/photos/volumes/{}/albums", component(&self.volume))
     }
 
-    /// The library's albums, named with the photos root key.
-    pub async fn albums(&mut self, session: &mut Session) -> Result<Value> {
-        let base = self.albums_path();
+    /// The library's albums, named with the photos root key: the hidden
+    /// ones (Axion's `hidden-albums`) when `hidden`, the others otherwise.
+    pub async fn albums(&mut self, session: &mut Session, hidden: bool) -> Result<Value> {
+        let base = if hidden {
+            format!(
+                "/axion/v1/photos/volumes/{}/albums/hidden",
+                component(&self.volume)
+            )
+        } else {
+            self.albums_path()
+        };
         let mut albums: Vec<Value> = Vec::new();
         let mut path = base.clone();
         loop {
@@ -524,7 +538,7 @@ impl Drive {
             items.push(json!({
                 "id": link.id, "name": link.name(&root.key).ok(),
                 "count": album["PhotoCount"], "cover": album["CoverLinkID"],
-                "modified": album["LastActivityTime"],
+                "modified": album["LastActivityTime"], "hidden": hidden,
             }));
         }
         self.remember(entries);
@@ -574,6 +588,9 @@ impl Drive {
     /// The photos of album `id`, newest first.
     pub async fn album(&mut self, session: &mut Session, id: &str) -> Result<Value> {
         let album = self.open_album(session, id).await?;
+        // Photos that live in the album open with its key, also later for
+        // thumbnails and downloads.
+        self.opened.insert(album.id.clone(), album.clone());
         let base = format!("{}/{}/children", self.albums_path(), component(id));
         let mut photos: Vec<Value> = Vec::new();
         let mut path = base.clone();
@@ -665,6 +682,25 @@ impl Drive {
             failed.extend(failures(&reply, batch.iter().map(String::as_str))?);
         }
         Ok(failed)
+    }
+
+    /// Hides album `id` or shows it again (Axion's `hidden-albums`). The
+    /// server moves its photos out of the timeline or back.
+    pub async fn set_album_hidden(
+        &self,
+        session: &mut Session,
+        id: &str,
+        hidden: bool,
+    ) -> Result<()> {
+        let path = format!(
+            "/axion/v1/photos/volumes/{}/albums/{}/hidden",
+            component(&self.volume),
+            component(id)
+        );
+        session
+            .call("PUT", &path, Some(&json!({"Hidden": hidden})))
+            .await?;
+        Ok(())
     }
 
     /// Deletes album `id`; its photos stay in the timeline.

@@ -537,12 +537,14 @@ pub trait TrashStore: Send + Sync {
     /// queued for deletion.
     async fn delete_trashed(&self, volume: &VolumeId, link: &LinkId, now: UnixTime) -> Result<()>;
 
-    /// One page (0-based) of the volume's trashed links, newest first.
+    /// One page (0-based) of the volume's trashed links, newest first: the
+    /// hidden ones (in a hidden album) when `hidden`, the others otherwise.
     async fn trashed(
         &self,
         volume: &VolumeId,
         page: usize,
         page_size: usize,
+        hidden: bool,
     ) -> Result<Vec<TrashedLink>>;
 
     /// Up to `limit` links of any volume trashed before `before`, oldest
@@ -553,7 +555,8 @@ pub trait TrashStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<(VolumeId, LinkId)>>;
 
-    /// Delete every trashed link of the volume. Returns how many there were.
+    /// Delete every trashed link of the volume but the hidden ones. Returns
+    /// how many there were.
     async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize>;
 
     /// Delete, skipping the trash, links a public link visitor made, each on
@@ -790,14 +793,35 @@ pub trait AlbumStore: Send + Sync {
         now: UnixTime,
     ) -> Result<()>;
 
-    /// Active albums of the volume in creation order, after `anchor`. At
-    /// most `limit`, and whether more follow.
+    /// Active albums of the volume in creation order, after `anchor`: the
+    /// hidden ones when `hidden`, the others otherwise. At most `limit`,
+    /// and whether more follow.
     async fn albums(
         &self,
         volume: &VolumeId,
         anchor: Option<&LinkId>,
         limit: usize,
+        hidden: bool,
     ) -> Result<(Vec<AlbumSummary>, bool)>;
+
+    /// Hide or show an album and settle its photos, in one transaction.
+    ///
+    /// Hiding moves each photo of the album out of the timeline into it,
+    /// using the name and passphrase the album entry holds for it. The
+    /// photo's timeline entry is kept for unhiding. It also takes the photo
+    /// out of every album that is not hidden. Showing it again puts each
+    /// photo back into the timeline, unless it is still in another hidden
+    /// album. A photo with no timeline entry was never in the timeline and
+    /// stays in the album. Every link whose visibility changed gets an
+    /// event. An album, or a photo of it, that has a share refuses to be
+    /// hidden. Setting the value it already has changes nothing.
+    async fn set_album_hidden(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        hidden: bool,
+        now: UnixTime,
+    ) -> Result<()>;
 
     /// Rename an album, change its cover or its extended attributes. A
     /// cover must be a photo in the album.
@@ -829,6 +853,11 @@ pub trait AlbumStore: Send + Sync {
     /// [`Error::MissingRelatedPhotos`], and so do its related photos in the
     /// request; one already in the album is `AlreadyExists`.
     ///
+    /// A photo added to a hidden album moves into it, as in
+    /// [`set_album_hidden`](Self::set_album_hidden). A hidden photo cannot
+    /// join an album that is not hidden, and a shared photo cannot join a
+    /// hidden one.
+    ///
     /// [`Error::MissingRelatedPhotos`]: crate::Error::MissingRelatedPhotos
     async fn add_to_album(
         &self,
@@ -839,7 +868,9 @@ pub trait AlbumStore: Send + Sync {
     ) -> Result<Vec<(LinkId, Result<()>)>>;
 
     /// Take photos out of an album, one outcome per photo in request order.
-    /// A photo not in the album is `NotFound`.
+    /// A photo not in the album is `NotFound`. A photo taken out of the
+    /// hidden album it lives in goes back to the timeline, or into another
+    /// hidden album it is in.
     async fn remove_from_album(
         &self,
         volume: &VolumeId,

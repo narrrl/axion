@@ -203,10 +203,52 @@ impl PhotoService {
         anchor: Option<&LinkId>,
     ) -> Result<AlbumPage> {
         ctx.require(Scope::Full)?;
+        self.album_page(ctx, volume, anchor, false).await
+    }
+
+    /// `GET axion/v1/photos/volumes/{id}/albums/hidden`: the hidden albums,
+    /// which the Proton listing leaves out. In the Proton listing's shape.
+    pub async fn hidden_albums(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        anchor: Option<&LinkId>,
+    ) -> Result<AlbumPage> {
+        ctx.require(Scope::Full)?;
+        self.album_page(ctx, volume, anchor, true).await
+    }
+
+    /// `PUT axion/v1/photos/volumes/{id}/albums/{id}/hidden`: hide an album
+    /// of the caller's own volume, or show it again. Its photos move with
+    /// it (see [`AlbumStore::set_album_hidden`]). A shared album, or one
+    /// with a shared photo, cannot be hidden.
+    pub async fn set_album_hidden(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        album: &LinkId,
+        hidden: bool,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.albums
+            .set_album_hidden(&volume.id, album, hidden, self.clock.now())
+            .await?;
+        tracing::info!(hidden, "album visibility changed");
+        Ok(())
+    }
+
+    async fn album_page(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        anchor: Option<&LinkId>,
+        hidden: bool,
+    ) -> Result<AlbumPage> {
         let volume = self.photos_volume(ctx, volume).await?;
         let (albums, more) = self
             .albums
-            .albums(&volume.id, anchor, ALBUMS_PAGE_SIZE)
+            .albums(&volume.id, anchor, ALBUMS_PAGE_SIZE, hidden)
             .await?;
         Ok(AlbumPage {
             anchor: more

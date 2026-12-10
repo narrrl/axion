@@ -140,6 +140,11 @@ impl SharingStore for SqlStore {
                 "the root folder of a volume cannot be shared".into(),
             ));
         }
+        if crate::hidden::is_hidden(&mut tx, &link.id).await? {
+            return Err(Error::IncompatibleState(
+                "a hidden album or photo cannot be shared; show it first".into(),
+            ));
+        }
         let existing: Option<String> =
             query_scalar("SELECT id FROM shares WHERE root_link_id = ? AND type = ?")
                 .bind(new.root_link_id.as_str())

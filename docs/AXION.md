@@ -17,8 +17,8 @@ to the apps built on it. The apps' READMEs link here.
   lists what is covered.
 - Everything Axion adds lives under `/axion/v1/`: server identity,
   capabilities, event push, search indexes, invite sign-up, instance
-  settings, mail. None of it is part of Proton's API, and Proton answers
-  those paths with an error.
+  settings, mail, hidden albums. None of it is part of Proton's API, and
+  Proton answers those paths with an error.
 - `x/v1/` is the old name of `/axion/v1/` and answers for one more release,
   marked `Deprecation: true`.
 - The SDK never calls `/axion/v1`, and axion-client never re-implements a
@@ -61,6 +61,62 @@ an **Axion build**, made with the `axion` cargo feature (and, on Android, the
 field, the Axion branding and axion-client. A session made by the Axion build
 on an Axion server is never resumed by the Proton build, and the other way
 round.
+
+## Hidden albums
+
+Capability `hidden-albums`. Proton has no way to hide photos: there is no
+hidden tag, and `AlbumDto.Hidden` is reported but cannot be set. What the
+Proton API does have is the album-only photo, one whose parent is an album
+instead of the photos root. The timeline lists only the root's children,
+so such a photo is in the album but not in the timeline. Hidden albums are
+built on that.
+
+**A hidden photo is a photo whose parent is a hidden album.**
+
+On Axion:
+
+- `PUT axion/v1/photos/volumes/{vid}/albums/{lid}/hidden` with
+  `{"Hidden": true}` hides an album. In one transaction, each photo of the
+  album moves out of the timeline into it, under the name and passphrase
+  its album entry already holds (encrypted to the album key by
+  `add-multiple`). Nothing is re-encrypted on the server. The photo's
+  timeline entry is kept, so `{"Hidden": false}` puts it back exactly.
+- Adding a photo to a hidden album (`add-multiple`) hides it the same way,
+  and removing it (`remove-multiple`) shows it again, unless another hidden
+  album holds it.
+- **Hidden wins.** A hidden photo leaves every album that is shown, and
+  cannot be added to one. Showing it again returns it to the timeline, not
+  to those albums.
+- No Proton listing returns a hidden album or photo: not the album list,
+  folder children, the trash listing (emptying the trash keeps them), or
+  events, where they read as deleted. Official Proton apps on Axion
+  therefore show them nowhere. By ID they still open through the album's
+  key, so Axion apps list them with `GET axion/v1/photos/volumes/{vid}/albums/hidden`
+  and `GET axion/v1/volumes/{vid}/trash/hidden`, then use the ordinary
+  Proton calls.
+- `duplicates` still finds a hidden photo under its timeline name, so a
+  backup does not upload it into the timeline again.
+- A hidden album or photo cannot be shared, and a shared album, or one
+  holding a shared photo, cannot be hidden.
+- The server learns which IDs are hidden, as it already knows tags and
+  album membership. It learns nothing about their content.
+
+On Proton (proton.me), apps get as close as the API allows:
+
+1. Keep the hidden flag in the app's own synced settings, since Proton
+   stores none.
+2. Add the photo to the album, then `transfer-multiple` it into the album
+   (re-encrypted for the album) so it leaves the timeline.
+3. Remove it from albums that are shown.
+
+The photo then appears in no timeline, but official Proton apps still show
+the album and the photos in it, and favouriting one there moves it back to
+the timeline.
+
+If Proton makes `Hidden` settable, Axion implements Proton's request on the
+same flag. `axion/v1/…/hidden` becomes a deprecated alias, and apps on
+Proton copy their flags into the native field once. The photos are already
+album-only photos, so none of them has to move.
 
 ## Names
 

@@ -276,6 +276,34 @@ logout ends the session here (`DELETE auth/v4`). What it showed:
 - `invite_external_users` signs as the My Files address, `share_node` as
   the address of the node's context share.
 
+### Photos can leave the timeline only by moving into an album
+
+Upstream has no way to hide a photo. `TagType` is a closed enum with no
+hidden tag, and `AlbumDto.Hidden` (`driveTypes.ts`) is returned but no
+request sets it; `Locked` can only be set at creation. The timeline is the
+children of the photos root, so the only lever is the album-only photo:
+`transfer-multiple` with `ParentLinkID` set to an album (the spec says
+"from and to albums", though the JS SDK only moves photos out). Things to
+know before an app relies on it on proton.me:
+
+- Favouriting a photo that is not in the timeline moves it into the
+  timeline (`protonDrivePhotosClient.ts`, `favoritePhotos`).
+- Deleting the album with `saveToTimeline` brings its photos back; with
+  `force` it deletes them.
+- What happens when an album-only photo is removed from its album is not
+  documented. Move it first.
+- proton-drive-rs has no call that transfers a photo into an album, only
+  `save_photos_to_timeline`. Apps need one, built like its timeline path
+  with the album's key and hash key.
+
+An album entry made by `add-multiple` already holds the photo's name and
+passphrase encrypted to the album key. That is everything an album-only
+photo needs, so Axion moves photos into a hidden album without any client
+crypto, and keeps the timeline entry to put them back
+([AXION.md](docs/AXION.md#hidden-albums)). Official clients open such a
+photo like any album-only photo; `hidden_albums.rs` downloads one through a
+fresh SDK client.
+
 ## Performance
 
 ### Folder creation costs about 0.4 s in the client

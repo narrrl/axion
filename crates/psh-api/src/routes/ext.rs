@@ -16,7 +16,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
-use psh_domain::ids::{EventId, VolumeId};
+use psh_domain::ids::{EventId, LinkId, VolumeId};
 use psh_domain::model::SrpCredential;
 use psh_domain::model::extensions::SearchIndex;
 use psh_domain::services::search_indexes::{MAX_SEARCH_INDEX_SIZE, MAX_SEARCH_INDEXES};
@@ -24,11 +24,13 @@ use psh_domain::services::signup::{Signup, SignupAddressKey, SignupUserKey};
 use psh_wire::Ok;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
-    AccountProfile, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
+    AccountProfile, AlbumHidden, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
     InstanceResponse, PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo,
     SearchIndexResponse, SearchIndexesResponse, ServerResponse, SignupCheckRequest,
     SignupCheckResponse, SignupRequest, SignupResponse, VolumeEventNotice,
 };
+use psh_wire::photos::{AlbumListQuery, AlbumsResponse};
+use psh_wire::trash::{TrashQuery, TrashResponse};
 use serde::Serialize;
 
 use super::drive::{Reply, reply};
@@ -61,6 +63,7 @@ const AXION_FEATURES: &[&str] = &[
     "events-stream",
     "signup",
     "mail",
+    "hidden-albums",
 ];
 
 /// Room for three armored keys, a token, a signature and the verifier.
@@ -85,6 +88,12 @@ pub fn routes() -> Router<AppState> {
             "/signup",
             post(signup).layer(DefaultBodyLimit::max(SIGNUP_BODY_LIMIT)),
         )
+        .route("/photos/volumes/{volume}/albums/hidden", get(hidden_albums))
+        .route(
+            "/photos/volumes/{volume}/albums/{album}/hidden",
+            put(set_album_hidden).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/volumes/{volume}/trash/hidden", get(hidden_trash))
         .route("/search-indexes", get(search_indexes))
         .route(
             "/search-indexes/{name}",
@@ -152,6 +161,64 @@ async fn instance(State(state): State<AppState>) -> ApiResult<Json<Ok<InstanceRe
             .trash_retention
             .map(|retention| retention.as_secs().div_ceil(24 * 60 * 60)),
     })))
+}
+
+/// `GET axion/v1/photos/volumes/{id}/albums/hidden`: the hidden albums, in
+/// the shape of Proton's album listing.
+async fn hidden_albums(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(volume): Path<String>,
+    query: Result<Query<AlbumListQuery>, QueryRejection>,
+) -> Reply<AlbumsResponse> {
+    let Query(query) = query.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let volume = VolumeId::new(volume);
+    let anchor = query.anchor_id.filter(|id| !id.is_empty()).map(LinkId::new);
+    let page = state
+        .photos
+        .hidden_albums(&ctx, &volume, anchor.as_ref())
+        .await?;
+    reply(super::photos::albums_response(&volume, page))
+}
+
+/// `PUT axion/v1/photos/volumes/{id}/albums/{id}/hidden`
+async fn set_album_hidden(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, album)): Path<(String, String)>,
+    WireJson(body): WireJson<AlbumHidden>,
+) -> Reply<Empty> {
+    state
+        .photos
+        .set_album_hidden(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(album),
+            body.hidden,
+        )
+        .await?;
+    reply(Empty {})
+}
+
+/// `GET axion/v1/volumes/{id}/trash/hidden`: trashed photos of hidden
+/// albums, in the shape of Proton's trash listing.
+async fn hidden_trash(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path(volume): Path<String>,
+    query: Result<Query<TrashQuery>, QueryRejection>,
+) -> Reply<TrashResponse> {
+    let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let links = state
+        .trash
+        .hidden_listing(
+            &ctx,
+            &VolumeId::new(volume),
+            query.page.unwrap_or(0),
+            query.page_size,
+        )
+        .await?;
+    reply(super::trash::trash_response(links))
 }
 
 async fn update_profile(

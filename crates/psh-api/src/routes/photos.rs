@@ -7,6 +7,7 @@ use axum::{Json, Router};
 use psh_domain::ids::{AddressId, AddressKeyId, LinkId, VolumeId};
 use psh_domain::model::drive as model;
 use psh_domain::services::drive::VolumeRequest;
+use psh_domain::services::photos::AlbumPage;
 use psh_domain::time::UnixTime;
 use psh_wire::drive::{LinkResponses, MyFilesResponse, VolumeResponse};
 use psh_wire::envelope::Empty;
@@ -102,7 +103,7 @@ pub(super) fn photo_wire(file: File, photo: model::PhotoProperties) -> PhotoFile
 
 pub(super) fn album_wire(folder: model::FolderProperties, album: model::AlbumProperties) -> Album {
     Album {
-        hidden: false,
+        hidden: album.hidden,
         locked: album.locked,
         cover_link_id: album.cover_link_id.map(LinkId::into_string),
         last_activity_time: album.last_activity_at.0,
@@ -346,7 +347,12 @@ async fn albums(
         .photos
         .albums(&ctx, &volume, anchor(query.anchor_id).as_ref())
         .await?;
-    reply(AlbumsResponse {
+    reply(albums_response(&volume, page))
+}
+
+/// The album listing's body, for the Proton listing and Axion's hidden one.
+pub(super) fn albums_response(volume: &VolumeId, page: AlbumPage) -> AlbumsResponse {
+    AlbumsResponse {
         albums: page
             .albums
             .into_iter()
@@ -362,7 +368,7 @@ async fn albums(
             .collect(),
         anchor_id: page.anchor.map(LinkId::into_string),
         more: page.more,
-    })
+    }
 }
 
 async fn update_album(

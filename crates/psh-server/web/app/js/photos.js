@@ -2,8 +2,13 @@
 // and albums. Photos come from the phone apps and Proton-compatible
 // clients; this view reads them through the worker's Photos drive.
 //
-// Routes: `#/photos`, `#/photos/favorites`, `#/photos/albums` and
-// `#/photos/albums/{id}`.
+// Routes: `#/photos`, `#/photos/favorites`, `#/photos/albums`,
+// `#/photos/albums/{id}`, `#/photos/hidden` and `#/photos/hidden/{id}`.
+//
+// Hidden albums (Axion's `hidden-albums`) and their photos show up nowhere
+// else, on the server too. Here they stay behind a deliberate "Show" that
+// lasts until the user leaves them or the tab goes to the background. That
+// is a privacy screen, not encryption: anyone signed in can open them.
 
 import { h, $, announce } from "./dom.js";
 import { icon } from "./icons.js";
@@ -24,7 +29,27 @@ export class Photos {
     this.thumbs = new Map();
     this.timeline = null;
     this.albums = null;
+    this.hiddenAlbums = null;
     this.selected = new Set();
+    this.lock();
+  }
+
+  /// Hides hidden albums again until the user asks to see them.
+  lock() {
+    this.unlocked = false;
+    this.hiddenAlbums = null;
+    if (!this.watchingVisibility) {
+      this.watchingVisibility = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "hidden" || !this.unlocked) return;
+        this.lock();
+        if (this.app.route?.name === "photos" && this.tab === "hidden") this.render(["hidden"]);
+      });
+    }
+  }
+
+  get inHidden() {
+    return this.tab === "hidden";
   }
 
   /// Renders the route `parts` (what follows `#/photos/`).
@@ -32,25 +57,38 @@ export class Photos {
     // A newer render (a route change, a live refresh) wins over this one.
     const ticket = this.ticket = (this.ticket ?? 0) + 1;
     const [tab = "all", album] = parts;
-    const place = tab === "albums" && album ? `album:${album}` : tab;
+    const place = (tab === "albums" || tab === "hidden") && album ? `album:${album}` : tab;
     if (place !== this.place) this.selected.clear();
     this.place = place;
+    // Leaving hidden albums locks them again.
+    if (tab !== "hidden") this.lock();
     const main = $("#main");
     const body = h("div", { class: "explorer-scroll photos-body" },
       h("div", { class: "loading-state" }, h("div", { class: "spinner" }), h("span", { text: "Loading photos…" })));
     this.body = body;
-    const refresh = () => { this.timeline = null; this.albums = null; this.render(parts); };
+    const refresh = () => { this.timeline = null; this.albums = null; this.hiddenAlbums = null; this.render(parts); };
     const tools = h("div", { class: "view-tools" },
       h("button", { type: "button", class: "btn icon-only ghost", "aria-label": "Refresh", title: "Refresh", onclick: refresh }, icon("refresh")));
     let title = "Photos";
     let heading = h("h1", { id: "page-title", tabIndex: -1, text: title });
+    const section = tab === "hidden" ? ["Hidden albums", "#/photos/hidden"] : ["Albums", "#/photos/albums"];
     if (album) {
       heading = h("nav", { class: "breadcrumbs", "aria-label": "Album path" },
-        h("button", { type: "button", class: "crumb", text: "Albums", onclick: () => this.app.navigate("#/photos/albums") }),
+        h("button", { type: "button", class: "crumb", text: section[0], onclick: () => this.app.navigate(section[1]) }),
         h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })),
         this.albumTitle = h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Album" }));
     } else if (tab === "albums") {
-      tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.createAndOpenAlbum() }, icon("plus"), h("span", { text: "New album" })));
+      tools.prepend(
+        h("button", { type: "button", class: "btn secondary", onclick: () => this.app.navigate("#/photos/hidden") }, icon("lock"), h("span", { class: "label-optional", text: "Hidden" })),
+        h("button", { type: "button", class: "btn primary", onclick: () => this.createAndOpenAlbum() }, icon("plus"), h("span", { text: "New album" })));
+    } else if (tab === "hidden") {
+      heading = h("nav", { class: "breadcrumbs", "aria-label": "Album path" },
+        h("button", { type: "button", class: "crumb", text: "Albums", onclick: () => this.app.navigate("#/photos/albums") }),
+        h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })),
+        h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Hidden albums" }));
+      if (this.unlocked) {
+        tools.prepend(h("button", { type: "button", class: "btn secondary", onclick: () => { this.lock(); this.render(["hidden"]); } }, icon("lock"), h("span", { class: "label-optional", text: "Lock" })));
+      }
     } else {
       tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.pickUploads() }, icon("upload"), h("span", { class: "label-optional", text: "Upload" })));
     }
@@ -62,7 +100,9 @@ export class Photos {
     document.title = `${title} · ${this.app.instanceName}`;
     this.tab = tab;
     try {
-      if (album) {
+      if (tab === "hidden" && !this.unlocked) {
+        this.drawLocked(album);
+      } else if (album) {
         const current = await this.call("album", { id: album });
         if (ticket !== this.ticket) return;
         this.current = current;
@@ -73,6 +113,11 @@ export class Photos {
         const albums = this.albums ?? (await this.call("albums")).items;
         if (ticket !== this.ticket) return;
         this.albums = albums;
+        this.drawAlbums();
+      } else if (tab === "hidden") {
+        const albums = this.hiddenAlbums ?? (await this.call("albums", { hidden: true })).items;
+        if (ticket !== this.ticket) return;
+        this.hiddenAlbums = albums;
         this.drawAlbums();
       } else {
         const timeline = this.timeline ?? await this.call("timeline");
@@ -101,6 +146,10 @@ export class Photos {
       } else if (this.tab === "albums") {
         const { items } = await this.call("albums");
         if (shape(items) === shape(this.albums)) return;
+      } else if (this.tab === "hidden") {
+        if (!this.unlocked) return;
+        const { items } = await this.call("albums", { hidden: true });
+        if (shape(items) === shape(this.hiddenAlbums)) return;
       } else {
         const timeline = await this.call("timeline");
         if (shape(timeline.items) === shape(this.timeline?.items)) return;
@@ -113,6 +162,7 @@ export class Photos {
     const scroll = this.body?.scrollTop ?? 0;
     this.timeline = null;
     this.albums = null;
+    this.hiddenAlbums = null;
     await this.render(hash.split("/").slice(2).map(decodeURIComponent));
     if (this.body) this.body.scrollTop = scroll;
   }
@@ -122,7 +172,7 @@ export class Photos {
   }
 
   tabs() {
-    const tab = (label, route, name) => h("button", { type: "button", "aria-pressed": String(this.tab === name && !this.inAlbum), text: label,
+    const tab = (label, route, name) => h("button", { type: "button", "aria-pressed": String((this.tab === name || (name === "albums" && this.inHidden)) && !this.inAlbum), text: label,
       onclick: () => this.app.navigate(route) });
     return h("div", { class: "segmented", role: "group", "aria-label": "Show" },
       tab("All photos", "#/photos", "all"), tab("Favorites", "#/photos/favorites", "favorites"), tab("Albums", "#/photos/albums", "albums"));
@@ -145,6 +195,9 @@ export class Photos {
         h("span", { class: "spacer" }),
         h("button", { type: "button", class: "btn secondary small", onclick: event => this.addToAlbumMenu(event.currentTarget, selection) }, icon("plus"), h("span", { text: "Add to album" })),
       ];
+      if (!this.inHidden) {
+        actions.push(h("button", { type: "button", class: "btn secondary small", onclick: event => this.hideMenu(event.currentTarget, selection) }, icon("lock"), h("span", { text: "Hide" })));
+      }
       if (this.inAlbum) {
         actions.push(h("button", { type: "button", class: "btn secondary small", onclick: () => this.removeFromAlbum(selection) }, icon("x"), h("span", { text: "Remove from album" })));
       }
@@ -157,7 +210,7 @@ export class Photos {
     if (this.inAlbum) {
       this.toolbar.replaceChildren(
         h("button", { type: "button", class: "btn secondary small", onclick: () => this.pickPhotos() }, icon("plus"), h("span", { text: "Add photos" })),
-        h("button", { type: "button", class: "btn ghost small", "aria-label": "Album actions", onclick: event => this.albumMenu(event.currentTarget, { id: this.current.id, name: this.current.title }) }, icon("more")),
+        h("button", { type: "button", class: "btn ghost small", "aria-label": "Album actions", onclick: event => this.albumMenu(event.currentTarget, { id: this.current.id, name: this.current.title, hidden: this.inHidden }) }, icon("more")),
         h("span", { class: "spacer" }), count);
     } else {
       this.toolbar.replaceChildren(this.tabs(), h("span", { class: "spacer" }), count);
@@ -169,7 +222,9 @@ export class Photos {
     const items = this.items;
     if (!items.length) {
       this.body.replaceChildren(this.inAlbum
-        ? emptyState("image", "This album is empty", "Add photos from your library to this album.")
+        ? emptyState("image", "This album is empty", this.inHidden
+          ? "Photos you add here leave the timeline and every other album."
+          : "Add photos from your library to this album.")
         : this.tab === "favorites"
           ? emptyState("star", "No favorites yet", "Open a photo and mark it as a favorite to find it here.")
           : emptyState("image", "No photos yet", "Upload photos here, or back them up from a compatible app such as Proton Gallery for Axion. The newest show first.",
@@ -238,6 +293,8 @@ export class Photos {
           } }, icon("star"), h("span", { text: target.favorite ? "Favorite" : "Add to favorites" })),
         h("button", { type: "button", class: "btn secondary", onclick: event => this.addToAlbumMenu(event.currentTarget, [target]) },
           icon("plus"), h("span", { text: "Add to album" })),
+        ...(this.inHidden ? [] : [h("button", { type: "button", class: "btn secondary", onclick: event => this.hideMenu(event.currentTarget, [target]) },
+          icon("lock"), h("span", { text: "Hide" }))]),
       ],
     });
   }
@@ -269,7 +326,12 @@ export class Photos {
 
   drawAlbums() {
     this.drawToolbarAlbums();
-    const albums = this.albums;
+    const albums = this.inHidden ? this.hiddenAlbums : this.albums;
+    if (!albums.length && this.inHidden) {
+      this.body.replaceChildren(emptyState("lock", "No hidden albums",
+        "Hide an album from its menu, or select photos and choose Hide. Hidden photos leave the timeline and every other album."));
+      return;
+    }
     if (!albums.length) {
       this.body.replaceChildren(emptyState("image", "No albums yet", "Group photos into albums. Albums share photos with the timeline and take no extra space.",
         h("button", { type: "button", class: "btn primary", onclick: () => this.createAndOpenAlbum() }, icon("plus"), h("span", { text: "New album" }))));
@@ -279,7 +341,7 @@ export class Photos {
       const name = album.name ?? "Encrypted album";
       const cover = album.cover && this.thumbs.get(album.cover);
       return h("li", { class: "album-card" },
-        h("button", { type: "button", class: "album-open", onclick: () => this.app.navigate(`#/photos/albums/${encodeURIComponent(album.id)}`) },
+        h("button", { type: "button", class: "album-open", onclick: () => this.app.navigate(`#/photos/${album.hidden ? "hidden" : "albums"}/${encodeURIComponent(album.id)}`) },
           h("span", { class: "album-cover", dataset: album.cover ? { cover: album.cover } : {} },
             cover ? h("img", { src: cover, alt: "", decoding: "async" }) : icon("image", { size: 32 })),
           h("span", { class: "album-text" },
@@ -293,9 +355,22 @@ export class Photos {
   }
 
   drawToolbarAlbums() {
+    const albums = this.inHidden ? this.hiddenAlbums : this.albums;
     this.toolbar.className = "toolbar";
     this.toolbar.replaceChildren(this.tabs(), h("span", { class: "spacer" }),
-      h("span", { class: "muted small", text: this.albums.length === 1 ? "1 album" : `${this.albums.length} albums` }));
+      h("span", { class: "muted small", text: albums.length === 1 ? "1 album" : `${albums.length} albums` }));
+  }
+
+  /// What a locked hidden section shows: what it is, and the way in.
+  drawLocked(album) {
+    this.toolbar.className = "toolbar";
+    this.toolbar.replaceChildren(this.tabs());
+    this.body.replaceChildren(emptyState("lock", "Hidden albums",
+      "Hidden albums and their photos show up nowhere else: not in the timeline, other albums or the trash, and not in other apps. They lock again when you leave them.",
+      h("button", { type: "button", class: "btn primary", onclick: () => {
+        this.unlocked = true;
+        this.render(album ? ["hidden", album] : ["hidden"]);
+      } }, icon("eye"), h("span", { text: "Show hidden albums" }))));
   }
 
   /// Album covers are photos the worker may not have listed yet.
@@ -310,6 +385,9 @@ export class Photos {
     const name = album.name ?? "Encrypted album";
     openMenu(anchor, [
       { label: "Rename", icon: "pencil", run: () => this.renameAlbum(album) },
+      album.hidden
+        ? { label: "Show album", icon: "eye", run: () => this.setHidden(album, false) }
+        : { label: "Hide album", icon: "lock", run: () => this.setHidden(album, true) },
       "-",
       { label: "Delete album", icon: "trash", danger: true, run: () => this.deleteAlbum(album) },
     ], { label: `Actions for ${name}` });
@@ -353,8 +431,59 @@ export class Photos {
     if (!ok) return;
     this.albums = null;
     toast("Album deleted.", { kind: "success" });
-    if (this.inAlbum) this.app.navigate("#/photos/albums");
-    else await this.render(["albums"]);
+    this.hiddenAlbums = null;
+    const section = this.inHidden ? "hidden" : "albums";
+    if (this.inAlbum) this.app.navigate(`#/photos/${section}`);
+    else await this.render([section]);
+  }
+
+  /// Hides an album, or shows it again. The server moves its photos.
+  async setHidden(album, hidden) {
+    const name = album.name ?? "this album";
+    const ok = await confirmAction({
+      title: hidden ? `Hide “${name}”?` : `Show “${name}”?`,
+      message: hidden
+        ? "The album and its photos leave the timeline, every other album and the trash, here and in other apps. Find them under Albums › Hidden."
+        : "The album shows among your albums again, and its photos go back into the timeline.",
+      submit: hidden ? "Hide album" : "Show album",
+      action: async () => { await this.call("albumHide", { id: album.id, hidden }); return true; },
+    });
+    if (!ok) return;
+    this.albums = null;
+    this.hiddenAlbums = null;
+    this.timeline = null;
+    toast(hidden ? "Album hidden." : "Album shown again.", { kind: "success" });
+    if (this.inAlbum) this.app.navigate(`#/photos/${hidden ? "hidden" : "albums"}/${encodeURIComponent(album.id)}`);
+    else await this.render([this.inHidden ? "hidden" : "albums"]);
+  }
+
+  /// Hides photos by adding them to a hidden album, made first if none
+  /// exists.
+  async hideMenu(anchor, photos) {
+    let hidden;
+    try {
+      hidden = this.hiddenAlbums ?? (await this.call("albums", { hidden: true })).items;
+    } catch (error) {
+      toast(errorText(error), { kind: "error" });
+      return;
+    }
+    const intoNew = async () => {
+      let id;
+      try {
+        id = (await this.call("albumCreate", { name: "Hidden" })).id;
+        await this.call("albumHide", { id, hidden: true });
+      } catch (error) {
+        toast(errorText(error), { kind: "error" });
+        return;
+      }
+      await this.addTo(id, "Hidden", photos, true);
+    };
+    if (!hidden.length) return intoNew();
+    openMenu(anchor, [
+      ...hidden.map(album => ({ label: album.name ?? "Encrypted album", icon: "lock", run: () => this.addTo(album.id, album.name, photos, true) })),
+      "-",
+      { label: "New hidden album", icon: "plus", run: intoNew },
+    ], { label: "Hide in", align: "start" });
   }
 
   async addToAlbumMenu(anchor, photos) {
@@ -376,14 +505,18 @@ export class Photos {
     ], { label: "Add to album", align: "start" });
   }
 
-  async addTo(album, name, photos) {
+  async addTo(album, name, photos, hiding = false) {
     try {
       const { failed } = await this.call("albumAdd", { id: album, photos: photos.map(item => item.id) });
       this.albums = null;
+      this.hiddenAlbums = null;
       const added = photos.length - failed.length;
+      if (hiding && added) this.timeline = null;
+      const verb = hiding ? "hidden" : "added";
       if (failed.length && !added) toast(failed[0].error, { kind: "error" });
-      else toast(`${added === 1 ? "1 photo" : `${added} photos`} added${name ? ` to “${name}”` : ""}.${failed.length ? ` ${failed.length} could not be added.` : ""}`, { kind: "success" });
+      else toast(`${added === 1 ? "1 photo" : `${added} photos`} ${verb}${name && !hiding ? ` to “${name}”` : ""}.${failed.length ? ` ${failed.length} could not be ${verb}.` : ""}`, { kind: "success" });
       this.selected.clear();
+      if (hiding) document.querySelector("dialog.preview")?.close();
       if (this.place === `album:${album}` || !document.querySelector("dialog.preview")) await this.render(location.hash.split("/").slice(2).map(decodeURIComponent));
     } catch (error) {
       toast(errorText(error), { kind: "error" });
@@ -397,7 +530,8 @@ export class Photos {
       const removed = photos.length - failed.length;
       toast(`${removed === 1 ? "1 photo" : `${removed} photos`} removed from the album.`, { kind: failed.length ? "error" : "success" });
       this.selected.clear();
-      await this.render(["albums", this.current.id]);
+      this.timeline = null;
+      await this.render([this.inHidden ? "hidden" : "albums", this.current.id]);
     } catch (error) {
       toast(errorText(error), { kind: "error" });
     }

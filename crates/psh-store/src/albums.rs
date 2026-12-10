@@ -16,6 +16,7 @@ use sqlx::any::AnyRow;
 use sqlx::{AnyPool, Row};
 
 use crate::drive::{Tx, corrupt, insert_link, link_in, placeholders, record_event, target_folder};
+use crate::hidden::{is_hidden, is_shared, settle};
 use crate::sql::{query, query_as, query_scalar};
 use crate::trash::delete_subtree;
 use crate::{SqlStore, db_error, flag, flag_of};
@@ -29,6 +30,7 @@ const PHOTO_COUNT: &str = "(SELECT COUNT(*) FROM album_photos \
 fn properties_from_row(row: &AnyRow) -> AlbumProperties {
     AlbumProperties {
         locked: flag_of(row, "locked"),
+        hidden: flag_of(row, "hidden"),
         cover_link_id: row
             .get::<Option<String>, _>("cover_link_id")
             .map(LinkId::new),
@@ -149,8 +151,8 @@ pub(crate) async fn attach_album_state(pool: &AnyPool, links: &mut [Link]) -> Re
     let mut properties: HashMap<String, AlbumProperties> = HashMap::new();
     if !albums.is_empty() {
         let sql = format!(
-            "SELECT link_id, locked, cover_link_id, last_activity_at, {PHOTO_COUNT} AS photo_count \
-             FROM albums WHERE link_id IN ({})",
+            "SELECT link_id, locked, hidden, cover_link_id, last_activity_at, \
+             {PHOTO_COUNT} AS photo_count FROM albums WHERE link_id IN ({})",
             placeholders(albums.len())
         );
         let mut query = query(&sql);
@@ -298,6 +300,7 @@ impl AlbumStore for SqlStore {
         volume: &VolumeId,
         anchor: Option<&LinkId>,
         limit: usize,
+        hidden: bool,
     ) -> Result<(Vec<AlbumSummary>, bool)> {
         let after: i64 = match anchor {
             None => 0,
@@ -310,13 +313,14 @@ impl AlbumStore for SqlStore {
                 .ok_or(Error::NotFound("album"))?,
         };
         let rows = query(&format!(
-            "SELECT albums.link_id, albums.locked, albums.cover_link_id, \
+            "SELECT albums.link_id, albums.locked, albums.hidden, albums.cover_link_id, \
              albums.last_activity_at, {PHOTO_COUNT} AS photo_count FROM albums \
              JOIN links ON links.id = albums.link_id \
-             WHERE albums.volume_id = ? AND links.state = 1 AND links.seq > ? \
-             ORDER BY links.seq LIMIT ?"
+             WHERE albums.volume_id = ? AND links.state = 1 AND albums.hidden = ? \
+             AND links.seq > ? ORDER BY links.seq LIMIT ?"
         ))
         .bind(volume.as_str())
+        .bind(flag(hidden))
         .bind(after)
         .bind(i64::try_from(limit + 1).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
@@ -386,6 +390,73 @@ impl AlbumStore for SqlStore {
         tx.commit().await.map_err(db_error)
     }
 
+    async fn set_album_hidden(
+        &self,
+        volume: &VolumeId,
+        album: &LinkId,
+        hidden: bool,
+        now: UnixTime,
+    ) -> Result<()> {
+        let mut tx = self.write_volumes(&[volume]).await?;
+        active_album(&mut tx, volume, album).await?;
+        let current: i64 = query_scalar("SELECT hidden FROM albums WHERE link_id = ?")
+            .bind(album.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        if (current != 0) == hidden {
+            return Ok(());
+        }
+        // Its photos: those added to it, and those that live in it.
+        let photos: Vec<String> = query_scalar(
+            "SELECT album_photos.photo_id FROM album_photos \
+             JOIN links ON links.id = album_photos.photo_id \
+             WHERE album_photos.album_id = ? AND links.state IN (1, 2) \
+             UNION SELECT id FROM links WHERE parent_id = ? AND state IN (1, 2)",
+        )
+        .bind(album.as_str())
+        .bind(album.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let photos: Vec<LinkId> = photos.into_iter().map(LinkId::new).collect();
+        if hidden {
+            if is_shared(&mut tx, album).await? {
+                return Err(Error::IncompatibleState(
+                    "a shared album cannot be hidden; stop sharing it first".into(),
+                ));
+            }
+            for photo in &photos {
+                if is_shared(&mut tx, photo).await? {
+                    return Err(Error::IncompatibleState(
+                        "a photo of the album is shared; stop sharing it first".into(),
+                    ));
+                }
+            }
+        }
+        let mut was = Vec::with_capacity(photos.len());
+        for photo in &photos {
+            was.push(is_hidden(&mut tx, photo).await?);
+        }
+        query("UPDATE albums SET hidden = ? WHERE link_id = ?")
+            .bind(flag(hidden))
+            .bind(album.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        for (photo, was_hidden) in photos.iter().zip(was) {
+            settle(&mut tx, volume, photo, was_hidden, now).await?;
+        }
+        // Clients that never saw a hidden album learn of it as new.
+        let kind = if hidden {
+            EventType::Update
+        } else {
+            EventType::Create
+        };
+        record_event(&mut tx, volume, kind, album, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
     async fn delete_album(
         &self,
         volume: &VolumeId,
@@ -441,6 +512,7 @@ impl AlbumStore for SqlStore {
     ) -> Result<Vec<(LinkId, Result<()>)>> {
         let mut tx = self.write().await?;
         unlocked_album(&mut tx, volume, album).await?;
+        let album_hidden = is_hidden(&mut tx, album).await?;
 
         let requested: HashSet<&str> = entries.iter().map(|e| e.link_id.as_str()).collect();
         let ids: Vec<&str> = requested.iter().copied().collect();
@@ -455,6 +527,16 @@ impl AlbumStore for SqlStore {
                 None => Err(Error::NotFound("photo")),
                 Some(_) if already.contains(entry.link_id.as_str()) => {
                     Err(Error::AlreadyExists("the photo in this album".into()))
+                }
+                Some(_) if !album_hidden && is_hidden(&mut tx, &entry.link_id).await? => {
+                    Err(Error::IncompatibleState(
+                        "a hidden photo can only be added to hidden albums".into(),
+                    ))
+                }
+                Some(_) if album_hidden && is_shared(&mut tx, &entry.link_id).await? => {
+                    Err(Error::IncompatibleState(
+                        "a shared photo cannot be hidden; stop sharing it first".into(),
+                    ))
                 }
                 Some(main) => {
                     mains.insert(entry.link_id.as_str(), main);
@@ -504,7 +586,11 @@ impl AlbumStore for SqlStore {
                     Error::IncompatibleState("its main photo could not be added".into()),
                 ),
                 Ok(()) => {
+                    let was_hidden = is_hidden(&mut tx, &entry.link_id).await?;
                     insert_entry(&mut tx, album, entry, now).await?;
+                    if album_hidden {
+                        settle(&mut tx, volume, &entry.link_id, was_hidden, now).await?;
+                    }
                     added = true;
                     Ok(())
                 }
@@ -531,6 +617,7 @@ impl AlbumStore for SqlStore {
         let mut outcomes = Vec::with_capacity(photos.len());
         let mut removed = false;
         for photo in photos {
+            let was_hidden = is_hidden(&mut tx, photo).await?;
             let gone = query("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?")
                 .bind(album.as_str())
                 .bind(photo.as_str())
@@ -544,6 +631,7 @@ impl AlbumStore for SqlStore {
                     Err(Error::NotFound("photo in the album"))
                 } else {
                     removed = true;
+                    settle(&mut tx, volume, photo, was_hidden, now).await?;
                     Ok(())
                 },
             ));

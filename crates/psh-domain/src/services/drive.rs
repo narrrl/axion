@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use crate::ids::{AddressId, AddressKeyId, EventId, LinkId, ShareId, UserId, VolumeId};
 use crate::model::drive::{
-    EventPage, FolderProperties, HashAvailability, Link, LinkState, LinkType, Move, NewFolder,
-    NewVolume, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
+    Event, EventPage, EventType, FolderProperties, HashAvailability, Link, LinkState, LinkType,
+    Move, NewFolder, NewVolume, Rename, Share, ShareType, Volume, VolumeState, VolumeType,
 };
 use crate::model::sharing::{Member, OwnShare};
 use crate::model::{Address, Scope};
@@ -490,7 +490,7 @@ impl DriveService {
                 cursor: events
                     .last()
                     .map_or_else(|| cursor.clone(), |e| e.id.clone()),
-                events: access.visible_events(self.sharing.as_ref(), events).await?,
+                events: hide(access.visible_events(self.sharing.as_ref(), events).await?),
                 more,
                 refresh: false,
             }),
@@ -775,6 +775,24 @@ fn validate_move(mut change: Move) -> Result<Move> {
 /// Items per recently-accessed report (upstream
 /// `RecentlyAccessedOperations.BatchSize`).
 pub const RECENTLY_ACCESSED_BATCH: usize = 50;
+
+/// Events as the Proton API serves them: a change to a hidden link (a
+/// hidden album, or a photo in one) reads as its deletion, with no parent,
+/// so clients drop it from what they show. Showing it again records a
+/// creation.
+fn hide(events: Vec<Event>) -> Vec<Event> {
+    events
+        .into_iter()
+        .map(|mut event| {
+            if event.is_hidden {
+                event.kind = EventType::Delete;
+                event.parent_id = None;
+                event.is_trashed = false;
+            }
+            event
+        })
+        .collect()
+}
 
 pub(crate) fn batch_size(len: usize) -> Result<()> {
     if len == 0 {

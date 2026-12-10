@@ -79,7 +79,7 @@ async fn trashing_frees_the_name_and_restoring_needs_it_back() {
     assert_eq!(f.children_of(&folder).await, std::slice::from_ref(&file));
     assert_eq!(f.used_space().await, (100, 100), "trash still counts");
 
-    let listing = f.store.trashed(&f.volume, 0, 10).await.unwrap();
+    let listing = f.store.trashed(&f.volume, 0, 10, false).await.unwrap();
     assert_eq!(listing.len(), 1);
     assert_eq!(listing[0].link_id, folder);
     assert_eq!(listing[0].parent_id.as_ref(), Some(&f.root));
@@ -101,7 +101,14 @@ async fn trashing_frees_the_name_and_restoring_needs_it_back() {
     f.store.restore_link(&f.volume, &folder, T1).await.unwrap();
     assert_eq!(f.file(&folder).await.state, LinkState::Active);
     assert_eq!(f.file(&folder).await.trashed_at, None);
-    assert_eq!(f.store.trashed(&f.volume, 0, 10).await.unwrap().len(), 1);
+    assert_eq!(
+        f.store
+            .trashed(&f.volume, 0, 10, false)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -157,15 +164,21 @@ async fn emptying_the_trash_deletes_nested_trash_once() {
     f.store.trash_link(&f.volume, &folder, T1).await.unwrap();
     f.store.trash_link(&f.volume, &loose, T1).await.unwrap();
 
-    let page = f.store.trashed(&f.volume, 0, 2).await.unwrap();
+    let page = f.store.trashed(&f.volume, 0, 2, false).await.unwrap();
     assert_eq!(page.len(), 2);
     assert_eq!(page[1].link_id, folder, "newest first, then by creation");
-    let rest = f.store.trashed(&f.volume, 1, 2).await.unwrap();
+    let rest = f.store.trashed(&f.volume, 1, 2, false).await.unwrap();
     assert_eq!(rest.len(), 1);
     assert_eq!(rest[0].link_id, inner);
 
     assert_eq!(f.store.empty_trash(&f.volume, T1).await.unwrap(), 3);
-    assert!(f.store.trashed(&f.volume, 0, 10).await.unwrap().is_empty());
+    assert!(
+        f.store
+            .trashed(&f.volume, 0, 10, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(f.used_space().await, (0, 0));
     assert_eq!(f.store.orphan_blobs(10).await.unwrap().len(), 2);
 }
@@ -274,7 +287,7 @@ async fn devices_have_their_own_share_and_tree() {
 
     // Trashed device content lists under the device's share.
     f.store.trash_link(&f.volume, &file, T1).await.unwrap();
-    let listing = f.store.trashed(&f.volume, 0, 10).await.unwrap();
+    let listing = f.store.trashed(&f.volume, 0, 10, false).await.unwrap();
     assert_eq!(listing[0].share_id, device.share_id);
 
     f.store

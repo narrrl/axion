@@ -15,6 +15,16 @@ pub struct AccountProfile {
     pub display_name: String,
 }
 
+/// `PUT axion/v1/photos/volumes/{id}/albums/{id}/hidden`: hide an album, or
+/// show it again. `Hidden` is the album's flag that upstream's `AlbumDto`
+/// already reports read-only (`sdk/client/js/src/internal/apiService/
+/// driveTypes.ts`, `AlbumDto.Hidden`).
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AlbumHidden {
+    #[serde(rename = "Hidden")]
+    pub hidden: bool,
+}
+
 /// `GET axion/v1/capabilities`
 #[derive(Debug, Serialize)]
 pub struct CapabilitiesResponse {
