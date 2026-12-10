@@ -186,7 +186,9 @@ async function setUpTwoFactor(app) {
     ],
     action: async form => {
       if (!form.reportValidity()) throw "Enter the six-digit code.";
-      return app.call("totpEnable", { secret: begun.secret, code: code.value });
+      const result = await app.call("totpEnable", { secret: begun.secret, code: code.value });
+      await app.renewKept();
+      return result;
     },
   });
   if (!enabled) return;
@@ -242,6 +244,7 @@ async function disableTwoFactor(app) {
     action: async form => {
       if (!form.reportValidity()) throw "Check the highlighted fields.";
       await app.call("totpDisable", { password: password.value, code: code.value });
+      await app.renewKept();
       return true;
     },
   });
@@ -315,6 +318,7 @@ async function loadSessions(app, container) {
         submit: "Sign out others",
         action: async () => {
           await app.call("sessionRevokeOthers");
+          await app.renewKept();
           toast("Other sessions signed out.", { kind: "success" });
           loadSessions(app, container);
         },
@@ -366,6 +370,7 @@ function changePassword(app) {
       if (!form.reportValidity()) throw "Check the highlighted fields.";
       if (next.value !== confirm.value) throw "The new passwords do not match.";
       await app.call("password", { current: current.value, new: next.value, code: app.profile.totp ? code.value : undefined });
+      await app.renewKept();
       toast("Password changed. Other sessions were signed out.", { kind: "success" });
     },
   });

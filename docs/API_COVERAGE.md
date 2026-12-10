@@ -384,6 +384,7 @@ same endpoints answer under the old `x/v1/` prefix for one release, with a
 | `GET axion/v1/capabilities` | ✅ `Proton` and `Axion` feature lists; flat `Features` kept for old apps |
 | `GET axion/v1/instance` (unauthenticated) | ✅ name, announcement and trash retention from the dashboard settings or the config file |
 | `PUT axion/v1/account/profile` | ✅ |
+| `POST axion/v1/sessions/fork` (`x-pm-uid` and `RefreshToken` of the parent) | ✅ a new session; the parent's refresh token stays valid and its lifetime is extended. The web app's "Keep me signed in" |
 | `POST axion/v1/signup/check`, `POST axion/v1/signup` (unauthenticated) | ✅ one-time invites from `psh invite create`; failures count toward the sign-in throttle |
 | `GET axion/v1/search-indexes`, `GET`/`PUT`/`DELETE axion/v1/search-indexes/{name}` | ✅ |
 | `GET axion/v1/events/stream?Volumes=…` (server-sent events) | ✅ |

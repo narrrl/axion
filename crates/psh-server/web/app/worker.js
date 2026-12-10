@@ -249,6 +249,7 @@ async function download(id, payload, signal, produce) {
 // here with an AES-GCM key that cannot be exported, kept in this origin's
 // IndexedDB, and only the sealed copy goes to the page, which keeps it in
 // sessionStorage: it lasts as long as the tab and is gone when it closes.
+// The page also holds a kept session, if the user asked for one (below).
 
 function openKeys() {
   return new Promise((resolve, reject) => {
@@ -284,29 +285,52 @@ async function sealingKey(create) {
 const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const unbase64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 
+async function seal(text) {
+  const key = await sealingKey(true);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text));
+  return `${base64(iv)}.${base64(sealed)}`;
+}
+
+async function unseal(sealed) {
+  const [iv, data] = String(sealed ?? "").split(".");
+  const key = await sealingKey(false);
+  if (!key || !iv || !data) throw "The saved session is no longer available.";
+  try {
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unbase64(iv) }, key, unbase64(data)));
+  } catch {
+    throw "The saved session is no longer available.";
+  }
+}
+
 function saveSession() {
   let saved;
   try { saved = sessionToSave(); } catch { return; }
   if (!saved) return;
-  (async () => {
-    const key = await sealingKey(true);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(saved));
-    postMessage({ session: `${base64(iv)}.${base64(sealed)}` });
-  })().catch(() => postMessage({ session: null }));
+  seal(saved).then(session => postMessage({ session }), () => postMessage({ session: null }));
 }
 
 async function resume({ sealed }) {
-  const [iv, data] = String(sealed ?? "").split(".");
-  const key = await sealingKey(false);
-  if (!key || !iv || !data) throw "The saved session is no longer available.";
+  return exec("resume", { saved: await unseal(sealed) });
+}
+
+// "Keep me signed in": the page keeps a second sealed session in
+// localStorage, one no tab calls with. A new tab forks its own session from
+// it (`axion/v1/sessions/fork`), so tabs never rotate each other's refresh
+// tokens. See docs/WEB.md.
+
+async function keep() {
+  return seal(await exec("keep", {}));
+}
+
+async function resumeKept({ sealed }) {
+  return exec("resumeKept", { saved: await unseal(sealed) });
+}
+
+async function forget({ sealed }) {
   let saved;
-  try {
-    saved = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unbase64(iv) }, key, unbase64(data)));
-  } catch {
-    throw "The saved session is no longer available.";
-  }
-  return exec("resume", { saved });
+  try { saved = await unseal(sealed); } catch { return null; }
+  return exec("forget", { saved });
 }
 
 // ---- Live updates ------------------------------------------------------
@@ -390,6 +414,9 @@ const TRANSFERS = new Set(["upload", "download", "stream", "archive"]);
 
 async function handle(id, command, payload) {
   if (command === "resume") return resume(payload);
+  if (command === "keep") return keep();
+  if (command === "resumeKept") return resumeKept(payload);
+  if (command === "forget") return forget(payload);
   if (command === "watch") return watch();
   if (command === "unwatch") return unwatch();
   if (!TRANSFERS.has(command)) return exec(command, payload);

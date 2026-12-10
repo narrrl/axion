@@ -643,6 +643,64 @@ impl AuthService {
         })
     }
 
+    /// `POST axion/v1/sessions/fork`: a new, independent session for the
+    /// same user, made with another session's refresh token, which stays
+    /// valid. A browser that keeps its user signed in holds one session it
+    /// never calls with and forks a session per tab from it, so tabs never
+    /// rotate each other's refresh tokens. Each fork extends the parent's
+    /// refresh lifetime. The fork has no password scopes.
+    pub async fn fork(
+        &self,
+        uid: &SessionUid,
+        refresh_token: &str,
+        client: ClientInfo,
+    ) -> Result<RefreshOutcome> {
+        let now = self.clock.now();
+        let mut parent = self
+            .store
+            .session(uid)
+            .await?
+            .filter(|s| {
+                s.refresh_expires_at > now
+                    && !s.awaiting_second_factor
+                    && s.refresh_hash.matches(refresh_token)
+            })
+            .ok_or(Error::InvalidRefreshToken)?;
+        let user = self.active_user(&parent.user_id).await?;
+
+        let access = new_token();
+        let refresh = new_token();
+        let session = Session {
+            uid: SessionUid::generate(),
+            user_id: user.id.clone(),
+            access_hash: TokenHash::of(&access),
+            refresh_hash: TokenHash::of(&refresh),
+            access_expires_at: now.plus(self.config.access_token_ttl),
+            refresh_expires_at: now.plus(self.config.refresh_token_ttl),
+            password_scope_until: UnixTime::EPOCH,
+            awaiting_second_factor: false,
+            created_at: now,
+            last_seen_at: now,
+            app_version: client.app_version,
+            user_agent: client.user_agent,
+        };
+        self.store.insert_session(&session).await?;
+        parent.refresh_expires_at = now.plus(self.config.refresh_token_ttl);
+        parent.last_seen_at = now;
+        self.store.update_session(&parent).await?;
+        tracing::info!(user = %user.id, uid = %session.uid, parent = %parent.uid, "session forked");
+
+        Ok(RefreshOutcome {
+            scopes: session.scope_names(now),
+            uid: session.uid,
+            tokens: IssuedTokens {
+                access_token: access,
+                refresh_token: refresh,
+                expires_in: self.config.access_token_ttl,
+            },
+        })
+    }
+
     /// Check `x-pm-uid` and the bearer token of a request.
     pub async fn authenticate_request(&self, uid: &str, access_token: &str) -> Result<AuthContext> {
         let now = self.clock.now();
@@ -711,7 +769,7 @@ mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD as BASE64;
 
-    use crate::ports::AccountStore;
+    use crate::ports::{AccountStore, SessionStore};
     use crate::testing::{MemoryStore, client_proofs, test_account};
     use crate::time::ManualClock;
 
@@ -1103,6 +1161,74 @@ mod tests {
         assert_eq!(f.auth.two_factor(&ctx).await.unwrap(), (false, 0));
         let again = sign_in(&f, "alice", b"pw").await.unwrap();
         assert!(!again.totp_enabled);
+    }
+
+    #[tokio::test]
+    async fn a_fork_is_independent_and_leaves_the_parent_valid() {
+        let f = fixture();
+        f.store.add(test_account("alice", b"pw"));
+        let parent = sign_in(&f, "alice", b"pw").await.unwrap();
+        let refresh = parent.tokens.refresh_token.as_str();
+        f.clock.advance(Duration::from_secs(60 * 60 * 24));
+
+        let first = f.auth.fork(&parent.uid, refresh, client()).await.unwrap();
+        let second = f.auth.fork(&parent.uid, refresh, client()).await.unwrap();
+        assert_ne!(first.uid, parent.uid);
+        assert_ne!(first.uid, second.uid);
+        assert!(
+            !first
+                .scopes
+                .iter()
+                .any(|s| s == "locked" || s == "password")
+        );
+        let stored = f.store.session(&parent.uid).await.unwrap().unwrap();
+        assert!(
+            stored.refresh_hash.matches(refresh),
+            "the parent keeps its token"
+        );
+        assert_eq!(
+            stored.refresh_expires_at,
+            f.clock
+                .now()
+                .plus(AuthConfig::with_decoy_key([9; 32]).refresh_token_ttl),
+            "a fork extends the parent"
+        );
+
+        // Refreshing one fork does not touch the other or the parent.
+        f.auth
+            .refresh(&first.uid, &first.tokens.refresh_token)
+            .await
+            .unwrap();
+        f.auth
+            .refresh(&second.uid, &second.tokens.refresh_token)
+            .await
+            .unwrap();
+        f.auth.fork(&parent.uid, refresh, client()).await.unwrap();
+
+        assert!(matches!(
+            f.auth.fork(&parent.uid, "wrong", client()).await,
+            Err(Error::InvalidRefreshToken)
+        ));
+        let ctx = f
+            .auth
+            .authenticate_request(first.uid.as_str(), &first.tokens.access_token)
+            .await;
+        assert!(ctx.is_err(), "the first fork's old access token is gone");
+    }
+
+    #[tokio::test]
+    async fn a_session_awaiting_its_second_factor_cannot_be_forked() {
+        let f = fixture();
+        let mut account = test_account("alice", b"pw");
+        account.user.totp_secret = Some(vec![3u8; totp::SECRET_LEN]);
+        f.store.add(account);
+        let pending = sign_in(&f, "alice", b"pw").await.unwrap();
+        assert!(matches!(
+            f.auth
+                .fork(&pending.uid, &pending.tokens.refresh_token, client())
+                .await,
+            Err(Error::InvalidRefreshToken)
+        ));
     }
 
     #[tokio::test]

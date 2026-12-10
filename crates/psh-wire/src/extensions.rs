@@ -177,6 +177,19 @@ pub struct VolumeEventNotice {
     pub event_id: String,
 }
 
+// ---- Session forks ------------------------------------------------------------
+
+/// `POST axion/v1/sessions/fork`, with the parent's UID in `x-pm-uid`. The
+/// answer is a [`RefreshResponse`](crate::auth::RefreshResponse) for the
+/// new session. Axion's own: Proton forks sessions through
+/// `auth/v4/sessions/forks` selectors, which hand one session to another
+/// app, not a lasting parent to a browser's tabs.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ForkSessionRequest {
+    #[serde(rename = "RefreshToken")]
+    pub refresh_token: String,
+}
+
 // ---- Invite sign-up -----------------------------------------------------------
 
 /// `POST axion/v1/signup/check`

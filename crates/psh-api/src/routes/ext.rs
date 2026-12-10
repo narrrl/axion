@@ -16,18 +16,19 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
-use psh_domain::ids::{EventId, LinkId, VolumeId};
+use psh_domain::ids::{EventId, LinkId, SessionUid, VolumeId};
 use psh_domain::model::SrpCredential;
 use psh_domain::model::extensions::SearchIndex;
 use psh_domain::services::search_indexes::{MAX_SEARCH_INDEX_SIZE, MAX_SEARCH_INDEXES};
 use psh_domain::services::signup::{Signup, SignupAddressKey, SignupUserKey};
 use psh_wire::Ok;
+use psh_wire::auth::RefreshResponse;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
     AccountProfile, AlbumHidden, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
-    InstanceResponse, PutSearchIndexRequest, PutSearchIndexResponse, SearchIndexInfo,
-    SearchIndexResponse, SearchIndexesResponse, ServerResponse, SignupCheckRequest,
-    SignupCheckResponse, SignupRequest, SignupResponse, VolumeEventNotice,
+    ForkSessionRequest, InstanceResponse, PutSearchIndexRequest, PutSearchIndexResponse,
+    SearchIndexInfo, SearchIndexResponse, SearchIndexesResponse, ServerResponse,
+    SignupCheckRequest, SignupCheckResponse, SignupRequest, SignupResponse, VolumeEventNotice,
 };
 use psh_wire::photos::{AlbumListQuery, AlbumsResponse};
 use psh_wire::trash::{TrashQuery, TrashResponse};
@@ -35,7 +36,9 @@ use serde::Serialize;
 
 use super::drive::{Reply, reply};
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{Authed, ClientAddress, UID_HEADER, WireJson, base64_field, header};
+use crate::extract::{
+    Authed, Client, ClientAddress, SessionUidHeader, UID_HEADER, WireJson, base64_field, header,
+};
 use crate::push;
 use crate::state::AppState;
 
@@ -63,6 +66,7 @@ const AXION_FEATURES: &[&str] = &[
     "events-stream",
     "signup",
     "mail",
+    "session-fork",
     "hidden-albums",
 ];
 
@@ -80,6 +84,10 @@ pub fn routes() -> Router<AppState> {
             put(update_profile).layer(DefaultBodyLimit::max(4096)),
         )
         .route("/events/stream", get(event_stream))
+        .route(
+            "/sessions/fork",
+            post(fork_session).layer(DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/signup/check",
             post(signup_check).layer(DefaultBodyLimit::max(4096)),
@@ -444,6 +452,29 @@ impl Watch {
         }
         frames
     }
+}
+
+/// `POST axion/v1/sessions/fork`: a new session from another session's
+/// refresh token, which stays valid. Authenticated by that token alone.
+async fn fork_session(
+    State(state): State<AppState>,
+    SessionUidHeader(uid): SessionUidHeader,
+    Client(client): Client,
+    WireJson(request): WireJson<ForkSessionRequest>,
+) -> Reply<RefreshResponse> {
+    let outcome = state
+        .auth
+        .fork(&SessionUid::new(uid), &request.refresh_token, client)
+        .await?;
+    reply(RefreshResponse {
+        uid: outcome.uid.to_string(),
+        access_token: outcome.tokens.access_token.to_string(),
+        refresh_token: outcome.tokens.refresh_token.to_string(),
+        token_type: "Bearer",
+        expires_in: outcome.tokens.expires_in.as_secs(),
+        scope: outcome.scopes.join(" "),
+        scopes: outcome.scopes,
+    })
 }
 
 /// `POST axion/v1/signup/check`: what an invite offers. Unauthenticated.

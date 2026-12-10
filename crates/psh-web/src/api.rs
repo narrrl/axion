@@ -127,6 +127,27 @@ impl Session {
         Ok(())
     }
 
+    /// A new session forked from the saved session `uid` with its refresh
+    /// token, which stays valid (`axion/v1/sessions/fork`).
+    pub async fn fork(uid: &str, refresh: &str) -> Result<Self> {
+        let forked = json_request(
+            "POST",
+            "/axion/v1/sessions/fork",
+            Some(&json!({"RefreshToken": refresh})),
+            Some(uid),
+            None,
+        )
+        .await
+        .map_err(|error| {
+            if error.status(401) || error.status(422) {
+                Error::Message("This browser is no longer signed in. Sign in again.")
+            } else {
+                error
+            }
+        })?;
+        Self::from_json(&forked)
+    }
+
     /// A public link visitor's session. It has no refresh token; the
     /// visitor opens the link again instead.
     pub fn anonymous(json: &Value) -> Result<Self> {

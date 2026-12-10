@@ -74,6 +74,15 @@ pub fn session_to_save() -> Option<String> {
     })
 }
 
+/// The `saved` field of a payload: a session the worker script unsealed.
+fn saved_payload(data: &mut Value) -> Result<Value> {
+    let saved = match data["saved"].take() {
+        Value::String(saved) => zeroize::Zeroizing::new(saved),
+        _ => return Err(DATA),
+    };
+    Ok(serde_json::from_str(&saved)?)
+}
+
 /// Who writes uploads: the visitor of a public link, else the account.
 /// Takes the two fields alone so the client's jobs stay reachable.
 fn writer<'a>(
@@ -216,18 +225,27 @@ impl Client {
                     "volumes": volumes,
                 }))
             }
-            "resume" => {
+            "resume" | "resumeKept" => {
                 if self.pending.is_some() || self.account.is_some() {
                     return Err(DATA);
                 }
-                let saved = match data["saved"].take() {
-                    Value::String(saved) => zeroize::Zeroizing::new(saved),
-                    _ => return Err(DATA),
-                };
-                let saved: Value = serde_json::from_str(&saved)?;
+                let saved = saved_payload(&mut data)?;
                 self.saved_generation = None;
-                self.account = Some(Account::resume(&saved).await?);
+                self.account = Some(Account::resume(&saved, command == "resumeKept").await?);
                 js_json(&self.account.as_ref().ok_or(DATA)?.profile())
+            }
+            "keep" => {
+                // Only the worker script asks; it seals the answer before
+                // the page sees it.
+                let account = self
+                    .account
+                    .as_ref()
+                    .ok_or(Error::Message("Sign in to continue."))?;
+                Ok(JsValue::from_str(&account.keep().await?))
+            }
+            "forget" => {
+                Account::forget(&saved_payload(&mut data)?).await?;
+                Ok(JsValue::NULL)
             }
             "totp" => {
                 let pending = self
