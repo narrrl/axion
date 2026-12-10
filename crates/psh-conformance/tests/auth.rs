@@ -230,3 +230,53 @@ async fn disabled_account_is_signed_out() {
             .is_err()
     );
 }
+
+/// `axion/v1/sessions/fork`: a browser that keeps its user signed in forks
+/// a session per tab from one it holds back. The fork works with the SDK
+/// like any session, and the parent's refresh token stays valid.
+#[tokio::test]
+async fn a_forked_session_works_and_the_parent_keeps_its_token() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let unlocked = sign_in(&instance, "alice").await;
+    let parent = unlocked.resume_parameters().await;
+
+    let fork = |uid: String, refresh: String| {
+        let url = format!("{}axion/v1/sessions/fork", instance.running.base_url());
+        async move {
+            reqwest::Client::new()
+                .post(url)
+                .header("x-pm-uid", uid)
+                .header("x-pm-appversion", psh_conformance::APP_VERSION)
+                .json(&serde_json::json!({ "RefreshToken": refresh }))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let mut forks = Vec::new();
+    for _ in 0..2 {
+        let response = fork(parent.session_id.to_string(), parent.refresh_token.clone()).await;
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_ne!(body["UID"], parent.session_id.as_str());
+        let mut params = parent.clone();
+        params.session_id = proton_sdk::ids::SessionId::new(body["UID"].as_str().unwrap());
+        params.access_token = body["AccessToken"].as_str().unwrap().to_owned();
+        params.refresh_token = body["RefreshToken"].as_str().unwrap().to_owned();
+        forks.push(params);
+    }
+    for params in forks {
+        let session = ProtonApiSession::resume(instance.client_config(), params).expect("resume");
+        let account =
+            AccountClient::with_key_passphrases(&session, unlocked.key_passphrases.clone());
+        account.quota().await.expect("a fork is a working session");
+        session.end().await.expect("a fork signs out alone");
+    }
+    let account =
+        AccountClient::with_key_passphrases(&unlocked.session, unlocked.key_passphrases.clone());
+    account.quota().await.expect("the parent still works");
+
+    let wrong = fork(parent.session_id.to_string(), "not-the-token".into()).await;
+    assert_eq!(wrong.status(), 422);
+}

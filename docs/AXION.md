@@ -62,6 +62,15 @@ field, the Axion branding and axion-client. A session made by the Axion build
 on an Axion server is never resumed by the Proton build, and the other way
 round.
 
+The Axion builds ship as their own packages, installable next to the
+Proton ones:
+
+| App | AUR | Android |
+| --- | --- | --- |
+| proton-drive-linux | `axion-drive-linux-bin` | — |
+| Proton Gallery | `axion-gallery-bin` | `io.narl.protongallery.axion` ("Axion Gallery") |
+| Proton Stream | `axion-stream-bin` | `io.narl.protonstream.axion` ("Axion Stream") |
+
 ## Names
 
 - **Axion**: the product, its web app and the name the apps show.

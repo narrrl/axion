@@ -23,6 +23,10 @@ the notes say so.
   installs and updates plugins in the background with live progress
   (download, signature and hash check, unpacking), turns them on or off,
   removes them and manages repositories. Changes are in the audit log.
+- Web app: "Keep me signed in" on the sign-in form. New tabs and windows of
+  that browser open signed in, without the password or 2FA code, until the
+  user signs out. Each tab forks its own session from one the browser
+  keeps (`POST axion/v1/sessions/fork`), so tabs never sign each other out.
 
 ### Changed
 
