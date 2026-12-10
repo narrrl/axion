@@ -23,8 +23,10 @@ test("Photos and Computers in Chromium", { timeout: 240_000 }, async t => {
   await instance.shot(page, "timeline");
 
   await page.locator(".toolbar").getByRole("button", { name: "Favorites", exact: true }).click();
+  // sunrise.bmp is already on screen in All photos, so wait for the
+  // filtered grid itself before counting.
+  await page.waitForFunction(() => document.querySelectorAll(".photo-tile").length === 1);
   await page.getByRole("button", { name: "Open sunrise.bmp" }).waitFor();
-  assert.equal(await page.locator(".photo-tile").count(), 1);
   await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
   await page.getByRole("button", { name: "Add harbour.bmp to favorites" }).click();
   await page.getByRole("button", { name: "Remove harbour.bmp from favorites" }).waitFor();
@@ -42,8 +44,8 @@ test("Photos and Computers in Chromium", { timeout: 240_000 }, async t => {
   // Favourites persist on the server.
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.locator(".toolbar").getByRole("button", { name: "Favorites", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".photo-tile").length === 2);
   await page.getByRole("button", { name: "Open harbour.bmp" }).waitFor();
-  assert.equal(await page.locator(".photo-tile").count(), 2);
 
   // Albums: make one from a selection, add more from the picker, remove one.
   await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
