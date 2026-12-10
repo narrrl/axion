@@ -10,6 +10,15 @@ the notes say so.
 
 ### Added
 
+- Hidden albums (`hidden-albums`, docs/AXION.md): `PUT
+  axion/v1/photos/volumes/{vid}/albums/{lid}/hidden` hides an album. Its
+  photos move out of the timeline into it, and leave every album that is
+  shown. No Proton listing, trash listing or event shows them, so official
+  Proton apps don't either. Axion apps list them through
+  `axion/v1/…/albums/hidden` and `axion/v1/volumes/{vid}/trash/hidden`
+  and open them by ID. Showing the album again puts the photos back into
+  the timeline. `Album.Hidden` in link details now reports the flag. The
+  database gains migration 0020.
 - Web plugins (docs/PLUGINS.md): `psh plugin` installs signed packages from
   the official repository or added ones; the web app previews files with
   them in a sandboxed frame and offers their colour themes. Users can turn
@@ -41,6 +50,9 @@ the notes say so.
 
 ### Fixed
 
+- A trashed photo that lives in an album (one copied from a shared album)
+  can be restored. Restoring it used to fail with "the parent is not a
+  folder".
 - Moving rows onto a folder no longer shows the upload overlay.
 - The preview's Share, Download and Save buttons keep their names on
   phones, where only their icons show.

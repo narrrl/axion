@@ -5,6 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use psh_domain::ids::VolumeId;
+use psh_domain::model::drive::TrashedLink;
 use psh_wire::Ok;
 use psh_wire::drive::{LinkIdsRequest, LinkResponses};
 use psh_wire::envelope::Empty;
@@ -89,6 +90,11 @@ async fn listing(
             query.page_size,
         )
         .await?;
+    reply(trash_response(links))
+}
+
+/// The trash listing's body, for the Proton listing and Axion's hidden one.
+pub(super) fn trash_response(links: Vec<TrashedLink>) -> TrashResponse {
     // Group by share, keeping the newest-first order within each.
     let mut trash: Vec<ShareTrash> = Vec::new();
     for link in links {
@@ -109,7 +115,7 @@ async fn listing(
             .parent_ids
             .push(link.parent_id.map(|p| p.into_string()));
     }
-    reply(TrashResponse { trash })
+    TrashResponse { trash }
 }
 
 async fn empty(

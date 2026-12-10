@@ -99,7 +99,7 @@ async fn albums_are_listed_with_their_counts_and_names_may_repeat() {
         .unwrap();
     assert!(outcomes[0].1.is_ok());
 
-    let (albums, more) = f.store.albums(&f.volume, None, 10).await.unwrap();
+    let (albums, more) = f.store.albums(&f.volume, None, 10, false).await.unwrap();
     assert!(!more);
     assert_eq!(albums.len(), 2);
     assert_eq!(albums[0].link_id, a);
@@ -107,11 +107,11 @@ async fn albums_are_listed_with_their_counts_and_names_may_repeat() {
     assert_eq!(albums[0].properties.last_activity_at, T1);
     assert_eq!(albums[1].properties.photo_count, 0);
 
-    let (first, more) = f.store.albums(&f.volume, None, 1).await.unwrap();
+    let (first, more) = f.store.albums(&f.volume, None, 1, false).await.unwrap();
     assert!(more);
     let (second, more) = f
         .store
-        .albums(&f.volume, Some(&first[0].link_id), 1)
+        .albums(&f.volume, Some(&first[0].link_id), 1, false)
         .await
         .unwrap();
     assert!(!more);
@@ -215,7 +215,7 @@ async fn album_photos_page_by_capture_or_added_time() {
     // Trashed photos leave the album listing and the count.
     f.store.trash_link(&f.volume, &old, T1).await.unwrap();
     assert_eq!(f.album_ids(&album, by_capture(10)).await.0, [new, mid]);
-    let (albums, _) = f.store.albums(&f.volume, None, 10).await.unwrap();
+    let (albums, _) = f.store.albums(&f.volume, None, 10, false).await.unwrap();
     assert_eq!(albums[0].properties.photo_count, 2);
 }
 
@@ -298,7 +298,7 @@ async fn deleting_an_album_keeps_its_photos() {
 
     assert!(
         f.store
-            .albums(&f.volume, None, 10)
+            .albums(&f.volume, None, 10, false)
             .await
             .unwrap()
             .0
@@ -624,3 +624,5 @@ async fn a_photo_names_the_active_albums_that_hold_it() {
     assert_eq!(inclusions.len(), 1);
     assert_eq!(inclusions[0].0, second);
 }
+
+mod hidden;

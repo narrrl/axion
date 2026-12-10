@@ -383,6 +383,22 @@ album key and hashes its name and SHA-1 digest (from the photo's extended
 attributes) with the album's hash key, as upstream `preparePhotoPayload`.
 Photos stay in the timeline; deleting an album leaves them there.
 
+**Hidden albums** (`#/photos/hidden`, [AXION.md](AXION.md#hidden-albums)).
+
+- An album's menu has **Hide album** and **Show album**. Selected photos,
+  or the open preview, have **Hide**, which adds them to a hidden album
+  of the user's choice, or to a new one named "Hidden" when there is none.
+- The server takes hidden photos out of the timeline and every shown
+  album. They appear in no other view, and in no other app.
+- The section opens only after **Show hidden albums**. It locks again when
+  the user leaves it, presses **Lock**, or the tab goes to the background.
+  The worker lists it through `axion/v1/photos/volumes/{id}/albums/hidden`.
+- That lock is a privacy screen, not encryption: anyone signed in to the
+  account can open the section.
+- A photo that lives in an album opens with the album's key, which the
+  worker keeps once the album is open, so thumbnails and downloads work as
+  in the timeline. This covers hidden photos and copies from shared albums.
+
 ## Computers
 
 `#/computers` lists the account's devices (`drive/devices`): the folders

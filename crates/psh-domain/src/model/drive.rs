@@ -142,6 +142,9 @@ pub struct FolderProperties {
 pub struct AlbumProperties {
     /// A locked album takes no new photos.
     pub locked: bool,
+    /// Left out of every listing; its photos left out of the timeline
+    /// (Axion's `hidden-albums`, upstream `AlbumDto.Hidden`).
+    pub hidden: bool,
     pub cover_link_id: Option<LinkId>,
     /// Last time photos were added or removed.
     pub last_activity_at: UnixTime,
@@ -556,6 +559,8 @@ pub struct Event {
     pub parent_id: Option<LinkId>,
     pub is_trashed: bool,
     pub is_shared: bool,
+    /// The link was hidden (a hidden album, or in one) when this happened.
+    pub is_hidden: bool,
     pub created_at: UnixTime,
 }
 

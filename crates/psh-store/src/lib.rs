@@ -23,6 +23,7 @@ mod devices;
 mod diagnostics;
 mod drive;
 mod files;
+mod hidden;
 mod mail;
 mod photos;
 mod plugins;

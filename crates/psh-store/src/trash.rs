@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 use psh_domain::ids::{LinkId, SessionUid, ShareId, VolumeId};
-use psh_domain::model::drive::{EventType, LinkState, TrashedLink};
+use psh_domain::model::drive::{EventType, LinkState, LinkType, TrashedLink};
 use psh_domain::ports::TrashStore;
 use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
@@ -15,6 +15,7 @@ use sqlx::Row;
 
 use crate::drive::{Tx, ensure_name_free, link_in, placeholders, record_event, target_folder};
 use crate::files::add_used_space;
+use crate::hidden::hidden_link;
 use crate::sql::{query, query_scalar};
 use crate::{SqlStore, db_error};
 
@@ -181,7 +182,13 @@ impl TrashStore for SqlStore {
             .parent_id
             .as_ref()
             .ok_or_else(|| Error::internal("a trashed link has no parent"))?;
-        target_folder(&mut tx, volume, parent).await?;
+        // A photo that lives in an album goes back into it.
+        let in_album = link_in(&mut tx, volume, parent)
+            .await?
+            .is_some_and(|p| p.kind == LinkType::Album && p.state == LinkState::Active);
+        if !in_album {
+            target_folder(&mut tx, volume, parent).await?;
+        }
         let name_hash = link
             .name_hash
             .as_deref()
@@ -233,11 +240,14 @@ impl TrashStore for SqlStore {
         volume: &VolumeId,
         page: usize,
         page_size: usize,
+        hidden: bool,
     ) -> Result<Vec<TrashedLink>> {
-        let rows = query(
+        let rows = query(&format!(
             "SELECT id, parent_id FROM links WHERE volume_id = ? AND state = 2 \
-             ORDER BY trashed_at DESC, seq DESC LIMIT ? OFFSET ?",
-        )
+             AND {}({}) ORDER BY trashed_at DESC, seq DESC LIMIT ? OFFSET ?",
+            if hidden { "" } else { "NOT " },
+            hidden_link("links")
+        ))
         .bind(volume.as_str())
         .bind(i64::try_from(page_size).unwrap_or(i64::MAX))
         .bind(i64::try_from(page.saturating_mul(page_size)).unwrap_or(i64::MAX))
@@ -289,7 +299,12 @@ impl TrashStore for SqlStore {
     async fn empty_trash(&self, volume: &VolumeId, now: UnixTime) -> Result<usize> {
         let mut tx = self.write_volumes(&[volume]).await?;
         let ids: Vec<String> =
-            query_scalar("SELECT id FROM links WHERE volume_id = ? AND state = 2 ORDER BY seq")
+            // Hidden ones stay: emptying the trash must not reveal or touch
+            // what the caller's listing does not show.
+            query_scalar(&format!(
+                "SELECT id FROM links WHERE volume_id = ? AND state = 2 AND NOT ({}) ORDER BY seq",
+                hidden_link("links")
+            ))
                 .bind(volume.as_str())
                 .fetch_all(&mut *tx)
                 .await

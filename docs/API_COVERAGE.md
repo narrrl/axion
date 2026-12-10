@@ -229,6 +229,18 @@ Notes:
   photo already has (`2500`); removal ignores missing tags.
 - Recently-accessed reports (at most 50 items) are checked and dropped:
   nothing lists recent items yet.
+- `Album.Hidden` in link details is the album's real flag, set through
+  Axion's `hidden-albums` extension (see below). Upstream reports it but
+  has no request that sets it. A hidden album and the photos that live in
+  it are left out of the album list, folder children, the trash listing
+  and its emptying. Their events read as `Delete`, and showing them again
+  records `Create`. By ID they still open: link details, album children,
+  revisions, blocks, thumbnails, restore and delete. `duplicates` still
+  matches a hidden photo under its timeline name. Adding a hidden photo to
+  an album that is shown is refused per photo (`2511`). Sharing a hidden
+  album or photo is refused (`2511`).
+- Restoring a trashed photo that lives in an album puts it back into the
+  album.
 
 ## Sharing and public links — M7
 
@@ -378,6 +390,9 @@ same endpoints answer under the old `x/v1/` prefix for one release, with a
 | `GET axion/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
 | `GET axion/v1/mail/mailboxes`, `GET axion/v1/mail/messages?Mailbox=&Page=&PageSize=` | ✅ |
 | `GET`/`PUT`/`DELETE axion/v1/mail/messages/{id}`, `GET axion/v1/mail/messages/{id}/body` | ✅ |
+| `PUT axion/v1/photos/volumes/{vid}/albums/{lid}/hidden` | ✅ `{"Hidden": bool}`; moves the album's photos in or out of the timeline in one transaction |
+| `GET axion/v1/photos/volumes/{vid}/albums/hidden?AnchorID=` | ✅ the hidden albums, in the album list's shape |
+| `GET axion/v1/volumes/{vid}/trash/hidden?Page=&PageSize=` | ✅ trashed photos of hidden albums, in the trash listing's shape |
 | LMTP on `mail.lmtp_listen` (not HTTP; for the mail transfer agent) | ✅ |
 | `GET healthz` | ✅ |
 | `GET metrics` (metrics listener only) | ✅ |
@@ -412,6 +427,16 @@ Notes:
   `{Username}@{instance.domain}` with the invite's quota, and marks the
   invite used, in one transaction. `crates/psh-conformance/tests/signup.rs`
   signs in to the new account with the SDK.
+- Hidden albums (`x.hidden-albums`, contract in [AXION.md](AXION.md#hidden-albums)):
+  hiding moves each photo of the album out of the timeline into the album,
+  under the name and passphrase its album entry holds, and keeps its
+  timeline entry for showing it again. A photo added to a hidden album
+  moves the same way, and one removed from it goes back. Hidden wins: a
+  hidden photo leaves every album that is shown. A shared album, or one
+  holding a shared photo, cannot be hidden. `hidden_albums.rs` drives this
+  through the SDK: a fresh client finds the album and photo in no listing,
+  downloads the photo by ID through the album's key, and sees `Delete`
+  events for both.
 - Mail (`x.mail`): a transfer agent delivers over LMTP; the server
   encrypts each message to the recipient address's primary key and stores
   it in the inbox. A listing carries `ID`, `AddressID`, `Mailbox` (0 inbox,

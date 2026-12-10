@@ -558,21 +558,34 @@ impl PhotoStore for SqlStore {
         if name_hashes.is_empty() {
             return Ok(Vec::new());
         }
-        // Photos all live in the volume's root folder, where names are
-        // unique among drafts and active links: at most one match each.
-        let sql = format!(
-            "SELECT links.id, links.name_hash, links.state, photos.content_hash, \
-             (SELECT id FROM revisions WHERE link_id = links.id AND state = 0) AS draft_id, \
+        // Photos live in the volume's root folder, where names are unique
+        // among drafts and active links: at most one match each. A photo
+        // moved into a hidden album still matches under its kept timeline
+        // entry, so a backup does not upload it into the timeline again.
+        let revisions = "(SELECT id FROM revisions WHERE link_id = links.id AND state = 0) \
+             AS draft_id, \
              (SELECT client_uid FROM revisions WHERE link_id = links.id AND state = 0) \
-               AS draft_client_uid, \
-             (SELECT id FROM revisions WHERE link_id = links.id AND state = 1) AS active_id \
-             FROM links LEFT JOIN photos ON photos.link_id = links.id \
+             AS draft_client_uid, \
+             (SELECT id FROM revisions WHERE link_id = links.id AND state = 1) AS active_id";
+        let hashes = placeholders(name_hashes.len());
+        let sql = format!(
+            "SELECT links.id, links.name_hash, links.state, photos.content_hash, links.seq, \
+             {revisions} FROM links LEFT JOIN photos ON photos.link_id = links.id \
              WHERE links.parent_id = (SELECT root_link_id FROM volumes WHERE id = ?) \
-             AND links.state IN (0, 1) AND links.type = 2 AND links.name_hash IN ({}) \
-             ORDER BY links.seq",
-            placeholders(name_hashes.len())
+             AND links.state IN (0, 1) AND links.type = 2 AND links.name_hash IN ({hashes}) \
+             UNION ALL \
+             SELECT links.id, timeline_entries.name_hash, links.state, \
+             timeline_entries.content_hash, links.seq, {revisions} FROM timeline_entries \
+             JOIN links ON links.id = timeline_entries.photo_id \
+             WHERE timeline_entries.volume_id = ? AND links.state IN (0, 1) \
+             AND timeline_entries.name_hash IN ({hashes}) \
+             ORDER BY seq"
         );
         let mut query = query(&sql).bind(volume.as_str());
+        for hash in name_hashes {
+            query = query.bind(hash);
+        }
+        query = query.bind(volume.as_str());
         for hash in name_hashes {
             query = query.bind(hash);
         }
@@ -722,6 +735,9 @@ async fn transferable(
         return Ok(Err(Error::IncompatibleState(
             "the photo is not active".into(),
         )));
+    }
+    if crate::hidden::is_hidden(tx, &photo.link_id).await? {
+        return Ok(Err(Error::IncompatibleState(crate::hidden::STAYS.into())));
     }
     if link.parent_id.as_ref() == Some(parent) {
         return Ok(Err(Error::IncompatibleState(

@@ -73,6 +73,34 @@ test("Photos and Computers in Chromium", { timeout: 240_000 }, async t => {
   await page.getByRole("button", { name: "Albums" }).first().click();
   await page.getByText("2 photos", { exact: true }).waitFor();
 
+  // Hiding the album takes its photos out of the timeline; they show only
+  // behind Albums › Hidden, which locks again on the way out.
+  await page.getByRole("button", { name: "Actions for Holidays" }).click();
+  await page.getByRole("menuitem", { name: "Hide album" }).click();
+  await page.getByRole("button", { name: "Hide album" }).click();
+  await page.getByText("Album hidden.").waitFor();
+  await page.getByText("No albums yet").waitFor();
+  await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
+  await page.getByRole("button", { name: "Open meadow.bmp" }).waitFor();
+  assert.equal(await page.locator(".photo-tile").count(), 1);
+  await page.locator(".toolbar").getByRole("button", { name: "Albums", exact: true }).click();
+  await page.getByRole("button", { name: "Hidden", exact: true }).click();
+  await page.getByRole("button", { name: "Show hidden albums" }).click();
+  await page.getByRole("button", { name: /^Holidays/ }).click();
+  await page.getByRole("button", { name: "Open sunrise.bmp" }).waitFor();
+  assert.equal(await page.locator(".photo-tile").count(), 2);
+  await page.locator(".photo-tile img").first().waitFor();
+  await instance.shot(page, "hidden-album");
+  await page.getByRole("button", { name: "Album actions" }).click();
+  await page.getByRole("menuitem", { name: "Show album" }).click();
+  await page.getByRole("button", { name: "Show album" }).click();
+  await page.getByText("Album shown again.").waitFor();
+  await page.locator("#page-title").getByText("Holidays").waitFor();
+  await page.locator(".breadcrumbs").getByRole("button", { name: "Albums", exact: true }).click();
+  await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
+  await page.locator(".photo-tile").nth(2).waitFor();
+  assert.equal(await page.locator(".photo-tile").count(), 3);
+
   // Upload a photo from the browser; the phone apps would see it too.
   await page.locator(".toolbar").getByRole("button", { name: "All photos", exact: true }).click();
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==", "base64");

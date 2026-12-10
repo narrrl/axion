@@ -34,7 +34,8 @@ const LINK_COLUMNS: &str = "id, volume_id, parent_id, type, state, created_at, m
      signature_email, name_signature_email, node_hash_key, xattr, media_type, \
      content_key_packet, content_key_packet_signature";
 
-const EVENT_COLUMNS: &str = "id, type, link_id, parent_id, is_trashed, is_shared, created_at";
+const EVENT_COLUMNS: &str =
+    "id, type, link_id, parent_id, is_trashed, is_shared, is_hidden, created_at";
 
 pub(crate) fn corrupt(what: &str, value: i64) -> Error {
     Error::internal(format!("stored {what} {value} is not known"))
@@ -186,6 +187,7 @@ fn event_from_row(row: &AnyRow) -> Result<Event> {
         parent_id: row.get::<Option<String>, _>("parent_id").map(LinkId::new),
         is_trashed: flag_of(row, "is_trashed"),
         is_shared: flag_of(row, "is_shared"),
+        is_hidden: flag_of(row, "is_hidden"),
         created_at: UnixTime(row.get("created_at")),
     })
 }
@@ -340,12 +342,13 @@ pub(crate) async fn record_event(
     link: &LinkId,
     now: UnixTime,
 ) -> Result<()> {
-    query(
+    query(&format!(
         "INSERT INTO volume_events \
-         (id, volume_id, type, link_id, parent_id, is_trashed, is_shared, created_at) \
-         SELECT ?, volume_id, ?, id, parent_id, CASE WHEN state = 2 THEN 1 ELSE 0 END, 0, ? FROM links \
-         WHERE id = ? AND volume_id = ?",
-    )
+         (id, volume_id, type, link_id, parent_id, is_trashed, is_shared, is_hidden, created_at) \
+         SELECT ?, volume_id, ?, id, parent_id, CASE WHEN state = 2 THEN 1 ELSE 0 END, 0, \
+         CASE WHEN {} THEN 1 ELSE 0 END, ? FROM links WHERE id = ? AND volume_id = ?",
+        crate::hidden::hidden_link("links")
+    ))
     .bind(EventId::generate().as_str())
     .bind(kind as i64)
     .bind(now.0)
@@ -514,8 +517,12 @@ impl DriveStore for SqlStore {
             .ok_or_else(|| Error::invalid("AnchorID is not a child of this folder"))?,
         };
         let mut ids: Vec<String> = query_scalar(
+            // A hidden album is left out; the photos in it are its
+            // children, not the folder's.
             "SELECT id FROM links WHERE parent_id = ? AND volume_id = ? AND state = 1 \
-             AND seq > ? ORDER BY seq LIMIT ?",
+             AND seq > ? AND NOT EXISTS (SELECT 1 FROM albums \
+               WHERE albums.link_id = links.id AND albums.hidden = 1) \
+             ORDER BY seq LIMIT ?",
         )
         .bind(parent.as_str())
         .bind(volume.as_str())
@@ -688,6 +695,9 @@ impl DriveStore for SqlStore {
             ));
         }
         check_original_hash(&link, change.original_hash.as_deref())?;
+        if crate::hidden::is_hidden(&mut tx, &link.id).await? {
+            return Err(Error::IncompatibleState(crate::hidden::STAYS.into()));
+        }
         target_folder(&mut tx, volume, &change.new_parent_id).await?;
 
         // The new parent must not be the link or below it.

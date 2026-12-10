@@ -554,7 +554,24 @@ impl Client {
                             .await?;
                         Ok(JsValue::NULL)
                     }
-                    "albums" => js_json(&drive.albums(&mut account.session).await?),
+                    "albums" => js_json(
+                        &drive
+                            .albums(
+                                &mut account.session,
+                                data["hidden"].as_bool().unwrap_or(false),
+                            )
+                            .await?,
+                    ),
+                    "albumHide" => {
+                        drive
+                            .set_album_hidden(
+                                &mut account.session,
+                                field(&data, "id")?,
+                                data["hidden"].as_bool().unwrap_or(true),
+                            )
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
                     "album" => js_json(
                         &drive
                             .album(&mut account.session, field(&data, "id")?)

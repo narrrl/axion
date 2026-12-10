@@ -106,7 +106,8 @@ impl TrashService {
         self.each(ctx, volume, ids, Action::Delete).await
     }
 
-    /// `GET volumes/{id}/trash`
+    /// `GET volumes/{id}/trash`. Trashed photos of hidden albums are left
+    /// out.
     pub async fn listing(
         &self,
         ctx: &AuthContext,
@@ -114,16 +115,42 @@ impl TrashService {
         page: usize,
         page_size: Option<usize>,
     ) -> Result<Vec<TrashedLink>> {
+        self.page(ctx, volume, page, page_size, false).await
+    }
+
+    /// `GET axion/v1/volumes/{id}/trash/hidden`: the trashed photos of
+    /// hidden albums, which the Proton listing leaves out.
+    pub async fn hidden_listing(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        page: usize,
+        page_size: Option<usize>,
+    ) -> Result<Vec<TrashedLink>> {
+        self.page(ctx, volume, page, page_size, true).await
+    }
+
+    async fn page(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        page: usize,
+        page_size: Option<usize>,
+        hidden: bool,
+    ) -> Result<Vec<TrashedLink>> {
         ctx.require(Scope::Full)?;
         let volume = own_volume(self.drive.as_ref(), ctx, volume).await?;
         let page_size = page_size
             .unwrap_or(TRASH_PAGE_SIZE)
             .clamp(1, MAX_TRASH_PAGE_SIZE);
-        self.trash.trashed(&volume.id, page, page_size).await
+        self.trash
+            .trashed(&volume.id, page, page_size, hidden)
+            .await
     }
 
     /// `DELETE volumes/{id}/trash`. Done before answering, unlike Proton,
-    /// which answers 202 and empties in the background.
+    /// which answers 202 and empties in the background. Trashed photos of
+    /// hidden albums stay; delete them by ID.
     pub async fn empty(&self, ctx: &AuthContext, volume: &VolumeId) -> Result<usize> {
         ctx.require(Scope::Full)?;
         let volume = writable_volume(self.drive.as_ref(), ctx, volume).await?;
