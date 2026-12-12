@@ -223,6 +223,13 @@ revision of the same file (the `replace` path of an upload), lists the
 folder again so the worker reads the new revision, and answers `saved` or
 `save-failed`. One save runs at a time, up to 64 MiB.
 
+When several plugins, or a plugin and the built-in preview, can show a
+file, the preview has an **Open with** list; the pick is kept per
+extension in local storage (`psh.plugins.openWith`). Plugin templates
+appear in the New menu: the app fetches the template from the plugin's
+files, uploads it like any file under the name the user gives, and opens
+it.
+
 ## Downloads
 
 The worker decrypts one 4 MiB block at a time and hands it to a sink, so a
@@ -366,7 +373,10 @@ Photos are grouped by the month they were taken and shown as thumbnails.
 "Favorites" filters to photos with the favourite tag; the star on a tile,
 or the button in the lightbox, adds or removes it through
 `drive/photos/volumes/{id}/links/{id}/favorite` and `…/tags`. Opening a
-photo uses the preview, with arrows through the timeline.
+photo uses the preview, with arrows through the timeline. **Change date**
+in the preview moves a photo in the timeline through `PUT
+drive/photos/volumes/{id}/links/{id}/capture-time`; the photo's own
+metadata keeps the date it was taken.
 **Upload** adds photos and videos to the library. As SDK
 `upload_photo`, the seal carries a `Photo` block: the capture time (here
 the file's modification time), no tags, and the content hash, the HMAC of

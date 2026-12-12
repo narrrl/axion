@@ -28,6 +28,7 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::events::{Events, InstanceEvent};
 use crate::ids::{AddressId, BlockId, LinkId, RevisionId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::{
@@ -73,6 +74,7 @@ pub struct FileService {
     blobs: Arc<dyn BlobStore>,
     tokens: StorageTokens,
     clock: Arc<dyn Clock>,
+    events: Events,
 }
 
 /// Permission to transfer one payload: send `token` as `pm-storage-token`
@@ -187,7 +189,27 @@ impl FileService {
             blobs,
             tokens,
             clock,
+            events: Events::default(),
         }
+    }
+
+    /// Delete up to `batch` old versions of files, of every user, beyond
+    /// the `keep` newest of each file or made longer than `retention` ago.
+    /// The current version stays. Returns how many went.
+    pub async fn prune_versions(
+        &self,
+        keep: Option<u32>,
+        retention: Option<std::time::Duration>,
+        batch: u32,
+    ) -> Result<u64> {
+        let before = retention.map(|retention| self.clock.now().minus(retention));
+        self.files.prune_revisions(keep, before, batch).await
+    }
+
+    /// Report storage crossing quota thresholds to `events`.
+    pub fn with_events(mut self, events: Events) -> Self {
+        self.events = events;
+        self
     }
 
     /// `POST v2/volumes/{id}/files`: a draft file with a draft revision.
@@ -610,9 +632,29 @@ impl FileService {
         }
         access.check_write(self.sharing.as_ref(), link).await?;
         seal.photo = checked_attributes(&access.volume, seal.photo)?;
+        let owner = &access.volume.user_id;
+        let before = self
+            .events
+            .is_on()
+            .then_some(self.accounts.user(owner).await?);
         self.files
             .seal_revision(&access.volume.id, link, revision, &seal, self.clock.now())
-            .await
+            .await?;
+        if let Some(Some(before)) = before
+            && let Some(after) = self.accounts.user(owner).await?
+            && let Some(percent) =
+                crossed_threshold(before.used_space, after.used_space, after.max_space)
+        {
+            self.events.emit(
+                self.clock.now(),
+                InstanceEvent::QuotaThreshold {
+                    user: after.id.to_string(),
+                    username: after.username,
+                    percent,
+                },
+            );
+        }
+        Ok(())
     }
 
     /// `GET v2/volumes/{id}/files/{id}/revisions/{id}`: the revision and a
@@ -1076,8 +1118,33 @@ fn validated_copy(mut change: Copy) -> Result<Copy> {
     Ok(change)
 }
 
+/// Quota shares worth telling about, in percent.
+const QUOTA_THRESHOLDS: [u8; 3] = [80, 90, 100];
+
+/// The highest threshold that use going from `before` to `after` bytes of
+/// `max` crossed upwards, if any.
+fn crossed_threshold(before: i64, after: i64, max: i64) -> Option<u8> {
+    if max <= 0 || after <= before {
+        return None;
+    }
+    QUOTA_THRESHOLDS.into_iter().rev().find(|&percent| {
+        let line = max as i128 * i128::from(percent) / 100;
+        (before as i128) < line && after as i128 >= line
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quota_thresholds_count_once_upwards() {
+        use super::crossed_threshold;
+        assert_eq!(crossed_threshold(70, 85, 100), Some(80));
+        assert_eq!(crossed_threshold(70, 100, 100), Some(100));
+        assert_eq!(crossed_threshold(85, 89, 100), None);
+        assert_eq!(crossed_threshold(95, 80, 100), None);
+        assert_eq!(crossed_threshold(0, 10, 0), None);
+    }
+
     use super::*;
     use crate::model::drive::{PhotoCopy, RelatedPhotoCopy};
     use crate::services::drive::MAX_LINKS_PER_REQUEST;

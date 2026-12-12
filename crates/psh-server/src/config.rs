@@ -25,6 +25,7 @@ pub struct Config {
     pub mail: MailConfig,
     pub smtp: Option<SmtpConfig>,
     pub trash: TrashConfig,
+    pub versions: VersionsConfig,
     pub jobs: JobsConfig,
     pub backup: BackupConfig,
     pub plugins: PluginsConfig,
@@ -56,6 +57,20 @@ impl Default for PluginsConfig {
 pub struct TrashConfig {
     /// Items trashed longer ago are deleted for good. Unset, the trash keeps
     /// them until the user deletes them.
+    #[serde(with = "humantime_serde", skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Duration>,
+}
+
+/// Old versions of files. Unset, every version is kept until its file is
+/// deleted. The current version always stays.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct VersionsConfig {
+    /// Keep at most this many old versions of each file; older ones are
+    /// deleted for good.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<u32>,
+    /// Delete old versions made longer ago than this.
     #[serde(with = "humantime_serde", skip_serializing_if = "Option::is_none")]
     pub retention: Option<Duration>,
 }

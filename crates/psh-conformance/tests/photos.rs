@@ -564,3 +564,54 @@ async fn sharing_lists_and_recent_reports_are_accepted() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn changing_the_capture_time_moves_a_photo_in_the_timeline() {
+    let (instance, photos) = alice().await;
+    let old = photos
+        .upload_photo(
+            "old.jpg",
+            "image/jpeg",
+            &content(1000, 1),
+            taken_at(1_000, vec![]),
+        )
+        .await
+        .unwrap();
+    let new = photos
+        .upload_photo(
+            "new.jpg",
+            "image/jpeg",
+            &content(1000, 2),
+            taken_at(2_000, vec![]),
+        )
+        .await
+        .unwrap();
+    let order = |items: Vec<proton_drive_rs::PhotosTimelineItem>| {
+        items
+            .into_iter()
+            .map(|item| (item.uid, item.capture_time))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(photos.enumerate_timeline().await.unwrap()),
+        [(new.clone(), 2_000), (old.clone(), 1_000)]
+    );
+
+    let session = instance.sign_in("alice", PASSWORD).await.session;
+    let _: serde_json::Value = session
+        .http()
+        .put(
+            &format!(
+                "drive/photos/volumes/{}/links/{}/capture-time",
+                old.volume_id, old.link_id
+            ),
+            &json!({ "CaptureTime": 3_000 }),
+        )
+        .await
+        .unwrap();
+    let fresh = photos_client(&instance).await;
+    assert_eq!(
+        order(fresh.enumerate_timeline().await.unwrap()),
+        [(old, 3_000), (new, 2_000)]
+    );
+}

@@ -92,8 +92,11 @@ password. The option is off by default.
   or off for everyone and removes them; an **Update** button appears when
   a repository offers a newer version. **Repositories** adds a repository
   by address and public key (its index must verify) and removes added
-  ones. A repository that cannot be read is named above the list. Every
-  change is in the audit log as `plugin.*`.
+  ones. A repository that cannot be read is named above the list. A
+  plugin with settings has a **Settings** button (also `psh plugin config
+  <id> --set key=value`). A plugin that runs on the server and fails five
+  times in a row is turned off, with the reason on its card; turning it on
+  again retries it. Every change is in the audit log as `plugin.*`.
 - **Settings** changes the instance at runtime, without a restart: the
   **name** users see (in titles and on the sign-in page, replacing the
   Axion wordmark), an **announcement** shown above every page of the web
@@ -240,6 +243,12 @@ enrollment are available through `psh user --help`; quota, disabling,
 signing out, removing two-factor and deletion are also on the dashboard. For Compose, run these
 commands with `docker compose -f deploy/compose.yaml exec psh psh` in place
 of `psh`.
+
+Old versions of files count against the quota until they are deleted.
+Set `[versions] keep = 10` to keep at most ten old versions per file, and
+`[versions] retention = "90days"` to delete versions older than that; the
+current version always stays. Both are checked as often as the trash
+(`jobs.trash_interval`).
 
 ## Upgrades
 

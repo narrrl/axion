@@ -1,12 +1,13 @@
-//! Plugins (docs/PLUGINS.md): installing signed packages from repositories
-//! and serving their web halves. Server halves are not supported yet, so a
-//! package with one is refused at install.
+//! Plugins (docs/PLUGINS.md): installing signed packages from repositories,
+//! serving their web halves and running their server halves.
 
 pub mod catalog;
+pub mod host;
 pub mod jobs;
 pub mod manifest;
 pub mod package;
 pub mod repository;
+pub mod runtime;
 mod web;
 
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ pub struct PluginService {
     dir: PathBuf,
     official: Option<String>,
     jobs: InstallJobs,
+    health: host::HostHealth,
 }
 
 /// Why a background install did not start.
@@ -64,7 +66,13 @@ impl PluginService {
                 .then(|| repository::normalize(&config.official_url).ok())
                 .flatten(),
             jobs: InstallJobs::default(),
+            health: host::HostHealth::default(),
         }
+    }
+
+    /// Server halves the host disabled, and dropped events.
+    pub fn health(&self) -> &host::HostHealth {
+        &self.health
     }
 
     /// Background installs, for the dashboard.
@@ -252,7 +260,12 @@ impl PluginService {
 
     /// What every repository offers, beside what is installed.
     pub async fn catalog(&self) -> anyhow::Result<Catalog> {
-        Ok(Catalog::build(self.indexes().await?, self.list().await?))
+        let mut catalog = Catalog::build(self.indexes().await?, self.list().await?);
+        let faults = self.health.status().faults;
+        for plugin in &mut catalog.plugins {
+            plugin.fault = faults.get(&plugin.id).cloned();
+        }
+        Ok(catalog)
     }
 
     /// Installs a package file without a repository: for plugin authors.
@@ -327,6 +340,29 @@ impl PluginService {
             .await?
             .ok_or_else(|| anyhow::anyhow!("{id} is not installed"))?;
         plugin.enabled = enabled;
+        self.store.put_plugin(&plugin).await?;
+        if enabled {
+            self.health.clear(id);
+        }
+        Ok(())
+    }
+
+    /// Replace plugin `id`'s settings with `config`, a JSON object checked
+    /// against the manifest's `[config]` schema: known keys only, each of
+    /// its declared `type`, and every `required` key present. The host
+    /// picks the new settings up with the next call.
+    pub async fn set_config(
+        &self,
+        id: &str,
+        config: serde_json::Map<String, serde_json::Value>,
+    ) -> anyhow::Result<()> {
+        let mut plugin = self
+            .get(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("{id} is not installed"))?;
+        let manifest: Manifest = serde_json::from_str(&plugin.manifest)?;
+        check_config(manifest.config.as_ref(), &config)?;
+        plugin.config = serde_json::Value::Object(config).to_string();
         Ok(self.store.put_plugin(&plugin).await?)
     }
 
@@ -361,6 +397,75 @@ impl PluginService {
     fn remove_files(&self, id: &str, version: &str) {
         let _ = std::fs::remove_dir_all(self.files(id, version));
     }
+}
+
+/// Check settings against the small JSON Schema subset manifests use: an
+/// object with `properties` (each with a `type` of string, integer, number
+/// or boolean) and `required`.
+pub fn check_config(
+    schema: Option<&serde_json::Value>,
+    config: &serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<()> {
+    let Some(schema) = schema else {
+        if let Some(key) = config.keys().next() {
+            bail!("this plugin has no settings, so {key:?} is unknown");
+        }
+        return Ok(());
+    };
+    let properties = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    for (key, value) in config {
+        let Some(property) = properties.and_then(|p| p.get(key)) else {
+            bail!("{key:?} is not a setting of this plugin");
+        };
+        let fits = match property.get("type").and_then(serde_json::Value::as_str) {
+            Some("string") => value.is_string(),
+            Some("integer") => value.is_i64() || value.is_u64(),
+            Some("number") => value.is_number(),
+            Some("boolean") => value.is_boolean(),
+            _ => true,
+        };
+        if !fits {
+            bail!(
+                "{key:?} must be a {}",
+                property["type"].as_str().unwrap_or("value")
+            );
+        }
+    }
+    for key in schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+    {
+        if !config.contains_key(key) {
+            bail!("{key:?} is required");
+        }
+    }
+    Ok(())
+}
+
+/// A `key=value` setting from the command line, typed by the schema.
+pub fn parse_setting(
+    schema: Option<&serde_json::Value>,
+    setting: &str,
+) -> anyhow::Result<(String, serde_json::Value)> {
+    let (key, value) = setting
+        .split_once('=')
+        .ok_or_else(|| anyhow::anyhow!("{setting:?} must look like key=value"))?;
+    let kind = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(|p| p.get(key))
+        .and_then(|p| p.get("type"))
+        .and_then(serde_json::Value::as_str);
+    let value = match kind {
+        Some("integer" | "number" | "boolean") => serde_json::from_str(value)
+            .map_err(|_| anyhow::anyhow!("{key} must be a {}", kind.unwrap_or("value")))?,
+        _ => serde_json::Value::String(value.to_owned()),
+    };
+    Ok((key.to_owned(), value))
 }
 
 fn nonce() -> [u8; 8] {

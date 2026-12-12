@@ -15,6 +15,7 @@ use std::time::Duration;
 use psh_srp::{AUTH_VERSION, BYTE_LENGTH, Moduli, SALT_LENGTH};
 use zeroize::Zeroizing;
 
+use crate::events::{Events, InstanceEvent};
 use crate::ids::{AddressId, AddressKeyId, InviteId, UserId, UserKeyId};
 use crate::model::{
     Address, AddressKey, AuditEntry, Invite, NewAccount, SrpCredential, User, UserKey,
@@ -81,6 +82,7 @@ pub struct SignupService {
     moduli: Moduli,
     domain: String,
     throttle: Throttle,
+    events: Events,
 }
 
 impl SignupService {
@@ -97,7 +99,14 @@ impl SignupService {
             moduli,
             domain: domain.into().trim().to_lowercase(),
             throttle,
+            events: Events::default(),
         }
+    }
+
+    /// Report new accounts to `events`.
+    pub fn with_events(mut self, events: Events) -> Self {
+        self.events = events;
+        self
     }
 
     /// A new invite for an account with `max_space` bytes, valid for `ttl`.
@@ -199,6 +208,13 @@ impl SignupService {
         if let Err(error) = self.store.append_audit(&entry).await {
             tracing::warn!(%error, "writing the audit log failed");
         }
+        self.events.emit(
+            now,
+            InstanceEvent::UserCreated {
+                user: account.user.id.to_string(),
+                username: account.user.username.clone(),
+            },
+        );
         Ok(account.user)
     }
 

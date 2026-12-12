@@ -4,10 +4,11 @@ Plugins add features to an instance without forking it. Operators install
 them from **repositories**: an official one run by the project, and any
 others they choose to trust.
 
-**Status.** Web plugins work: repositories, signing, the CLI, serving,
-previewers, editors that save new revisions, and themes (build order
-steps 1 and 2). Server halves (WASM)
-are designed below but not built; a package with one is refused. The
+**Status.** Both halves work: repositories, signing, the CLI, serving,
+previewers, editors that save new revisions, themes, and server halves
+that receive instance events, keep values, run on a schedule and call the
+hosts they were granted. Plugin routes, dashboard cards, `mail` and
+`stats` are not built yet; a package asking for them is refused. The
 official repository is `nvrl/axion-official-plugins`.
 
 ## The constraint that shapes everything
@@ -46,6 +47,7 @@ permissions = ["events", "http:ntfy.sh", "kv"]
 
 [server]
 wasm = "plugin.wasm"
+every = "15m"                # optional: call axion_on_tick; needs "schedule"
 
 [web]
 entry = "web/index.html"
@@ -56,6 +58,10 @@ edits = true                 # the page may save new revisions
 [[web.themes]]
 name = "Nord"
 css = "web/nord.css"
+[[web.templates]]            # a New menu entry that copies this file
+name = "Markdown note"
+file = "web/note.md"
+extension = "md"
 
 [config]                     # JSON Schema of the operator's settings
 type = "object"
@@ -108,7 +114,8 @@ psh plugin install --file <package>             unsigned, for plugin authors
 psh plugin update [<id>]
 psh plugin enable|disable|remove <id>
 psh plugin list
-psh plugin config <id> [--set key=value]        (not built yet)
+psh plugin config <id> [--set key=value]        show or change settings, checked
+                                                against the manifest's [config]
 ```
 
 The dashboard's **Plugins** page is the store: it browses every
@@ -123,6 +130,8 @@ POST   /admin/plugins/install                 {id, version?, permissions} -> 202
 GET    /admin/plugins/jobs/{job}              downloading {done,total} | verifying |
                                               unpacking | done {version} | failed {message}
 PUT    /admin/plugins/{id}/enabled            {enabled}
+PUT    /admin/plugins/{id}/config             the settings object; 400 when it does
+                                              not fit the manifest's [config]
 DELETE /admin/plugins/{id}
 GET    /admin/plugins/repositories
 POST   /admin/plugins/repositories            {url, key}; the index must verify
@@ -135,15 +144,15 @@ per plugin runs at a time (`409` for a second). Jobs live in memory and
 are forgotten ten minutes after they finish. The page polls a job rather
 than streaming it, because `EventSource` cannot send the operator's
 `Authorization` header. Dashboard changes are audited as `plugin.install`,
-`plugin.update`, `plugin.enable`, `plugin.disable`, `plugin.remove`,
+`plugin.update`, `plugin.enable`, `plugin.disable`, `plugin.config`, `plugin.remove`,
 `plugin.repository.add` and `plugin.repository.remove`.
 
 - Files are unpacked to `<data_dir>/plugins/<id>/<version>/`, through a
   staging folder, so a failed install leaves nothing behind.
 - A `plugins` table records id, version, repository, enabled, the
   manifest, the permissions granted and the config (JSON);
-  `plugin_repositories` the added repositories and their keys. `plugin_kv`
-  (each plugin's own storage) comes with the server half.
+  `plugin_repositories` the added repositories and their keys, and
+  `plugin_kv` each server half's own values (removed with the plugin).
 - An update keeps the plugin's enabled state and settings and deletes the
   old version's files.
 - An update that asks for new permissions waits for the operator to
@@ -152,43 +161,75 @@ than streaming it, because `EventSource` cannot send the operator's
 
 ## Server half
 
-A new crate, `psh-plugins`, runs components with wasmtime against a WIT
-world in `wit/axion.wit`. It sits behind a cargo feature, `plugins`.
+The server half is a WebAssembly module (`wasm32-unknown-unknown`, no
+WASI) that `psh` runs with [wasmi](https://github.com/wasmi-labs/wasmi), an
+interpreter written in Rust. wasmi was chosen over wasmtime because the
+live server is small: it adds about a megabyte to the binary and little
+build time, and plugins that react to a few events a minute do not need a
+JIT. The code is in `crates/psh-server/src/plugins/{runtime,host}.rs`.
 
-Layering stays one-way: `psh-domain` gains an `EventSink` port that
-services call after a write commits, with IDs and kinds only (never
-plaintext). `psh-plugins` implements it; `psh-server` wires it in.
+Layering stays one-way: `psh-domain` has an `EventSink` port
+(`psh_domain::events`) that services call after a write commits, with
+kinds, IDs, counts and account names only, never file names or contents.
+The plugin host implements it; `psh-server` wires it in.
 
-Events, first set: `link.created`, `link.trashed`, `link.deleted`,
-`share.invited`, `share.accepted`, `public-link.created`,
-`user.created`, `user.signed-in`, `user.sign-in-failed`,
-`quota.threshold`, `backup.finished`, `backup.failed`,
-`mail.received`, `job.failed`.
+Events (`kind`, plus `time` in Unix seconds):
 
-Host functions, each behind a permission:
+| Kind | Fields |
+|---|---|
+| `user.signed-in` | `user`, `username`, `address` |
+| `user.sign-in-failed` | `username` as typed, `address` |
+| `user.created` | `user`, `username` (invite sign-up) |
+| `share.invited` | `user`, `invitee` (an email address) |
+| `public-link.created` | `user` |
+| `quota.threshold` | `user`, `username`, `percent`: 80, 90 or 100, when a file upload crosses it |
+| `mail.received` | `user` |
+| `backup.finished` | `bytes` (scheduled backups) |
+| `backup.failed` | `reason` |
+
+Permissions:
 
 | Permission | Gives |
 |---|---|
-| `events` | receive the events above |
-| `kv` | the plugin's own key-value store |
-| `http:<host>` | outbound HTTP(S) to that host only |
-| `mail` | send system mail through the configured relay |
-| `schedule` | run on a cron-like schedule |
-| `routes` | endpoints under `/axion/v1/plugins/<id>/…`, called with the user's session |
-| `admin` | a card on the dashboard, rendered from JSON |
-| `stats` | the instance counters `psh diagnose` reads |
+| `events` | the events above, to `axion_on_event` |
+| `kv` | the plugin's own key-value store: keys up to 256 bytes, values up to 64 KiB, 1000 keys |
+| `http:<host>` | requests to that host only: `https`, or plain `http` to `localhost` / `127.0.0.1`; no redirects, 10 s, 1 MiB answers |
+| `schedule` | `axion_on_tick` every `[server] every` (at least a minute) |
+
+Not built yet: `mail`, `routes`, `admin` and `stats`.
+
+**ABI (plugin API 1).** The module exports `memory`,
+`axion_alloc(len: i32) -> i32` (memory the host may write `len` bytes to),
+`axion_on_event(ptr: i32, len: i32) -> i32` (an event as JSON) and, with a
+schedule, `axion_on_tick() -> i32`. A result other than 0 is a failure.
+It may import these functions from module `axion`, and nothing else:
+
+| Import | |
+|---|---|
+| `log(level, ptr, len)` | 0 debug, 1 info, 2 warn, 3 error; goes to the server log under target `plugin` |
+| `now() -> i64` | Unix seconds |
+| `config() -> len` | the operator's settings as JSON, into the reply buffer |
+| `kv_get(kptr, klen) -> len` | the value into the reply buffer, or -1 if unset |
+| `kv_set(kptr, klen, vptr, vlen) -> i32` | 0, or -1 when refused (too many keys) |
+| `kv_delete(kptr, klen) -> i32` | 0 |
+| `http(ptr, len) -> len` | request `{"method", "url", "headers", "body"}`; the answer `{"status", "body"}` into the reply buffer, or minus the length of an error message there |
+| `reply_read(ptr)` | copies the reply buffer to `ptr`; allocate its length first |
 
 Rules:
 
-- Hooks run after the commit, on a bounded queue. They never block a
-  request and cannot fail one; a full queue drops events and counts it.
-- Each call has a fuel limit, a memory cap and a timeout. A plugin that
-  traps or times out repeatedly is disabled and shows up on the
-  dashboard's health panel.
+- Events wait in a queue of 1024 and run after the request answered. They
+  never block a request and cannot fail one; a full queue drops events
+  and counts them.
+- Each call gets a fresh instance, 200 million units of fuel and at most
+  32 MiB of memory. A plugin keeps state only through `kv`.
+- A plugin that fails five calls in a row (a trap, running out of fuel,
+  or a result other than 0) is turned off, and the dashboard shows why.
+  Turning it on again clears that.
 - No ambient authority: no file system, no sockets, no clock beyond
-  what the host hands over.
-- `axion/v1/capabilities` lists enabled plugins and their web entries, so
-  apps can tell what an instance offers.
+  `now`, and only the permissions the operator granted that the package
+  still asks for.
+- A package is refused at install when its module is not valid, lacks a
+  required export, or imports anything else.
 
 ## Web half
 
@@ -231,8 +272,13 @@ Rules:
   plugin naming the file's extension wins over one matching only its
   MIME type, then the first enabled plugin wins, and any plugin wins over
   the built-in preview; `edits = true` lets one save new revisions) and
-  `themes` (stylesheets of custom properties). Planned: `open-with`
-  actions, a settings panel, new-file templates.
+  `themes` (stylesheets of custom properties), and `templates` (the New
+  menu lists **New Markdown note** and so on; the app copies the file
+  into the folder on screen under the name the user picks, encrypted like
+  any upload, and opens it). When more than one plugin, or a plugin and
+  the built-in preview, can show a file, the preview offers **Open with**;
+  the choice is kept per extension in the browser. Planned: a settings
+  panel.
 - The operator enables a plugin for the instance; each user can turn a
   web plugin off and pick a plugin theme in Settings (kept in the
   browser's local storage).
@@ -258,14 +304,12 @@ Rules:
    local fixture repository.
 2. Done: web half: serving, the sandboxed host in the app, previewers,
    saving new revisions, and themes.
-3. `psh-plugins`: wasmtime, `EventSink`, `events`, `kv`, `http`,
-   `schedule`. Measure the release build time and image size first;
-   the live server is small.
+3. Done: server halves with wasmi: `EventSink`, `events`, `kv`, `http`,
+   `schedule`, settings (`psh plugin config`, the dashboard's Settings).
 4. Done: the dashboard's plugin page (the store). Still open: plugin
-   routes and dashboard cards, which need step 3.
-5. The official repository, `axion-official-plugins`: Markdown viewer
-   and editor, CSV/TSV table viewer and Nord theme so far; an
-   ntfy/webhook notifier (needs step 3) next.
+   routes and dashboard cards.
+5. The official repository, `axion-official-plugins`: viewers, editors,
+   themes, and the `ntfy-notify` server plugin.
 
 ## Ideas for the official repository
 

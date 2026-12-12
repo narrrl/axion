@@ -25,6 +25,27 @@ the notes say so.
   shared or cannot move: those stay in the timeline, leave the album, and
   are listed in the reply. The web app sends it and says how many stayed.
   The database gains migration 0020.
+- Server plugins (docs/PLUGINS.md, "Server half"): a package may carry a
+  WebAssembly module that the server runs with wasmi. It receives instance
+  events (`user.signed-in`, `user.sign-in-failed`, `user.created`,
+  `share.invited`, `public-link.created`, `quota.threshold`,
+  `mail.received`, `backup.finished`, `backup.failed`), keeps values
+  (`kv`), runs on a schedule (`schedule`) and calls only the hosts it was
+  granted (`http:<host>`). Events wait in a bounded queue and never slow
+  a request; a plugin that fails five calls in a row is turned off and
+  the dashboard says why. The database gains migration 0021.
+- Web plugins can offer new-file templates (`[[web.templates]]`), listed
+  in the New menu. When several plugins can show a file, the preview
+  offers **Open with** and remembers the choice per extension.
+- Plugin settings: `psh plugin config <id> [--set key=value]`, the
+  dashboard's **Settings** button and `PUT /admin/plugins/{id}/config`
+  check them against the manifest's `[config]` schema.
+- Old versions of files can be cleaned up: `[versions] keep` keeps that
+  many old versions per file, `[versions] retention` deletes older ones.
+  The current version always stays.
+- `PUT drive/photos/volumes/{vid}/links/{lid}/capture-time` (Proton's
+  endpoint) moves a photo in the timeline. The web app's photo preview
+  has **Change date**.
 - Web plugins (docs/PLUGINS.md): `psh plugin` installs signed packages from
   the official repository or added ones; the web app previews files with
   them in a sandboxed frame and offers their colour themes. Users can turn

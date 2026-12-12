@@ -493,6 +493,18 @@ impl Client {
                     "trash" => js_json(&drive.trash(account).await?),
                     "hiddenTrash" => js_json(&drive.hidden_trash(account).await?),
                     "timeline" => js_json(&drive.timeline(&mut account.session).await?),
+                    "captureTime" => {
+                        drive
+                            .set_capture_time(
+                                &mut account.session,
+                                field(&data, "id")?,
+                                data["captured"]
+                                    .as_i64()
+                                    .ok_or(Error::Message("captured is missing"))?,
+                            )
+                            .await?;
+                        Ok(JsValue::NULL)
+                    }
                     "favorite" => {
                         drive
                             .set_favorite(

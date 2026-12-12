@@ -10,6 +10,7 @@ use psh_srp::{AUTH_VERSION, BYTE_LENGTH, Challenge, Moduli, Modulus, SALT_LENGTH
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use crate::events::{Events, InstanceEvent};
 use crate::ids::{HandshakeId, SessionUid, UserId, UserKeyId};
 use crate::model::{Handshake, PasswordChange, Scope, Session, SrpCredential, User};
 use crate::ports::Store;
@@ -154,6 +155,7 @@ pub struct AuthService {
     moduli: Moduli,
     config: AuthConfig,
     throttle: Throttle,
+    events: Events,
 }
 
 impl AuthService {
@@ -164,7 +166,14 @@ impl AuthService {
             clock,
             moduli: Moduli::default(),
             config,
+            events: Events::default(),
         }
+    }
+
+    /// Report sign-ins and refused ones to `events`.
+    pub fn with_events(mut self, events: Events) -> Self {
+        self.events = events;
+        self
     }
 
     /// Count failed sign-ins with this throttle, which public links may
@@ -261,13 +270,23 @@ impl AuthService {
         attempt: AuthAttempt,
         client: ClientInfo,
     ) -> Result<LoginOutcome> {
-        let target = throttle_target(&normalize_login(&attempt.username)?);
+        let login = normalize_login(&attempt.username)?;
+        let target = throttle_target(&login);
         let address = client.address;
         self.throttle.check(&target, address)?;
         let outcome = self.verify_and_open(attempt, client).await;
         match &outcome {
             Ok(_) => self.throttle.succeeded(&target, address),
-            Err(Error::InvalidCredentials) => self.throttle.failed(&target, address),
+            Err(Error::InvalidCredentials) => {
+                self.throttle.failed(&target, address);
+                self.events.emit(
+                    self.clock.now(),
+                    InstanceEvent::SignInFailed {
+                        username: login,
+                        address: address.map(|a| a.to_string()),
+                    },
+                );
+            }
             Err(_) => {}
         }
         outcome
@@ -327,6 +346,9 @@ impl AuthService {
         };
         self.store.insert_session(&session).await?;
         tracing::info!(user = %user.id, uid = %session.uid, app = %session.app_version, "signed in");
+        if !session.awaiting_second_factor {
+            self.signed_in(&user, client.address, now);
+        }
 
         Ok(LoginOutcome {
             scopes: session.scope_names(now),
@@ -365,6 +387,13 @@ impl AuthService {
             self.throttle.failed(&target, address);
             self.store.delete_session(&session.uid).await?;
             tracing::info!(user = %user.id, "second factor rejected");
+            self.events.emit(
+                now,
+                InstanceEvent::SignInFailed {
+                    username: user.username.clone(),
+                    address: address.map(|a| a.to_string()),
+                },
+            );
             return Err(Error::InvalidCredentials);
         }
 
@@ -372,6 +401,7 @@ impl AuthService {
         // The password scope counts from the completed sign-in.
         session.password_scope_until = now.plus(self.config.password_scope_ttl);
         self.store.update_session(&session).await?;
+        self.signed_in(&user, address, now);
         Ok(session.scope_names(now))
     }
 
@@ -727,6 +757,17 @@ impl AuthService {
     /// Remove expired sessions and handshakes.
     pub async fn purge_expired(&self) -> Result<u64> {
         self.store.purge_expired(self.clock.now()).await
+    }
+
+    fn signed_in(&self, user: &User, address: Option<IpAddr>, now: UnixTime) {
+        self.events.emit(
+            now,
+            InstanceEvent::SignedIn {
+                user: user.id.to_string(),
+                username: user.username.clone(),
+                address: address.map(|a| a.to_string()),
+            },
+        );
     }
 
     async fn active_user(&self, id: &UserId) -> Result<User> {

@@ -426,6 +426,25 @@ impl Drive {
     }
 
     /// Marks a photo as a favourite, or removes the mark.
+    /// Move photo `id` to another place in the timeline.
+    pub async fn set_capture_time(
+        &self,
+        session: &mut Session,
+        id: &str,
+        capture_time: i64,
+    ) -> Result<()> {
+        self.entry(id)?;
+        let path = format!(
+            "/drive/photos/volumes/{}/links/{}/capture-time",
+            component(&self.volume),
+            component(id)
+        );
+        session
+            .call("PUT", &path, Some(&json!({"CaptureTime": capture_time})))
+            .await?;
+        Ok(())
+    }
+
     pub async fn set_favorite(
         &self,
         session: &mut Session,

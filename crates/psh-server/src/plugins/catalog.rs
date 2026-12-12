@@ -38,6 +38,14 @@ pub struct CatalogPlugin {
     pub previews: Vec<String>,
     pub edits: bool,
     pub themes: Vec<String>,
+    /// It has a server half.
+    pub server: bool,
+    /// The JSON Schema of its settings, if it has any.
+    pub settings: Option<serde_json::Value>,
+    /// The operator's settings, when installed.
+    pub config: Option<serde_json::Value>,
+    /// Why the host disabled its server half, if it did.
+    pub fault: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +100,7 @@ impl Catalog {
                             > parse_version(&plugin.version);
                     known.installed = Some(plugin.version);
                     known.enabled = plugin.enabled;
+                    known.config = serde_json::from_str(&plugin.config).ok();
                 }
                 None => {
                     // Installed from a file, or its repository is gone.
@@ -101,6 +110,7 @@ impl Catalog {
                     let mut row = describe(&manifest);
                     row.installed = Some(plugin.version);
                     row.enabled = plugin.enabled;
+                    row.config = serde_json::from_str(&plugin.config).ok();
                     row.repository = plugin.repository;
                     plugins.push(row);
                 }
@@ -155,6 +165,10 @@ fn describe(manifest: &Manifest) -> CatalogPlugin {
         themes: web
             .map(|web| web.themes.iter().map(|theme| theme.name.clone()).collect())
             .unwrap_or_default(),
+        server: manifest.server.is_some(),
+        settings: manifest.config.clone(),
+        config: None,
+        fault: None,
     }
 }
 

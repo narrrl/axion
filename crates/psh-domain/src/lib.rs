@@ -14,6 +14,7 @@
 //! wire (`psh-wire`) and these types.
 
 pub mod error;
+pub mod events;
 pub mod ids;
 pub mod model;
 pub mod pgp;

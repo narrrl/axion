@@ -854,6 +854,76 @@ impl FileStore for SqlStore {
         tx.commit().await.map_err(db_error)
     }
 
+    async fn prune_revisions(
+        &self,
+        keep: Option<u32>,
+        before: Option<UnixTime>,
+        limit: u32,
+    ) -> Result<u64> {
+        let mut rules = Vec::new();
+        if before.is_some() {
+            rules.push("revisions.created_at < ?");
+        }
+        if keep.is_some() {
+            rules.push(
+                "(SELECT COUNT(*) FROM revisions newer WHERE newer.link_id = revisions.link_id \
+                 AND newer.state = 2 AND newer.seq > revisions.seq) >= ?",
+            );
+        }
+        if rules.is_empty() {
+            return Ok(0);
+        }
+        let sql = format!(
+            "SELECT revisions.id, links.volume_id FROM revisions \
+             JOIN links ON links.id = revisions.link_id \
+             WHERE revisions.state = 2 AND ({}) ORDER BY revisions.seq LIMIT ?",
+            rules.join(" OR ")
+        );
+        let mut select = query(&sql);
+        if let Some(before) = before {
+            select = select.bind(before.0);
+        }
+        if let Some(keep) = keep {
+            select = select.bind(i64::from(keep));
+        }
+        let rows = select
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+        let mut by_volume: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for row in &rows {
+            by_volume
+                .entry(row.get("volume_id"))
+                .or_default()
+                .push(row.get("id"));
+        }
+        let mut pruned = 0;
+        for (volume, ids) in by_volume {
+            let volume = VolumeId::new(volume);
+            let mut tx = self.write_volumes(&[&volume]).await?;
+            for id in ids {
+                // Restored meanwhile: no longer obsolete, so it stays.
+                let size: Option<i64> =
+                    query_scalar("SELECT size FROM revisions WHERE id = ? AND state = 2")
+                        .bind(&id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(db_error)?;
+                let Some(size) = size else { continue };
+                query("DELETE FROM revisions WHERE id = ?")
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+                add_used_space(&mut tx, &volume, -size).await?;
+                pruned += 1;
+            }
+            tx.commit().await.map_err(db_error)?;
+        }
+        Ok(pruned)
+    }
+
     async fn restore_revision(
         &self,
         volume: &VolumeId,

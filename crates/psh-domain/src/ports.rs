@@ -371,6 +371,17 @@ pub trait FileStore: Send + Sync {
         revision: &RevisionId,
     ) -> Result<()>;
 
+    /// Delete up to `limit` obsolete revisions, of any user: those beyond
+    /// the `keep` newest obsolete revisions of their file, and those
+    /// created before `before`. Active revisions and drafts stay. Returns
+    /// how many went; their blocks go to the orphan sweep.
+    async fn prune_revisions(
+        &self,
+        keep: Option<u32>,
+        before: Option<UnixTime>,
+        limit: u32,
+    ) -> Result<u64>;
+
     /// Make an obsolete revision the active one again.
     async fn restore_revision(
         &self,
@@ -479,8 +490,21 @@ pub trait PluginStore: Send + Sync {
     /// Insert or replace (same ID) a plugin.
     async fn put_plugin(&self, plugin: &InstalledPlugin) -> Result<()>;
 
-    /// `NotFound` when no plugin has this ID.
+    /// `NotFound` when no plugin has this ID. Its key-value store goes too.
     async fn delete_plugin(&self, id: &str) -> Result<()>;
+
+    /// A value of plugin `plugin`'s own store.
+    async fn plugin_kv_get(&self, plugin: &str, key: &str) -> Result<Option<String>>;
+
+    /// Set a value, or remove it with `None`. A new key beyond `max_keys`
+    /// keys is refused with `QuotaExceeded`.
+    async fn plugin_kv_put(
+        &self,
+        plugin: &str,
+        key: &str,
+        value: Option<&str>,
+        max_keys: u32,
+    ) -> Result<()>;
 }
 
 /// The account, session, audit and settings ports, as one object.
@@ -749,6 +773,16 @@ pub trait PhotoStore: Send + Sync {
         volume: &VolumeId,
         photo: &LinkId,
         tags: &[PhotoTag],
+        now: UnixTime,
+    ) -> Result<()>;
+
+    /// Set an active photo's capture time, its place in the timeline.
+    /// Appends a metadata event.
+    async fn set_capture_time(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        capture_time: UnixTime,
         now: UnixTime,
     ) -> Result<()>;
 

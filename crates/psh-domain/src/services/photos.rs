@@ -25,7 +25,7 @@ use crate::services::auth::AuthContext;
 use crate::services::drive::{
     armored, batch_size, content_hash, email, name_hash, own_volume, writable_volume,
 };
-use crate::time::Clock;
+use crate::time::{Clock, UnixTime};
 use crate::{Error, Result};
 
 /// Photos per timeline page, and the most a client may ask for.
@@ -133,6 +133,26 @@ impl PhotoService {
         let volume = self.writable_photos_volume(ctx, volume).await?;
         self.photos
             .add_tags(&volume.id, photo, &dedup(tags), self.clock.now())
+            .await
+    }
+
+    /// `PUT photos/volumes/{id}/links/{id}/capture-time`: move a photo of
+    /// the caller's own volume to another place in the timeline. Only the
+    /// clear-text time changes; the encrypted metadata stays as uploaded.
+    pub async fn set_capture_time(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        photo: &LinkId,
+        capture_time: i64,
+    ) -> Result<()> {
+        ctx.require(Scope::Full)?;
+        if capture_time < 0 {
+            return Err(Error::invalid("CaptureTime must not be negative"));
+        }
+        let volume = self.writable_photos_volume(ctx, volume).await?;
+        self.photos
+            .set_capture_time(&volume.id, photo, UnixTime(capture_time), self.clock.now())
             .await
     }
 

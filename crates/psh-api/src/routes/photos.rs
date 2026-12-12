@@ -14,10 +14,10 @@ use psh_wire::envelope::Empty;
 use psh_wire::files::File;
 use psh_wire::photos::{
     AddToAlbumRequest, Album, AlbumListQuery, AlbumPhoto, AlbumPhotosResponse, AlbumSummary,
-    AlbumsResponse, CreateAlbumRequest, CreateAlbumResponse, CreatePhotoVolumeRequest,
-    CreatedAlbum, DeleteAlbumQuery, Duplicate, DuplicatesRequest, DuplicatesResponse,
-    FavoriteRequest, FavoriteResponse, LinkIdOnly, PhotoAlbum, PhotoAttributes, PhotoFile,
-    RelatedPhoto, RemoveFromAlbumRequest, TagsRequest, TimelinePhoto, TimelineQuery,
+    AlbumsResponse, CaptureTimeRequest, CreateAlbumRequest, CreateAlbumResponse,
+    CreatePhotoVolumeRequest, CreatedAlbum, DeleteAlbumQuery, Duplicate, DuplicatesRequest,
+    DuplicatesResponse, FavoriteRequest, FavoriteResponse, LinkIdOnly, PhotoAlbum, PhotoAttributes,
+    PhotoFile, RelatedPhoto, RemoveFromAlbumRequest, TagsRequest, TimelinePhoto, TimelineQuery,
     TimelineResponse, TransferPhotosRequest, UpdateAlbumRequest,
 };
 
@@ -43,6 +43,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/drive/photos/volumes/{volume}/links/{link}/favorite",
             post(favorite),
+        )
+        .route(
+            "/drive/photos/volumes/{volume}/links/{link}/capture-time",
+            put(set_capture_time),
         )
         .route(
             "/drive/photos/volumes/{volume}/links/transfer-multiple",
@@ -235,6 +239,25 @@ async fn timeline(
             })
             .collect(),
     })
+}
+
+/// `PUT photos/volumes/{id}/links/{id}/capture-time`
+async fn set_capture_time(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    Path((volume, link)): Path<(String, String)>,
+    WireJson(body): WireJson<CaptureTimeRequest>,
+) -> Reply<Empty> {
+    state
+        .photos
+        .set_capture_time(
+            &ctx,
+            &VolumeId::new(volume),
+            &LinkId::new(link),
+            body.capture_time,
+        )
+        .await?;
+    reply(Empty {})
 }
 
 async fn add_tags(

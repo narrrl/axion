@@ -98,6 +98,14 @@ enum PluginCommand {
     Update { id: Option<String> },
     /// Let the web app use a plugin.
     Enable { id: String },
+    /// Show a plugin's settings, or change some with --set key=value.
+    Config {
+        id: String,
+        /// A setting to change, as key=value; repeat for more. An empty
+        /// value removes the setting.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+    },
     /// Stop offering a plugin without removing it.
     Disable { id: String },
     /// Uninstall a plugin and delete its files.
@@ -627,6 +635,44 @@ async fn plugin(config: Config, command: PluginCommand) -> anyhow::Result<()> {
         PluginCommand::Disable { id } => {
             plugins.set_enabled(&id, false).await?;
             println!("disabled {id}");
+        }
+        PluginCommand::Config { id, set } => {
+            let plugin = plugins
+                .get(&id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("{id} is not installed"))?;
+            let manifest: psh_server::plugins::Manifest = serde_json::from_str(&plugin.manifest)?;
+            let mut config: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&plugin.config)?;
+            if !set.is_empty() {
+                for setting in &set {
+                    let (key, value) =
+                        psh_server::plugins::parse_setting(manifest.config.as_ref(), setting)?;
+                    if value.as_str() == Some("") {
+                        config.remove(&key);
+                    } else {
+                        config.insert(key, value);
+                    }
+                }
+                plugins.set_config(&id, config.clone()).await?;
+            }
+            let properties = manifest
+                .config
+                .as_ref()
+                .and_then(|schema| schema.get("properties"))
+                .and_then(serde_json::Value::as_object);
+            match properties {
+                None => println!("{id} has no settings"),
+                Some(properties) => {
+                    for (key, property) in properties {
+                        let kind = property["type"].as_str().unwrap_or("value");
+                        match config.get(key) {
+                            Some(value) => println!("{key} = {value}"),
+                            None => println!("{key} ({kind}) not set"),
+                        }
+                    }
+                }
+            }
         }
         PluginCommand::Remove { id } => {
             plugins.remove(&id).await?;

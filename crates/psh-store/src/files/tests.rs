@@ -415,6 +415,56 @@ async fn new_revisions_supersede_and_restore() {
 }
 
 #[tokio::test]
+async fn pruning_keeps_the_newest_old_versions_and_the_active_one() {
+    let f = fixture().await;
+    let (link, first) = f.draft(1).await;
+    f.upload(&link, &first, &[100]).await;
+    let mut current = first.clone();
+    let mut all = vec![first];
+    for (n, size) in [(2i64, 10i64), (3, 20), (4, 30)] {
+        let next = RevisionId::generate();
+        f.store
+            .create_revision(
+                &f.volume,
+                &link,
+                &new_revision(next.clone(), current.clone(), None),
+                UnixTime(T0.0 + n),
+            )
+            .await
+            .unwrap();
+        f.upload(&link, &next, &[size]).await;
+        current = next.clone();
+        all.push(next);
+    }
+    assert_eq!(f.used_space().await, (160, 160));
+
+    // Keep one old version: the two oldest go.
+    assert_eq!(f.store.prune_revisions(Some(1), None, 10).await.unwrap(), 2);
+    let left: Vec<_> = f
+        .store
+        .revisions(&f.volume, &link)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(left, [all[3].clone(), all[2].clone()]);
+    assert_eq!(f.used_space().await, (50, 50));
+
+    // By age: the remaining old version is older than the cutoff; the
+    // active one stays whatever its age.
+    assert_eq!(
+        f.store
+            .prune_revisions(None, Some(UnixTime(T0.0 + 100)), 10)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(f.used_space().await, (30, 30));
+    assert_eq!(f.store.prune_revisions(Some(0), None, 10).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn draft_blocks_count_against_the_quota() {
     let f = fixture().await;
     let max = f.store.user(&f.user).await.unwrap().unwrap().max_space;

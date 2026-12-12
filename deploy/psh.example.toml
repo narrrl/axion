@@ -61,6 +61,12 @@ default_quota = "50 GiB"
 # stay until the user deletes them. The dashboard can override it.
 # retention = "30days"
 
+[versions]
+# Old versions of files. Unset, all are kept until the file is deleted. The
+# current version always stays; checked as often as the trash.
+# keep = 10              # at most this many old versions per file
+# retention = "90days"   # delete old versions made longer ago
+
 [backup]
 # Back up into one directory this often, as `psh backup` does: only new
 # blocks are copied, and the database snapshots of the last `keep` runs stay

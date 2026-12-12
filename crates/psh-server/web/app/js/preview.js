@@ -6,7 +6,7 @@
 import { h, trapFocus, announce } from "./dom.js";
 import { icon } from "./icons.js";
 import { kindOf, previewType, bytes } from "./format.js";
-import { previewerFor, framePlugin } from "./plugins.js";
+import { previewersFor, chooseOpenWith, framePlugin } from "./plugins.js";
 import { save, chooseDestination } from "./worker-client.js";
 import { confirmAction } from "./ui.js";
 import { openRangeMedia } from "./media.js";
@@ -270,8 +270,19 @@ export function openPreview(call, item, { items = [item], actions, saveFile } = 
     };
     const type = previewType(target.name);
     try {
-      const plugin = await previewerFor(target, target.mime || type);
+      const candidates = await previewersFor(target, target.mime || type);
+      const plugin = candidates[0] ?? null;
       signal.throwIfAborted();
+      // More than one way to show the file: let the user pick, and keep the
+      // pick for files with the same extension.
+      if (candidates.filter(Boolean).length > 1 || (candidates.length && candidates[0] === null)) {
+        const options = [...candidates.filter(Boolean), null];
+        const select = h("select", { class: "open-with", "aria-label": "Open with" },
+          options.map(option => h("option", { value: option?.id ?? "", text: option?.name ?? "Built-in preview",
+            selected: (option?.id ?? "") === (plugin?.id ?? "") })));
+        select.onchange = () => { chooseOpenWith(target, target.mime || type, select.value); show(target); };
+        extra.append(select);
+      }
       if (plugin) {
         const { blob } = await call("download", { id: target.id, lifetime: channel.port2 },
           { transfer: [channel.port2], onProgress: setProgress });

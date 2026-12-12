@@ -124,7 +124,7 @@ pub fn open(bytes: &[u8], into: Option<&Path>) -> anyhow::Result<Manifest> {
         }
         let mut data = Vec::with_capacity(entry.size().min(MAX_SIZE) as usize);
         entry.by_ref().take(MAX_SIZE).read_to_end(&mut data)?;
-        if name.ends_with(".css") {
+        if name.ends_with(".css") || name.ends_with(".wasm") {
             styles.insert(name.clone(), data.clone());
         }
         if name == MANIFEST {
@@ -151,6 +151,13 @@ pub fn open(bytes: &[u8], into: Option<&Path>) -> anyhow::Result<Manifest> {
     }
     for theme in manifest.web.iter().flat_map(|web| &web.themes) {
         check_theme(&theme.css, &styles[&theme.css])?;
+    }
+    if let Some(server) = &manifest.server {
+        let compiled = super::runtime::compile(&styles[&server.wasm])
+            .with_context(|| format!("{} in {}", server.wasm, manifest.id))?;
+        if server.every.is_some() && !compiled.ticks() {
+            bail!("[server] every is set, but the server half does not export axion_on_tick");
+        }
     }
     Ok(manifest)
 }

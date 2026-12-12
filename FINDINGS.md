@@ -550,3 +550,19 @@ Reading needs only the encryption subkeys, so `PrivateKey::from_armored`
 now leaves the primary locked until the first signature, and content keys
 try subkeys before the primary. Reload to listed files fell to about 1.1 s.
 The rest could go by keeping unlocked account keys in the sealed session.
+
+## Server plugins and the photos trash (2026-12-12)
+
+- An interpreter (wasmi) is enough for server plugins: they run on events
+  and schedules, not per request, and a fresh instance per call costs
+  little next to the network call most of them make. wasmtime would add
+  several MiB and a JIT to a server that runs on small machines.
+- Proton's trash listing (`volumes/{vid}/trash`) only covers the volume it
+  is asked for; the SDK only ever asked for My files. Apps that want a
+  photos trash must list the photos volume too
+  (`ProtonPhotosClient::enumerate_trash` in proton-drive-rs). Trashed
+  photos of Axion's hidden albums are left out of both and come from
+  `axion/v1/volumes/{vid}/trash/hidden`.
+- A plugin manifest field that an older server does not know is ignored,
+  so additions like `[[web.templates]]` do not break older servers; they
+  just do not show the new entry.

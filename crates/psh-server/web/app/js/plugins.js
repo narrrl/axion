@@ -35,25 +35,62 @@ export function setPluginOn(id, on) {
   localStorage.setItem(OFF_KEY, JSON.stringify([...off]));
 }
 
-/// The first plugin turned on that previews `item`, by extension or type.
-export async function previewerFor(item, type) {
-  const dot = item.name.lastIndexOf(".");
-  const extension = dot > 0 ? item.name.slice(dot + 1).toLowerCase() : "";
+const OPEN_WITH_KEY = "psh.plugins.openWith";
+
+function extensionOf(name) {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+function openWithChoices() {
+  try { return JSON.parse(localStorage.getItem(OPEN_WITH_KEY) ?? "{}") ?? {}; } catch { return {}; }
+}
+
+/// Every plugin turned on that previews `item`, best first. A plugin that
+/// names the file's extension comes before one that only accepts its MIME
+/// type, so a general text editor taking text/plain does not take .csv
+/// files from a table viewer. The user's "Open with" choice for the
+/// extension comes first of all.
+export async function previewersFor(item, type) {
+  const extension = extensionOf(item.name);
   const plugins = (await installedPlugins()).filter(plugin => plugin.entry && pluginOn(plugin.id));
-  // A plugin that names the file's extension wins over one that only
-  // accepts its MIME type, so a general text editor taking text/plain
-  // does not take .csv files from a table viewer.
   const tests = [
     previewer => extension && previewer.extensions?.includes(extension),
     previewer => type && previewer.mime?.includes(type),
   ];
+  const found = [];
   for (const test of tests) {
     for (const plugin of plugins) {
       const match = (plugin.previewers ?? []).find(test);
-      if (match) return { ...plugin, edits: match.edits === true };
+      if (match && !found.some(other => other.id === plugin.id)) found.push({ ...plugin, edits: match.edits === true });
     }
   }
-  return null;
+  const chosen = openWithChoices()[extension || type];
+  const index = found.findIndex(plugin => plugin.id === chosen);
+  if (index > 0) found.unshift(...found.splice(index, 1));
+  if (chosen === "") return [null, ...found];
+  return found;
+}
+
+/// The plugin that previews `item` first, or null for the built-in preview.
+export async function previewerFor(item, type) {
+  return (await previewersFor(item, type))[0] ?? null;
+}
+
+/// Remembers `pluginId` (or "" for the built-in preview) for files like
+/// `item`.
+export function chooseOpenWith(item, type, pluginId) {
+  const choices = openWithChoices();
+  choices[extensionOf(item.name) || type] = pluginId;
+  localStorage.setItem(OPEN_WITH_KEY, JSON.stringify(choices));
+}
+
+/// New-file templates of the plugins turned on: `{ name, file, extension,
+/// plugin }`.
+export async function pluginTemplates() {
+  return (await installedPlugins())
+    .filter(plugin => pluginOn(plugin.id))
+    .flatMap(plugin => (plugin.templates ?? []).map(template => ({ ...template, plugin: plugin.name })));
 }
 
 /// The app's colours, so a plugin page can match them.

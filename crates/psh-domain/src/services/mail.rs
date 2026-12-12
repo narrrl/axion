@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
+use crate::events::{Events, InstanceEvent};
 use crate::ids::{BlockId, MailId};
 use crate::model::mail::{MailMessage, MailUpdate, Mailbox, MailboxCount};
 use crate::model::{Address, Scope};
@@ -35,6 +36,7 @@ pub struct MailService {
     sealer: Arc<dyn MailSealer>,
     clock: Arc<dyn Clock>,
     max_size: usize,
+    events: Events,
 }
 
 impl MailService {
@@ -52,6 +54,7 @@ impl MailService {
             sealer,
             clock,
             max_size: DEFAULT_MAX_MAIL_SIZE,
+            events: Events::default(),
         }
     }
 
@@ -93,6 +96,12 @@ impl MailService {
             Some(user) if !user.disabled => Ok(Some((address, key))),
             _ => Ok(None),
         }
+    }
+
+    /// Report delivered messages to `events`.
+    pub fn with_events(mut self, events: Events) -> Self {
+        self.events = events;
+        self
     }
 
     /// Encrypt and store a message for `recipient`, an address on this
@@ -139,6 +148,12 @@ impl MailService {
             }
             return Err(error);
         }
+        self.events.emit(
+            message.received_at,
+            InstanceEvent::MailReceived {
+                user: address.user_id.to_string(),
+            },
+        );
         Ok(message.id)
     }
 

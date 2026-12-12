@@ -21,14 +21,35 @@ pub struct Manifest {
     pub license: String,
     #[serde(default)]
     pub permissions: Vec<String>,
-    /// The server half. Not supported yet: such packages are refused.
+    /// The server half, a WebAssembly module (see `runtime`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<serde_json::Value>,
+    pub server: Option<Server>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<Web>,
     /// JSON Schema of the operator's settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<serde_json::Value>,
+}
+
+/// The server half: a WebAssembly module the server runs on events and,
+/// with `every`, on a schedule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Server {
+    /// The module, e.g. `plugin.wasm`.
+    pub wasm: String,
+    /// How often to call `axion_on_tick`, e.g. `15m`; at least a minute.
+    /// Needs the `schedule` permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<String>,
+}
+
+impl Server {
+    /// `every` as a duration.
+    pub fn interval(&self) -> Option<std::time::Duration> {
+        self.every
+            .as_deref()
+            .and_then(|every| humantime::parse_duration(every).ok())
+    }
 }
 
 /// The web half: files under `web/`, run by the app in a sandboxed frame.
@@ -41,6 +62,21 @@ pub struct Web {
     pub previewers: Vec<Previewer>,
     #[serde(default)]
     pub themes: Vec<Theme>,
+    /// Files the user can create from the app's New menu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<Template>,
+}
+
+/// A new-file template: the app copies `file` into the folder on screen
+/// under a name the user picks, ending in `extension`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    /// What the New menu says, e.g. `Markdown note`.
+    pub name: String,
+    /// The file to copy, under `web/`.
+    pub file: String,
+    /// The new file's extension, without the dot.
+    pub extension: String,
 }
 
 /// Files the entry page can show, by MIME type or extension.
@@ -95,22 +131,40 @@ impl Manifest {
         if self.description.chars().count() > 300 {
             anyhow::bail!("description must be at most 300 characters");
         }
-        if self.server.is_some() {
-            anyhow::bail!(
-                "{} has a server half; this psh runs web plugins only",
-                self.id
-            );
+        for permission in &self.permissions {
+            if !valid_permission(permission) {
+                anyhow::bail!("unknown permission {permission:?}");
+            }
         }
-        if let Some(permission) = self.permissions.first() {
-            // Every permission is for the server half, which is not supported.
-            anyhow::bail!("unknown permission {permission:?}");
+        if let Some(server) = &self.server {
+            if !plain_path(&server.wasm) || !server.wasm.ends_with(".wasm") {
+                anyhow::bail!("[server] wasm must be a relative path to a .wasm file");
+            }
+            let schedule = self.permissions.iter().any(|p| p == "schedule");
+            match (&server.every, server.interval()) {
+                (Some(every), None) => anyhow::bail!("[server] every {every:?} is not a duration"),
+                (Some(_), Some(interval)) if interval < std::time::Duration::from_secs(60) => {
+                    anyhow::bail!("[server] every must be at least a minute")
+                }
+                (Some(_), Some(_)) if !schedule => {
+                    anyhow::bail!("[server] every needs the schedule permission")
+                }
+                (None, _) if schedule => {
+                    anyhow::bail!("the schedule permission needs [server] every")
+                }
+                _ => {}
+            }
+        } else if let Some(permission) = self.permissions.first() {
+            anyhow::bail!("permission {permission:?} needs a [server] half");
         }
-        let web = self
-            .web
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("{} has neither a server nor a web half", self.id))?;
-        if web.entry.is_none() && web.themes.is_empty() {
-            anyhow::bail!("[web] needs an entry page or a theme");
+        let Some(web) = self.web.as_ref() else {
+            if self.server.is_none() {
+                anyhow::bail!("{} has neither a server nor a web half", self.id);
+            }
+            return Ok(());
+        };
+        if web.entry.is_none() && web.themes.is_empty() && web.templates.is_empty() {
+            anyhow::bail!("[web] needs an entry page, a theme or a template");
         }
         if !web.previewers.is_empty() && web.entry.is_none() {
             anyhow::bail!("previewers need [web] entry");
@@ -119,6 +173,7 @@ impl Manifest {
             .entry
             .iter()
             .chain(web.themes.iter().map(|theme| &theme.css))
+            .chain(web.templates.iter().map(|template| &template.file))
         {
             if !web_path(path) {
                 anyhow::bail!("{path:?} must be a relative path under web/");
@@ -156,6 +211,22 @@ impl Manifest {
                 anyhow::bail!("theme names must be 1 to 40 characters");
             }
         }
+        for template in &web.templates {
+            if template.name.trim().is_empty() || template.name.chars().count() > 40 {
+                anyhow::bail!("template names must be 1 to 40 characters");
+            }
+            let extension = &template.extension;
+            if extension.is_empty()
+                || extension.len() > 16
+                || !extension
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            {
+                anyhow::bail!(
+                    "template extensions are lowercase letters and digits, without the dot"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -167,7 +238,9 @@ impl Manifest {
                 web.entry
                     .iter()
                     .chain(web.themes.iter().map(|theme| &theme.css))
+                    .chain(web.templates.iter().map(|template| &template.file))
             })
+            .chain(self.server.iter().map(|server| &server.wasm))
             .map(String::as_str)
             .collect()
     }
@@ -194,6 +267,30 @@ pub fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     };
     let version = (next()?, next()?, next()?);
     parts.next().is_none().then_some(version)
+}
+
+/// The permissions a server half may ask for: `events`, `kv`, `schedule`
+/// and `http:<host>` for one host name (no port, no wildcard).
+pub fn valid_permission(permission: &str) -> bool {
+    match permission {
+        "events" | "kv" | "schedule" => true,
+        other => other.strip_prefix("http:").is_some_and(|host| {
+            !host.is_empty()
+                && host.len() <= 253
+                && !host.starts_with(['.', '-'])
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+        }),
+    }
+}
+
+/// A plain relative path: no `..`, no empty parts.
+fn plain_path(path: &str) -> bool {
+    path.len() <= 200
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'))
 }
 
 /// A plain relative path inside `web/`: no `..`, no empty parts.
@@ -238,16 +335,73 @@ edits = true
             ("web/index.html", "../index.html", "relative path"),
             ("web/index.html", "web/../../etc", "relative path"),
             ("[\"md\"]", "[\".md\"]", "extensions"),
-            ("api = 1", "api = 1\npermissions = [\"kv\"]", "permission"),
+            (
+                "api = 1",
+                "api = 1\npermissions = [\"kv\"]",
+                "needs a [server]",
+            ),
+            (
+                "api = 1",
+                "api = 1\npermissions = [\"mail\"]",
+                "unknown permission",
+            ),
+            (
+                "api = 1",
+                "api = 1\npermissions = [\"http:*.sh\"]",
+                "unknown permission",
+            ),
             (
                 "[web]",
-                "[server]\nwasm = \"plugin.wasm\"\n[web]",
-                "server half",
+                "[server]\nwasm = \"../plugin.wasm\"\n[web]",
+                "relative path",
+            ),
+            (
+                "[web]",
+                "[server]\nwasm = \"plugin.wasm\"\nevery = \"10s\"\n[web]",
+                "at least a minute",
+            ),
+            (
+                "[web]",
+                "[server]\nwasm = \"plugin.wasm\"\nevery = \"1h\"\n[web]",
+                "schedule permission",
             ),
         ] {
             let text = MARKDOWN.replacen(from, to, 1);
             let message = Manifest::parse(&text).unwrap_err().to_string();
             assert!(message.contains(error), "{to}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_server_plugin_parses() {
+        let manifest = Manifest::parse(
+            "id = \"notify\"\nversion = \"1.0.0\"\napi = 1\nname = \"N\"\n\
+             permissions = [\"events\", \"kv\", \"schedule\", \"http:ntfy.sh\"]\n\
+             [server]\nwasm = \"plugin.wasm\"\nevery = \"15m\"\n",
+        )
+        .unwrap();
+        let server = manifest.server.as_ref().unwrap();
+        assert_eq!(server.interval(), Some(std::time::Duration::from_secs(900)));
+        assert_eq!(manifest.referenced_files(), ["plugin.wasm"]);
+    }
+
+    #[test]
+    fn templates_parse_and_are_checked() {
+        let base = "id = \"notes\"\nversion = \"1.0.0\"\napi = 1\nname = \"N\"\n";
+        let manifest = Manifest::parse(&format!(
+            "{base}[[web.templates]]\nname = \"Note\"\nfile = \"web/note.md\"\nextension = \"md\"\n"
+        ))
+        .unwrap();
+        assert_eq!(manifest.referenced_files(), ["web/note.md"]);
+        for bad in [
+            "name = \"Note\"\nfile = \"../note.md\"\nextension = \"md\"",
+            "name = \"Note\"\nfile = \"web/note.md\"\nextension = \".md\"",
+            "name = \"\"\nfile = \"web/note.md\"\nextension = \"md\"",
+        ] {
+            assert!(
+                Manifest::parse(&format!("{base}[[web.templates]]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
         }
     }
 

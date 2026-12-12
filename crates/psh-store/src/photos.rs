@@ -488,6 +488,25 @@ impl PhotoStore for SqlStore {
         tx.commit().await.map_err(db_error)
     }
 
+    async fn set_capture_time(
+        &self,
+        volume: &VolumeId,
+        photo: &LinkId,
+        capture_time: UnixTime,
+        now: UnixTime,
+    ) -> Result<()> {
+        let mut tx = self.write_volumes(&[volume]).await?;
+        active_photo(&mut tx, volume, photo).await?;
+        query("UPDATE photos SET capture_time = ? WHERE link_id = ?")
+            .bind(capture_time.0)
+            .bind(photo.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        record_event(&mut tx, volume, EventType::UpdateMetadata, photo, now).await?;
+        tx.commit().await.map_err(db_error)
+    }
+
     async fn remove_tags(
         &self,
         volume: &VolumeId,

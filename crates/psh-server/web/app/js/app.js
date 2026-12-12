@@ -11,7 +11,7 @@ import { Explorer } from "./explorer.js";
 import { renderShared } from "./shared.js";
 import { Photos } from "./photos.js";
 import { renderComputers } from "./computers.js";
-import { applyPluginTheme, chosenTheme } from "./plugins.js";
+import { applyPluginTheme, chosenTheme, pluginTemplates } from "./plugins.js";
 import { renderSettings, initial, THEMES, currentTheme, setTheme } from "./settings.js";
 
 class App {
@@ -23,6 +23,8 @@ class App {
     this.route = { name: "files" };
     this.instanceName = "Axion";
     this.trashRetentionDays = null;
+    // New-file templates from plugins, for the New menu.
+    this.templates = [];
     this.call = (...args) => this.client.call(...args);
     this.explorer = new Explorer(this);
     this.photos = new Photos(this);
@@ -365,6 +367,7 @@ class App {
     const inFiles = this.route.name === "files" || this.inFolder();
     return [
       { label: "New folder", icon: "folder-plus", hint: "⇧N", run: () => this.createFolder(), disabled: !inFiles },
+      ...this.templates.map(template => ({ label: `New ${template.name}`, icon: "file", run: () => this.createFromTemplate(template), disabled: !inFiles })),
       "-",
       { label: "Upload files", icon: "upload", hint: "U", run: () => this.pickFiles() },
       { label: "Upload folder", icon: "folder-up", run: () => this.pickFolder() },
@@ -508,6 +511,26 @@ class App {
         await this.explorer.call("mkdir", { name });
         toast(`Folder “${name}” created.`, { kind: "success" });
         await this.explorer.refresh();
+      },
+    });
+  }
+
+  /// Copies a plugin's template into the folder on screen under a name
+  /// the user picks, then opens it.
+  async createFromTemplate(template) {
+    if (!this.inFolder()) await this.navigate("#/files");
+    await promptName({
+      title: `New ${template.name}`, value: `Untitled.${template.extension}`, submit: "Create",
+      action: async input => {
+        const name = input.toLowerCase().endsWith(`.${template.extension}`) ? input : `${input}.${template.extension}`;
+        if (this.explorer.listing?.items.some(item => item.name === name)) throw new Error(`“${name}” already exists here.`);
+        const response = await fetch(template.file, { credentials: "omit" });
+        if (!response.ok) throw new Error(`${template.plugin} could not provide its template.`);
+        const file = new File([await response.blob()], name, { type: response.headers.get("content-type") ?? "" });
+        await this.explorer.call("upload", { file, folder: this.explorer.listing.id, name });
+        await this.explorer.refresh();
+        const item = this.explorer.listing?.items.find(candidate => candidate.name === name);
+        if (item) this.explorer.open(item);
       },
     });
   }
@@ -759,6 +782,7 @@ class App {
     }
     this.loadInstance();
     applyPluginTheme(chosenTheme());
+    pluginTemplates().then(templates => { this.templates = templates; });
     const signingUp = Boolean(this.inviteToken) || location.pathname === "/signup";
     const sealed = !signingUp && sessionStorage.getItem(SESSION_KEY);
     const kept = !signingUp && keptSession();

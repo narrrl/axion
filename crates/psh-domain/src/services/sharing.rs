@@ -15,6 +15,7 @@ use psh_srp::Moduli;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::events::{Events, InstanceEvent};
 use crate::ids::{
     AddressId, AddressKeyId, ExternalInvitationId, InvitationId, LinkId, MemberId, ShareId,
     ShareUrlId, VolumeId, url_token,
@@ -48,6 +49,7 @@ pub struct SharingService {
     links: Arc<dyn PublicLinkStore>,
     clock: Arc<dyn Clock>,
     moduli: Moduli,
+    events: Events,
 }
 
 /// `POST volumes/{id}/shares` (upstream `CreateShareRequestDto`).
@@ -167,7 +169,14 @@ impl SharingService {
             links,
             clock,
             moduli: Moduli::default(),
+            events: Events::default(),
         }
+    }
+
+    /// Report invitations and new public links to `events`.
+    pub fn with_events(mut self, events: Events) -> Self {
+        self.events = events;
+        self
     }
 
     /// Accept link passwords over these moduli instead of Proton's only.
@@ -335,6 +344,13 @@ impl SharingService {
         };
         self.sharing.create_invitation(&invitation).await?;
         tracing::info!(share = %share, invitation = %invitation.id, "user invited");
+        self.events.emit(
+            invitation.created_at,
+            InstanceEvent::ShareInvited {
+                user: ctx.user_id().to_string(),
+                invitee: invitation.invitee_email.clone(),
+            },
+        );
         Ok(invitation)
     }
 
@@ -662,6 +678,12 @@ impl SharingService {
         };
         self.links.create_share_url(&url).await?;
         tracing::info!(share = %url.share_id, url = %url.id, "public link created");
+        self.events.emit(
+            now,
+            InstanceEvent::PublicLinkCreated {
+                user: ctx.user_id().to_string(),
+            },
+        );
         Ok(url)
     }
 

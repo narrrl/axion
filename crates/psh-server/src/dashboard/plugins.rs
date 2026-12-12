@@ -142,6 +142,26 @@ pub(super) async fn set_enabled(
     }
 }
 
+pub(super) async fn set_config(
+    State(state): State<Dashboard>,
+    Path(id): Path<String>,
+    request: Result<Json<serde_json::Map<String, serde_json::Value>>, JsonRejection>,
+) -> Response {
+    let config = match body(request) {
+        Ok(config) => config,
+        Err(rejected) => return rejected.into_response(),
+    };
+    if let Some(missing) = not_installed(&state, &id).await {
+        return missing;
+    }
+    let result = state.plugins.set_config(&id, config).await;
+    audit(&state, "plugin.config", &id, &result).await;
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, format!("{error:#}")).into_response(),
+    }
+}
+
 pub(super) async fn remove(State(state): State<Dashboard>, Path(id): Path<String>) -> Response {
     if let Some(missing) = not_installed(&state, &id).await {
         return missing;

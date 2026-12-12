@@ -124,7 +124,8 @@ pub(crate) fn routes(mut dashboard: Dashboard, mount: Mount) -> Router {
                 .delete(plugins::remove_repository),
         )
         .route("/admin/plugins/{id}", delete(plugins::remove))
-        .route("/admin/plugins/{id}/enabled", put(plugins::set_enabled));
+        .route("/admin/plugins/{id}/enabled", put(plugins::set_enabled))
+        .route("/admin/plugins/{id}/config", put(plugins::set_config));
     let monitoring = Router::new()
         .route("/admin/traffic", get(traffic))
         .route("/admin/diagnostics", get(diagnostics_snapshot));

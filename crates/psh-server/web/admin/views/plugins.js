@@ -9,6 +9,16 @@ import { api, Locked, bytes, pill, pageHeader } from "./common.js";
 const TABS = [["browse", "Browse"], ["installed", "Installed"], ["repositories", "Repositories"]];
 const POLL_MS = 400;
 
+/// What a server permission lets a plugin do, for the install dialog.
+const PERMISSIONS = permission => {
+  if (permission.startsWith("http:")) return `send requests to ${permission.slice(5)}`;
+  return {
+    events: "learn of sign-ins, new accounts, shares, quota warnings, mail and backups (no file names or contents)",
+    kv: "keep its own small values on the server",
+    schedule: "run on a schedule",
+  }[permission] ?? "";
+};
+
 export class Plugins {
   constructor(app) {
     this.app = app;
@@ -87,6 +97,7 @@ export class Plugins {
       plugin.previews.length > 6 ? h("span", { class: "tag", text: `+${plugin.previews.length - 6}` }) : null,
       ...plugin.themes.map(theme => h("span", { class: "tag", text: `Theme: ${theme}` })),
       plugin.edits ? h("span", { class: "tag", text: "Edits files" }) : null,
+      plugin.server ? h("span", { class: "tag", text: "Runs on the server" }) : null,
     ];
     const status = plugin.installed
       ? pill(plugin.enabled ? "On" : "Off", plugin.enabled ? "ok" : "")
@@ -104,6 +115,7 @@ export class Plugins {
           h("span", { class: "mono", text: `${plugin.id} ${version ?? ""}` })),
         status),
       plugin.description ? h("p", { class: "plugin-description", text: plugin.description }) : null,
+      plugin.fault ? h("p", { class: "form-error", role: "alert", text: `Turned off after failing repeatedly: ${plugin.fault}` }) : null,
       h("div", { class: "tags" }, tags),
       h("p", { class: "plugin-source muted small" },
         plugin.official ? h("span", {}, icon("shield", { size: 14 }), " Official") : h("span", { text: plugin.repository === "local file" ? "Installed from a file" : hostOf(plugin.repository) }),
@@ -133,6 +145,10 @@ export class Plugins {
         onclick: () => this.setEnabled(plugin, value === "on"),
       })));
     buttons.push(toggle);
+    if (plugin.settings?.properties) {
+      buttons.push(h("button", { type: "button", class: "btn ghost small", onclick: () => this.configure(plugin) },
+        icon("settings", { size: 16 }), h("span", { text: "Settings" })));
+    }
     buttons.push(h("button", { type: "button", class: "btn ghost small icon-only", "aria-label": `Remove ${plugin.name}`, title: "Remove",
       onclick: () => this.remove(plugin) }, icon("trash", { size: 16 })));
     return buttons;
@@ -142,6 +158,11 @@ export class Plugins {
     const permissions = plugin.permissions.length
       ? h("ul", { class: "permission-list" }, ...plugin.permissions.map(permission => h("li", {}, h("code", { text: permission }))))
       : h("p", { text: "It asks for no server permissions. It runs only in the browser, in a sandboxed frame with no network, and sees a file only when someone opens it with this plugin." });
+    if (plugin.permissions.length) {
+      permissions.querySelectorAll("li").forEach((item, index) => {
+        item.append(" ", h("span", { class: "muted small", text: PERMISSIONS(plugin.permissions[index]) }));
+      });
+    }
     const update = Boolean(plugin.installed);
     return modal({
       title: update ? `Update ${plugin.name}?` : `Install ${plugin.name}?`,
@@ -217,6 +238,40 @@ export class Plugins {
       actions.hidden = !finished(job);
     }
     progress.hidden = false;
+  }
+
+  /// Edits a plugin's settings, one field per property of its schema.
+  configure(plugin) {
+    const properties = Object.entries(plugin.settings.properties);
+    const required = new Set(plugin.settings.required ?? []);
+    const current = plugin.config ?? {};
+    const inputs = properties.map(([key, property]) => {
+      const kind = property.type ?? "string";
+      const value = current[key];
+      const input = kind === "boolean"
+        ? h("input", { type: "checkbox", checked: value === true })
+        : h("input", { type: kind === "integer" || kind === "number" ? "number" : "text", value: value ?? "",
+            step: kind === "integer" ? "1" : "any", required: required.has(key), autocomplete: "off", spellcheck: false });
+      return { key, kind, input, field: field(property.title ?? key, input, property.description) };
+    });
+    return modal({
+      title: `${plugin.name} settings`,
+      description: "Saved settings reach the plugin with its next call.",
+      submit: "Save",
+      content: inputs.map(item => item.field),
+      action: async () => {
+        const config = {};
+        for (const { key, kind, input } of inputs) {
+          if (kind === "boolean") config[key] = input.checked;
+          else if (input.value === "") continue;
+          else config[key] = kind === "integer" || kind === "number" ? Number(input.value) : input.value;
+        }
+        await api("PUT", `/admin/plugins/${encodeURIComponent(plugin.id)}/config`, config);
+        toast(`${plugin.name} settings saved.`, { kind: "success" });
+        await this.load();
+        return true;
+      },
+    });
   }
 
   async setEnabled(plugin, enabled) {

@@ -160,6 +160,7 @@ server. "Shared with me" stays unavailable until M7; see `FINDINGS.md`.
 | `GET drive/photos/volumes/{vid}/albums/{lid}/children` | ✅ |
 | `POST …/albums/{lid}/add-multiple`, `…/remove-multiple` | ✅ |
 | `POST drive/photos/volumes/{vid}/links/{lid}/favorite` (own photos) | ✅ |
+| `PUT drive/photos/volumes/{vid}/links/{lid}/capture-time` (own photos; the SDK does not call it) | ✅ `CaptureTime` moves the photo in the timeline; the encrypted metadata is untouched |
 | `POST`/`DELETE drive/photos/volumes/{vid}/links/{lid}/tags` | ✅ |
 | `GET drive/photos/albums/shared-with-me` | ✅ |
 | `POST drive/recently-accessed-items`, `POST drive/photos/recently-accessed-items` | ✅ |

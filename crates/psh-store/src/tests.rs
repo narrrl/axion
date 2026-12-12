@@ -499,7 +499,36 @@ async fn plugins_and_repositories_round_trip() {
     store.put_plugin(&plugin).await.unwrap();
     assert_eq!(store.plugins().await.unwrap(), [plugin]);
 
+    store
+        .plugin_kv_put("markdown", "a", Some("1"), 2)
+        .await
+        .unwrap();
+    store
+        .plugin_kv_put("markdown", "a", Some("2"), 2)
+        .await
+        .unwrap();
+    store
+        .plugin_kv_put("markdown", "b", Some("3"), 2)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.plugin_kv_put("markdown", "c", Some("4"), 2).await,
+        Err(Error::QuotaExceeded)
+    ));
+    assert_eq!(
+        store
+            .plugin_kv_get("markdown", "a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2")
+    );
+    store.plugin_kv_put("markdown", "b", None, 2).await.unwrap();
+    assert_eq!(store.plugin_kv_get("markdown", "b").await.unwrap(), None);
+    assert_eq!(store.plugin_kv_get("other", "a").await.unwrap(), None);
+
     store.delete_plugin("markdown").await.unwrap();
+    assert_eq!(store.plugin_kv_get("markdown", "a").await.unwrap(), None);
     assert!(matches!(
         store.delete_plugin("markdown").await,
         Err(Error::NotFound(_))

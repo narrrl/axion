@@ -1,5 +1,6 @@
 //! Wiring: open storage, build services, serve.
 
+use psh_domain::events::{Events, InstanceEvent, Stamped};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -26,7 +27,7 @@ use psh_domain::services::signup::SignupService;
 use psh_domain::services::trash::TrashService;
 use psh_domain::storage_token::StorageTokens;
 use psh_domain::throttle::{Throttle, ThrottleConfig};
-use psh_domain::time::SystemClock;
+use psh_domain::time::{Clock, SystemClock};
 use psh_store::SqlStore;
 use tokio::net::TcpListener;
 
@@ -34,6 +35,8 @@ use crate::config::Config;
 
 /// Most trashed items one retention run deletes.
 const TRASH_BATCH: usize = 500;
+/// Old versions deleted per transaction batch.
+const VERSION_BATCH: u32 = 500;
 /// How long operator audit entries are kept.
 const AUDIT_RETENTION: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 
@@ -80,6 +83,10 @@ pub struct Services {
     jobs_config: crate::config::JobsConfig,
     /// The configuration, for scheduled backups.
     config: Arc<Config>,
+    /// Instance events for server plugins.
+    pub events: Events,
+    /// Where those events wait until [`spawn`] starts the plugin host.
+    plugin_events: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Stamped>>>>,
 }
 
 impl Services {
@@ -179,6 +186,13 @@ impl Services {
         );
         let shared: Arc<dyn psh_domain::ports::Store> = Arc::new(store.clone());
         let arc = Arc::new(store.clone());
+        let plugins = crate::plugins::PluginService::new(
+            arc.clone(),
+            &config.storage.data_dir,
+            &config.plugins,
+        );
+        let (sink, plugin_events) = crate::plugins::host::channel(plugins.health());
+        let events = Events::new(Arc::new(sink));
         let drive = DriveService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock));
         let files = FileService::new(
             arc.clone(),
@@ -188,20 +202,18 @@ impl Services {
             blobs.clone(),
             StorageTokens::new(storage_key),
             Arc::new(SystemClock),
-        );
+        )
+        .with_events(events.clone());
         let signup = SignupService::new(
             shared.clone(),
             Arc::new(SystemClock),
             moduli.clone(),
             config.instance.domain.clone(),
             throttle.clone(),
-        );
+        )
+        .with_events(events.clone());
         Ok(Self {
-            plugins: crate::plugins::PluginService::new(
-                arc.clone(),
-                &config.storage.data_dir,
-                &config.plugins,
-            ),
+            plugins,
             public_links: PublicLinkService::new(
                 arc.clone(),
                 arc.clone(),
@@ -222,7 +234,8 @@ impl Services {
                 arc.clone(),
                 Arc::new(SystemClock),
             )
-            .with_moduli(moduli.clone()),
+            .with_moduli(moduli.clone())
+            .with_events(events.clone()),
             trash: TrashService::new(arc.clone(), arc.clone(), arc.clone(), Arc::new(SystemClock)),
             photos: PhotoService::new(
                 arc.clone(),
@@ -249,7 +262,8 @@ impl Services {
                 Arc::new(psh_mail::PgpSealer),
                 Arc::new(SystemClock),
             )
-            .with_max_size(config.mail.max_message_size()?),
+            .with_max_size(config.mail.max_message_size()?)
+            .with_events(events.clone()),
             signup: signup.clone(),
             diagnostics: DiagnosticsService::new(arc.clone(), Arc::new(SystemClock)),
             metrics: Metrics::default(),
@@ -269,7 +283,10 @@ impl Services {
             settings: settings.clone(),
             auth: AuthService::new(shared.clone(), Arc::new(SystemClock), auth_config)
                 .with_moduli(moduli.clone())
-                .with_throttle(throttle),
+                .with_throttle(throttle)
+                .with_events(events.clone()),
+            events,
+            plugin_events: Arc::new(std::sync::Mutex::new(Some(plugin_events))),
             moduli,
             accounts: AccountService::new(shared.clone()),
             admin: AdminService::new(shared, arc, Arc::new(SystemClock)).with_signup(signup),
@@ -517,10 +534,42 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
         }
     });
 
+    let versions = services.config.versions.clone();
+    if versions.keep.is_some() || versions.retention.is_some() {
+        let files = services.files.clone();
+        let version_jobs = services.jobs.clone();
+        let mut version_stopped = stopped.clone();
+        let interval = services.jobs_config.trash_interval;
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let mut pruned = Some(0);
+                        loop {
+                            match files.prune_versions(versions.keep, versions.retention, VERSION_BATCH).await {
+                                Ok(0) => break,
+                                Ok(n) => pruned = pruned.map(|total| total + n),
+                                Err(error) => {
+                                    tracing::warn!(%error, "deleting old versions failed");
+                                    pruned = None;
+                                    break;
+                                }
+                            }
+                        }
+                        version_jobs.record("version_retention", pruned);
+                    },
+                    _ = version_stopped.changed() => break,
+                }
+            }
+        });
+    }
+
     if let Some(interval) = services.config.backup.interval {
         let config = services.config.clone();
         let store = services.store.clone();
         let backup_jobs = services.jobs.clone();
+        let backup_events = services.events.clone();
         let mut backup_stopped = stopped.clone();
         tokio::spawn(async move {
             let target = config.backup_path();
@@ -534,10 +583,12 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
                             Ok(report) => {
                                 tracing::info!(copied = report.copied, bytes = report.bytes, "scheduled backup done");
                                 backup_jobs.record("backup", Some(report.copied));
+                                backup_events.emit(SystemClock.now(), InstanceEvent::BackupFinished { bytes: report.bytes });
                             }
                             Err(error) => {
                                 tracing::warn!(error = %format!("{error:#}"), "scheduled backup failed");
                                 backup_jobs.record("backup", None);
+                                backup_events.emit(SystemClock.now(), InstanceEvent::BackupFailed { reason: format!("{error:#}") });
                             }
                         }
                     },
@@ -545,6 +596,17 @@ pub async fn spawn(services: Services, listen: SocketAddr) -> std::io::Result<Ru
                 }
             }
         });
+    }
+
+    let taken = services.plugin_events.lock().expect("plugin events").take();
+    if let Some(events) = taken {
+        tokio::spawn(crate::plugins::host::run(
+            services.plugins.clone(),
+            Arc::new(services.store.clone()),
+            services.plugins.health().clone(),
+            events,
+            stopped.clone(),
+        ));
     }
 
     let running = serve(services.router(), listener, shutdown, stopped)?;

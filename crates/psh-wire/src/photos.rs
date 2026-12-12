@@ -181,6 +181,17 @@ pub struct RelatedPhoto {
     pub content_hash: String,
 }
 
+// ---- Capture time ---------------------------------------------------------
+
+/// `PUT photos/volumes/{id}/links/{id}/capture-time` (upstream
+/// `UpdatePhotoCaptureTimeRequestDto`, `sdk/client/js/src/internal/
+/// apiService/driveTypes.ts`).
+#[derive(Debug, Deserialize)]
+pub struct CaptureTimeRequest {
+    #[serde(rename = "CaptureTime")]
+    pub capture_time: i64,
+}
+
 // ---- Tags -----------------------------------------------------------------
 
 /// `POST` and `DELETE photos/volumes/{id}/links/{id}/tags` (upstream

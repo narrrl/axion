@@ -13,7 +13,7 @@
 
 import { h, $, announce } from "./dom.js";
 import { icon } from "./icons.js";
-import { toast, errorText, promptName, confirmAction, openMenu, modal } from "./ui.js";
+import { toast, errorText, promptName, confirmAction, openMenu, modal, field } from "./ui.js";
 import { openPreview, fileIcon } from "./preview.js";
 import { dateTime } from "./format.js";
 
@@ -316,7 +316,35 @@ export class Photos {
           icon("plus"), h("span", { text: "Add to album" })),
         ...(this.inHidden ? [] : [h("button", { type: "button", class: "btn secondary", onclick: event => this.hideMenu(event.currentTarget, [target]) },
           icon("lock"), h("span", { text: "Hide" }))]),
+        h("button", { type: "button", class: "btn secondary", onclick: () => this.changeDate(target) },
+          icon("clock"), h("span", { text: "Change date" })),
       ],
+    });
+  }
+
+  /// Moves a photo to another place in the timeline. Only the date the
+  /// server sorts by changes; the photo's own metadata stays as taken.
+  changeDate(item) {
+    const pad = n => String(n).padStart(2, "0");
+    const at = new Date((item.captured || item.modified || 0) * 1000);
+    const local = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    const input = h("input", { type: "datetime-local", value: local, required: true });
+    return modal({
+      title: "Change date",
+      description: "The photo moves to this date in the timeline. Its own metadata keeps the original date.",
+      submit: "Save",
+      content: [field("Taken", input)],
+      action: async () => {
+        const captured = Math.floor(new Date(input.value).getTime() / 1000);
+        if (!Number.isFinite(captured)) throw new Error("Enter a date and time.");
+        await this.call("captureTime", { id: item.id, captured });
+        for (const copy of [item, ...[this.timeline, this.current].flatMap(list => list?.items.filter(other => other.id === item.id) ?? [])]) {
+          copy.captured = captured;
+        }
+        this.timeline = null;
+        toast("Date changed.", { kind: "success" });
+        return true;
+      },
     });
   }
 

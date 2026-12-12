@@ -38,6 +38,7 @@ async fn list(State(service): State<PluginService>) -> Response {
                 entry: None,
                 previewers: Vec::new(),
                 themes: Vec::new(),
+                templates: Vec::new(),
             });
             json!({
                 "id": plugin.id,
@@ -48,6 +49,11 @@ async fn list(State(service): State<PluginService>) -> Response {
                 "previewers": web.previewers,
                 "themes": web.themes.iter().map(|theme| json!({
                     "name": theme.name, "css": format!("{base}{}", theme.css),
+                })).collect::<Vec<_>>(),
+                "templates": web.templates.iter().map(|template| json!({
+                    "name": template.name,
+                    "file": format!("{base}{}", template.file),
+                    "extension": template.extension,
                 })).collect::<Vec<_>>(),
             })
         })

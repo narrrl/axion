@@ -5,7 +5,7 @@ use psh_domain::time::UnixTime;
 use psh_domain::{Error, Result};
 use sqlx::Row;
 
-use crate::sql::query;
+use crate::sql::{query, query_scalar};
 use crate::{SqlStore, db_error, flag_of};
 
 #[async_trait]
@@ -112,6 +112,67 @@ impl PluginStore for SqlStore {
         if done.rows_affected() == 0 {
             return Err(Error::NotFound("plugin"));
         }
+        query("DELETE FROM plugin_kv WHERE plugin_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn plugin_kv_get(&self, plugin: &str, key: &str) -> Result<Option<String>> {
+        query_scalar("SELECT value FROM plugin_kv WHERE plugin_id = ? AND key = ?")
+            .bind(plugin)
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)
+    }
+
+    async fn plugin_kv_put(
+        &self,
+        plugin: &str,
+        key: &str,
+        value: Option<&str>,
+        max_keys: u32,
+    ) -> Result<()> {
+        let mut tx = self.write().await?;
+        let Some(value) = value else {
+            query("DELETE FROM plugin_kv WHERE plugin_id = ? AND key = ?")
+                .bind(plugin)
+                .bind(key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            return tx.commit().await.map_err(db_error);
+        };
+        let exists: Option<i64> =
+            query_scalar("SELECT 1 FROM plugin_kv WHERE plugin_id = ? AND key = ?")
+                .bind(plugin)
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        if exists.is_none() {
+            let count: i64 = query_scalar("SELECT COUNT(*) FROM plugin_kv WHERE plugin_id = ?")
+                .bind(plugin)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            if count >= i64::from(max_keys) {
+                return Err(Error::QuotaExceeded);
+            }
+        }
+        query(
+            "INSERT INTO plugin_kv (plugin_id, key, value) VALUES (?, ?, ?) \
+             ON CONFLICT (plugin_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(plugin)
+        .bind(key)
+        .bind(value)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
         tx.commit().await.map_err(db_error)
     }
 }
