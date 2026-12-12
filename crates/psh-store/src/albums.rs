@@ -469,6 +469,35 @@ impl AlbumStore for SqlStore {
             .await?
             .filter(|l| l.kind == LinkType::Album)
             .ok_or(Error::NotFound("album"))?;
+        // A hidden album's photos live in it, and kept their timeline
+        // entries: they go back to the timeline, or to another hidden
+        // album that holds them, as if each was taken out of this one.
+        let hidden: Option<i64> = query_scalar("SELECT hidden FROM albums WHERE link_id = ?")
+            .bind(album.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        if hidden == Some(1) && !delete_photos {
+            let photos: Vec<String> = query_scalar(
+                "SELECT album_photos.photo_id FROM album_photos \
+                 JOIN links ON links.id = album_photos.photo_id \
+                 WHERE album_photos.album_id = ? AND links.state IN (1, 2) \
+                 UNION SELECT id FROM links WHERE parent_id = ? AND state IN (1, 2)",
+            )
+            .bind(album.as_str())
+            .bind(album.as_str())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            query("DELETE FROM album_photos WHERE album_id = ?")
+                .bind(album.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            for photo in photos {
+                settle(&mut tx, volume, &LinkId::new(photo), true, now).await?;
+            }
+        }
         // Photos copied into the album live in it; deleting the album
         // would lose the active ones. The refusal names the main photos:
         // their related photos travel with them.

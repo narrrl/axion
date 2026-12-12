@@ -491,6 +491,7 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "trash" => js_json(&drive.trash(account).await?),
+                    "hiddenTrash" => js_json(&drive.hidden_trash(account).await?),
                     "timeline" => js_json(&drive.timeline(&mut account.session).await?),
                     "favorite" => {
                         drive
@@ -587,9 +588,7 @@ impl Client {
                         Ok(JsValue::NULL)
                     }
                     "albumDelete" => {
-                        drive
-                            .delete_album(&mut account.session, field(&data, "id")?)
-                            .await?;
+                        drive.delete_album(account, field(&data, "id")?).await?;
                         Ok(JsValue::NULL)
                     }
                     "albumAdd" | "albumRemove" => {

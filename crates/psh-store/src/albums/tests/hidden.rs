@@ -243,6 +243,43 @@ async fn a_photo_in_two_hidden_albums_stays_hidden_until_both_are_shown() {
 }
 
 #[tokio::test]
+async fn deleting_a_hidden_album_shows_its_photos_again() {
+    let f = fixture().await;
+    f.make_photos_volume().await;
+    let first = f.album(1).await;
+    let second = f.album(2).await;
+    let alone = f.photo_at(3, 100, None).await;
+    let shared = f.photo_at(4, 100, None).await;
+    for album in [&first, &second] {
+        f.hide(album, true).await;
+    }
+    f.add(&first, &alone, 3).await;
+    f.add(&first, &shared, 4).await;
+    f.add(&second, &shared, 5).await;
+    assert_eq!(f.timeline_len().await, 0);
+
+    f.store
+        .delete_album(&f.volume, &first, false, T2)
+        .await
+        .unwrap();
+    // Back in the timeline under its old name, or in the other hidden album.
+    let link = f.link(&alone).await;
+    assert_eq!(link.parent_id.as_ref(), Some(&f.root));
+    assert_eq!(link.name_hash, Some(hash(3)));
+    assert_eq!(f.link(&shared).await.parent_id.as_ref(), Some(&second));
+    assert_eq!(f.timeline_len().await, 1);
+    assert_eq!(f.album_list(true).await, std::slice::from_ref(&second));
+
+    // Deleting the last one shows the rest.
+    f.store
+        .delete_album(&f.volume, &second, false, T2)
+        .await
+        .unwrap();
+    assert_eq!(f.link(&shared).await.parent_id.as_ref(), Some(&f.root));
+    assert_eq!(f.timeline_len().await, 2);
+}
+
+#[tokio::test]
 async fn hidden_and_shared_exclude_each_other() {
     let f = fixture().await;
     f.make_photos_volume().await;

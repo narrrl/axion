@@ -93,6 +93,12 @@ On Axion:
 - Adding a photo to a hidden album (`add-multiple`) hides it the same way,
   and removing it (`remove-multiple`) shows it again, unless another hidden
   album holds it.
+- Deleting a hidden album (`DELETE …/albums/{lid}` without
+  `DeleteAlbumPhotos=1`) first takes its photos out of it as
+  `remove-multiple` would, so they go back to the timeline or to another
+  hidden album that holds them. Only a photo with no timeline entry, or
+  whose timeline name another photo took meanwhile, still refuses the
+  delete with `200302`.
 - **Hidden wins.** A hidden photo leaves every album that is shown, and
   cannot be added to one. Showing it again returns it to the timeline, not
   to those albums.

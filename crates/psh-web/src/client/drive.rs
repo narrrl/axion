@@ -623,33 +623,11 @@ impl Drive {
         ids: &[String],
     ) -> Result<Vec<Value>> {
         let album = self.open_album(&mut account.session, id).await?;
-        let root = self.root();
         let signer = account.primary();
-        let mac = |text: &[u8]| -> Result<String> {
-            let mut mac = Hmac::<Sha256>::new_from_slice(&album.hash_key).map_err(|_| DATA)?;
-            mac.update(text);
-            Ok(hex::encode(mac.finalize().into_bytes()))
-        };
         let mut data = Vec::with_capacity(ids.len());
         for photo in ids {
             let (entry, link) = self.entry(photo)?;
-            let name = link.name(&root.key)?;
-            let key = link.unlock(&root.key)?;
-            let xattr = field(&entry["File"]["ActiveRevision"], "XAttr")?;
-            let attributes: Value = serde_json::from_slice(&key.decrypt_armored_message(xattr)?)?;
-            let sha1 = attributes["Common"]["Digests"]["SHA1"]
-                .as_str()
-                .ok_or(Error::Message(
-                    "This photo has no content digest, so it cannot join an album.",
-                ))?
-                .to_ascii_lowercase();
-            data.push(json!({
-                "LinkID": link.id, "Hash": mac(name.as_bytes())?,
-                "Name": album.key.encrypt_and_sign(&signer.key, name.as_bytes(), true, false)?,
-                "NameSignatureEmail": signer.email,
-                "NodePassphrase": root.key.rewrap_message_to(&link.node_passphrase, &album.key)?,
-                "ContentHash": mac(sha1.as_bytes())?,
-            }));
+            data.push(self.placement(entry, &link, &album, signer)?);
         }
         let path = format!("{}/{}/add-multiple", self.albums_path(), component(id));
         let mut failed = Vec::new();
@@ -703,10 +681,158 @@ impl Drive {
         Ok(())
     }
 
-    /// Deletes album `id`; its photos stay in the timeline.
-    pub async fn delete_album(&self, session: &mut Session, id: &str) -> Result<()> {
+    /// The key that opens `link`'s name and passphrase: its parent's. A
+    /// photo that lives in an album (a hidden one, or a copy from a shared
+    /// album) has the album as parent; others the photos root.
+    fn photo_parent_key(&self, link: &Link) -> &PrivateKey {
+        link.parent
+            .as_deref()
+            .and_then(|parent| self.known_folder(parent).ok())
+            .map_or(&self.root().key, |folder| &folder.key)
+    }
+
+    /// A photo's name, passphrase and hashes for `target` (an album or the
+    /// photos root), re-encrypted from its current parent, as upstream
+    /// `preparePhotoPayload`: the shape of `add-multiple`'s `AlbumData`
+    /// and, with `OriginalHash`, of `transfer-multiple`'s `Links`.
+    fn placement(
+        &self,
+        entry: &Value,
+        link: &Link,
+        target: &Folder,
+        signer: &super::account::Address,
+    ) -> Result<Value> {
+        let parent = self.photo_parent_key(link);
+        let name = link.name(parent)?;
+        let key = link.unlock(parent)?;
+        let mac = |text: &[u8]| -> Result<String> {
+            let mut mac = Hmac::<Sha256>::new_from_slice(&target.hash_key).map_err(|_| DATA)?;
+            mac.update(text);
+            Ok(hex::encode(mac.finalize().into_bytes()))
+        };
+        let xattr = field(&entry["File"]["ActiveRevision"], "XAttr")?;
+        let attributes: Value = serde_json::from_slice(&key.decrypt_armored_message(xattr)?)?;
+        let sha1 = attributes["Common"]["Digests"]["SHA1"]
+            .as_str()
+            .ok_or(Error::Message(
+                "This photo has no content digest, so it cannot be moved or added to an album.",
+            ))?
+            .to_ascii_lowercase();
+        Ok(json!({
+            "LinkID": link.id, "Hash": mac(name.as_bytes())?,
+            "Name": target.key.encrypt_and_sign(&signer.key, name.as_bytes(), true, false)?,
+            "NameSignatureEmail": signer.email,
+            "NodePassphrase": parent.rewrap_message_to(&link.node_passphrase, &target.key)?,
+            "ContentHash": mac(sha1.as_bytes())?,
+        }))
+    }
+
+    /// Deletes album `id`; its photos stay in the library. Photos that
+    /// live only in the album (copies from a shared album) move to the
+    /// timeline first, as upstream `deleteAlbum` with `saveToTimeline`. A
+    /// hidden album's photos the server puts back itself.
+    pub async fn delete_album(&mut self, account: &mut Account, id: &str) -> Result<()> {
         let path = format!("{}/{}", self.albums_path(), component(id));
-        session.call("DELETE", &path, None).await?;
+        match account.session.call("DELETE", &path, None).await {
+            Ok(_) => return Ok(()),
+            // `200302`: the album holds photos of its own.
+            Err(error) if error.code(200302) => {}
+            Err(error) => return Err(error),
+        }
+        self.save_to_timeline(account, id).await?;
+        account.session.call("DELETE", &path, None).await?;
+        Ok(())
+    }
+
+    /// Moves the photos that live in album `id` to the timeline, each with
+    /// its related photos, through `transfer-multiple`.
+    async fn save_to_timeline(&mut self, account: &mut Account, id: &str) -> Result<()> {
+        let album = self.open_album(&mut account.session, id).await?;
+        self.opened.insert(album.id.clone(), album.clone());
+        let base = format!("{}/{}/children", self.albums_path(), component(id));
+        let mut mains: Vec<String> = Vec::new();
+        let mut path = base.clone();
+        loop {
+            let page = account.session.call("GET", &path, None).await?;
+            mains.extend(
+                array(&page, "Photos")?
+                    .iter()
+                    .filter_map(|photo| photo["LinkID"].as_str().map(str::to_owned)),
+            );
+            match page["AnchorID"].as_str() {
+                Some(anchor) if page["More"].as_bool() == Some(true) => {
+                    path = format!("{base}?AnchorID={}", component(anchor));
+                }
+                _ => break,
+            }
+        }
+        let mut entries = self.details(&mut account.session, &mains).await?;
+        let lives_here = |entry: &Value| entry["Link"]["ParentLinkID"].as_str() == Some(&album.id);
+        mains.retain(|main| entries.get(main).is_some_and(lives_here));
+        let related: Vec<String> = mains
+            .iter()
+            .filter_map(|main| entries[main]["Photo"]["RelatedPhotosLinkIDs"].as_array())
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .filter(|id| !entries.contains_key(id))
+            .collect();
+        entries.extend(self.details(&mut account.session, &related).await?);
+
+        let root = self.root().clone();
+        let signer = account.primary();
+        let mut failed = 0;
+        // A main photo and its related photos go in one request; the
+        // requests are built first, as signing borrows the account.
+        let mut requests = Vec::new();
+        for batch in mains.chunks(50) {
+            let mut links = Vec::new();
+            let mut sent = Vec::new();
+            for main in batch {
+                let mut group = vec![main.clone()];
+                group.extend(
+                    entries[main]["Photo"]["RelatedPhotosLinkIDs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| id.as_str().map(str::to_owned)),
+                );
+                for photo in group {
+                    let Some(entry) = entries.get(&photo).filter(|entry| lives_here(entry)) else {
+                        continue;
+                    };
+                    let link: Link = value(&entry["Link"])?;
+                    let Some(original) = link.name_hash.clone() else {
+                        failed += 1;
+                        continue;
+                    };
+                    let mut item = self.placement(entry, &link, &root, signer)?;
+                    item["OriginalHash"] = original.into();
+                    item.as_object_mut()
+                        .ok_or(DATA)?
+                        .remove("NameSignatureEmail");
+                    links.push(item);
+                }
+                sent.push(main.clone());
+            }
+            if !links.is_empty() {
+                let body = json!({"ParentLinkID": root.id, "Links": links,
+                    "NameSignatureEmail": signer.email, "SignatureEmail": null});
+                requests.push((body, sent));
+            }
+        }
+        let transfer = format!(
+            "/drive/photos/volumes/{}/links/transfer-multiple",
+            component(&self.volume)
+        );
+        for (body, sent) in requests {
+            let reply = account.session.call("PUT", &transfer, Some(&body)).await?;
+            failed += failures(&reply, sent.iter().map(String::as_str))?.len();
+        }
+        if failed > 0 {
+            return Err(Error::Message(
+                "Some photos that are only in this album could not be moved to the timeline, so the album was kept.",
+            ));
+        }
         Ok(())
     }
 
@@ -1003,14 +1129,23 @@ impl Drive {
     }
 
     pub async fn trash(&mut self, account: &mut Account) -> Result<Value> {
+        let base = format!("/drive/volumes/{}/trash", component(&self.volume));
+        self.trash_at(account, &base).await
+    }
+
+    /// The trashed photos of hidden albums (Axion's `hidden-albums`), which
+    /// the trash leaves out, in the trash's shape.
+    pub async fn hidden_trash(&mut self, account: &mut Account) -> Result<Value> {
+        let base = format!("/axion/v1/volumes/{}/trash/hidden", component(&self.volume));
+        self.trash_at(account, &base).await
+    }
+
+    async fn trash_at(&mut self, account: &mut Account, base: &str) -> Result<Value> {
         const PAGE: usize = 100;
         let mut ids = Vec::new();
         let mut page = 0;
         loop {
-            let path = format!(
-                "/drive/volumes/{}/trash?PageSize={PAGE}&Page={page}",
-                component(&self.volume)
-            );
+            let path = format!("{base}?PageSize={PAGE}&Page={page}");
             let list = account.session.call("GET", &path, None).await?;
             let mut total = 0;
             for group in array(&list, "Trash")? {

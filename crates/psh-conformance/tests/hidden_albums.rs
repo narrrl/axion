@@ -254,3 +254,38 @@ async fn the_trash_keeps_hidden_photos_apart() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn deleting_a_hidden_album_shows_its_photos_again() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let photos = photos_client(&instance).await;
+    let secret = upload(&photos, "secret.jpg", 1, 1_600_000_000).await;
+    let private = photos.create_album("Private").await.unwrap();
+    let outcomes = photos
+        .add_photos_to_album(&private, std::slice::from_ref(&secret))
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|(_, o)| o.is_ok()));
+    set_hidden(&instance, &private, true).await;
+    assert!(photos.enumerate_timeline().await.unwrap().is_empty());
+
+    // A plain delete, as any Proton client sends it: the photo lives in
+    // the album, yet the delete goes through and the photo is shown again.
+    photos.delete_album(&private, false).await.unwrap();
+    let fresh = photos_client(&instance).await;
+    let timeline = uids(fresh.enumerate_timeline().await.unwrap(), |i| i.uid);
+    assert_eq!(timeline, std::slice::from_ref(&secret));
+    let node = fresh.get_node(&secret).await.unwrap().unwrap();
+    assert_eq!(node.name, "secret.jpg");
+    assert_eq!(fresh.download_photo(&secret).await.unwrap(), content(1));
+    let hidden = get(
+        &instance,
+        &format!(
+            "axion/v1/photos/volumes/{}/albums/hidden",
+            private.volume_id
+        ),
+    )
+    .await;
+    assert_eq!(hidden["Albums"].as_array().map(Vec::len), Some(0));
+}

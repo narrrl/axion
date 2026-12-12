@@ -381,7 +381,13 @@ photos** picks from the library and **Remove from album** takes the
 selection out. Adding re-encrypts each photo's name and passphrase to the
 album key and hashes its name and SHA-1 digest (from the photo's extended
 attributes) with the album's hash key, as upstream `preparePhotoPayload`.
-Photos stay in the timeline; deleting an album leaves them there.
+A photo that lives in an album (a hidden one, or a copy from a shared
+album) is re-encrypted from the album's key instead of the root's.
+Photos stay in the timeline; deleting an album leaves them there. When
+the server refuses the delete with `200302` because photos live only in
+the album, the web app first moves them, with their related photos, to
+the timeline through `transfer-multiple`, as upstream `deleteAlbum` with
+`saveToTimeline`, then deletes the album.
 
 **Hidden albums** (`#/photos/hidden`, [AXION.md](AXION.md#hidden-albums)).
 
@@ -390,8 +396,17 @@ Photos stay in the timeline; deleting an album leaves them there.
   of the user's choice, or to a new one named "Hidden" when there is none.
 - The server takes hidden photos out of the timeline and every shown
   album. They appear in no other view, and in no other app.
-- The section opens only after **Show hidden albums**. It locks again when
-  the user leaves it, presses **Lock**, or the tab goes to the background.
+- The **Hidden** button opens the section. A link to it, or a return
+  after it locked, shows a lock screen with **Show hidden albums** first.
+  It locks again when the user leaves it, presses **Lock**, or the tab
+  goes to the background.
+- Deleting a hidden album shows its photos again: they go back to the
+  timeline, unless another hidden album holds them.
+- Inside a hidden album, **Add to album** offers only other hidden
+  albums: a hidden photo cannot join one that is shown.
+- **Trash** (`#/photos/hidden-trash`) lists trashed hidden photos, which
+  no other trash shows, through `axion/v1/volumes/{id}/trash/hidden`.
+  Each can be restored into its hidden album or deleted permanently.
   The worker lists it through `axion/v1/photos/volumes/{id}/albums/hidden`.
 - That lock is a privacy screen, not encryption: anyone signed in to the
   account can open the section.

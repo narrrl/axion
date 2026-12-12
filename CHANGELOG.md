@@ -17,8 +17,11 @@ the notes say so.
   Proton apps don't either. Axion apps list them through
   `axion/v1/…/albums/hidden` and `axion/v1/volumes/{vid}/trash/hidden`
   and open them by ID. Showing the album again puts the photos back into
-  the timeline. `Album.Hidden` in link details now reports the flag. The
-  database gains migration 0020.
+  the timeline, and so does deleting the album, unless another hidden
+  album holds them. In the web app the Hidden button opens the section in
+  one click, and its Trash lists trashed hidden photos to restore or
+  delete. `Album.Hidden` in link details now reports the flag.
+  The database gains migration 0020.
 - Web plugins (docs/PLUGINS.md): `psh plugin` installs signed packages from
   the official repository or added ones; the web app previews files with
   them in a sandboxed frame and offers their colour themes. Users can turn
@@ -50,6 +53,11 @@ the notes say so.
 
 ### Fixed
 
+- The web app deletes an album that holds photos of its own (copies from
+  a shared album): it moves them to the timeline first, as Proton's apps
+  do, instead of failing with `200302`.
+- The web app adds a photo that lives in an album, such as a hidden one,
+  to another album. It used to fail to decrypt the photo's name.
 - A trashed photo that lives in an album (one copied from a shared album)
   can be restored. Restoring it used to fail with "the parent is not a
   folder".

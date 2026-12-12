@@ -304,6 +304,21 @@ crypto, and keeps the timeline entry to put them back
 photo like any album-only photo; `hidden_albums.rs` downloads one through a
 fresh SDK client.
 
+Things apps need to know about hidden albums on Axion:
+
+- Hiding is all or nothing per album. One photo that cannot move (it is
+  shared, has no name hash, or its album name is taken in the album)
+  refuses the whole hide. Gallery's sync only logs that refusal, so the
+  album then reads as hidden in Gallery while the server still shows it.
+  Apps should tell the user.
+- A plain `DELETE` of a hidden album succeeds: the server first puts its
+  photos back where they belong. Before this, the delete failed with
+  `200302`, and `delete_album_saving_photos` could not recover, because
+  `transfer-multiple` refuses to move a hidden photo.
+- Nothing but `axion/v1/volumes/{vid}/trash/hidden` lists a trashed hidden
+  photo. Gallery trashes photos but has no trash view, so the web app's
+  hidden Trash is the only place to restore one.
+
 ## Performance
 
 ### Folder creation costs about 0.4 s in the client

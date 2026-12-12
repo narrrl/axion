@@ -3,7 +3,8 @@
 // clients; this view reads them through the worker's Photos drive.
 //
 // Routes: `#/photos`, `#/photos/favorites`, `#/photos/albums`,
-// `#/photos/albums/{id}`, `#/photos/hidden` and `#/photos/hidden/{id}`.
+// `#/photos/albums/{id}`, `#/photos/hidden`, `#/photos/hidden/{id}` and
+// `#/photos/hidden-trash`.
 //
 // Hidden albums (Axion's `hidden-albums`) and their photos show up nowhere
 // else, on the server too. Here they stay behind a deliberate "Show" that
@@ -14,6 +15,7 @@ import { h, $, announce } from "./dom.js";
 import { icon } from "./icons.js";
 import { toast, errorText, promptName, confirmAction, openMenu, modal } from "./ui.js";
 import { openPreview, fileIcon } from "./preview.js";
+import { dateTime } from "./format.js";
 
 const month = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
 
@@ -52,6 +54,11 @@ export class Photos {
     return this.tab === "hidden";
   }
 
+  /// The hidden section: its albums, one of them, or its trash.
+  static isHidden(tab) {
+    return tab === "hidden" || tab === "hidden-trash";
+  }
+
   /// Renders the route `parts` (what follows `#/photos/`).
   async render(parts = []) {
     // A newer render (a route change, a live refresh) wins over this one.
@@ -61,7 +68,7 @@ export class Photos {
     if (place !== this.place) this.selected.clear();
     this.place = place;
     // Leaving hidden albums locks them again.
-    if (tab !== "hidden") this.lock();
+    if (!Photos.isHidden(tab)) this.lock();
     const main = $("#main");
     const body = h("div", { class: "explorer-scroll photos-body" },
       h("div", { class: "loading-state" }, h("div", { class: "spinner" }), h("span", { text: "Loading photos…" })));
@@ -79,15 +86,23 @@ export class Photos {
         this.albumTitle = h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Album" }));
     } else if (tab === "albums") {
       tools.prepend(
-        h("button", { type: "button", class: "btn secondary", onclick: () => this.app.navigate("#/photos/hidden") }, icon("lock"), h("span", { class: "label-optional", text: "Hidden" })),
+        h("button", { type: "button", class: "btn secondary", onclick: () => { this.unlocked = true; this.app.navigate("#/photos/hidden"); } }, icon("lock"), h("span", { class: "label-optional", text: "Hidden" })),
         h("button", { type: "button", class: "btn primary", onclick: () => this.createAndOpenAlbum() }, icon("plus"), h("span", { text: "New album" })));
-    } else if (tab === "hidden") {
+    } else if (Photos.isHidden(tab)) {
+      const separator = () => h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 }));
       heading = h("nav", { class: "breadcrumbs", "aria-label": "Album path" },
         h("button", { type: "button", class: "crumb", text: "Albums", onclick: () => this.app.navigate("#/photos/albums") }),
-        h("span", { class: "crumb-separator", "aria-hidden": "true" }, icon("chevron-right", { size: 16 })),
-        h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Hidden albums" }));
+        separator(),
+        ...(tab === "hidden"
+          ? [h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Hidden albums" })]
+          : [h("button", { type: "button", class: "crumb", text: "Hidden albums", onclick: () => this.app.navigate("#/photos/hidden") }),
+            separator(),
+            h("h1", { class: "crumb current", id: "page-title", tabIndex: -1, "aria-current": "page", text: "Trash" })]));
       if (this.unlocked) {
-        tools.prepend(h("button", { type: "button", class: "btn secondary", onclick: () => { this.lock(); this.render(["hidden"]); } }, icon("lock"), h("span", { class: "label-optional", text: "Lock" })));
+        tools.prepend(h("button", { type: "button", class: "btn secondary", onclick: () => { this.lock(); this.render([tab]); } }, icon("lock"), h("span", { class: "label-optional", text: "Lock" })));
+        if (tab === "hidden") {
+          tools.prepend(h("button", { type: "button", class: "btn secondary", onclick: () => this.app.navigate("#/photos/hidden-trash") }, icon("trash"), h("span", { class: "label-optional", text: "Trash" })));
+        }
       }
     } else {
       tools.prepend(h("button", { type: "button", class: "btn primary", onclick: () => this.pickUploads() }, icon("upload"), h("span", { class: "label-optional", text: "Upload" })));
@@ -100,8 +115,12 @@ export class Photos {
     document.title = `${title} · ${this.app.instanceName}`;
     this.tab = tab;
     try {
-      if (tab === "hidden" && !this.unlocked) {
-        this.drawLocked(album);
+      if (Photos.isHidden(tab) && !this.unlocked) {
+        this.drawLocked(parts);
+      } else if (tab === "hidden-trash") {
+        const { items } = await this.call("hiddenTrash");
+        if (ticket !== this.ticket) return;
+        this.drawHiddenTrash(items);
       } else if (album) {
         const current = await this.call("album", { id: album });
         if (ticket !== this.ticket) return;
@@ -146,6 +165,8 @@ export class Photos {
       } else if (this.tab === "albums") {
         const { items } = await this.call("albums");
         if (shape(items) === shape(this.albums)) return;
+      } else if (this.tab === "hidden-trash") {
+        return;
       } else if (this.tab === "hidden") {
         if (!this.unlocked) return;
         const { items } = await this.call("albums", { hidden: true });
@@ -172,7 +193,7 @@ export class Photos {
   }
 
   tabs() {
-    const tab = (label, route, name) => h("button", { type: "button", "aria-pressed": String((this.tab === name || (name === "albums" && this.inHidden)) && !this.inAlbum), text: label,
+    const tab = (label, route, name) => h("button", { type: "button", "aria-pressed": String((this.tab === name || (name === "albums" && Photos.isHidden(this.tab))) && !this.inAlbum), text: label,
       onclick: () => this.app.navigate(route) });
     return h("div", { class: "segmented", role: "group", "aria-label": "Show" },
       tab("All photos", "#/photos", "all"), tab("Favorites", "#/photos/favorites", "favorites"), tab("Albums", "#/photos/albums", "albums"));
@@ -362,15 +383,64 @@ export class Photos {
   }
 
   /// What a locked hidden section shows: what it is, and the way in.
-  drawLocked(album) {
+  drawLocked(parts) {
     this.toolbar.className = "toolbar";
     this.toolbar.replaceChildren(this.tabs());
     this.body.replaceChildren(emptyState("lock", "Hidden albums",
       "Hidden albums and their photos show up nowhere else: not in the timeline, other albums or the trash, and not in other apps. They lock again when you leave them.",
       h("button", { type: "button", class: "btn primary", onclick: () => {
         this.unlocked = true;
-        this.render(album ? ["hidden", album] : ["hidden"]);
+        this.render(parts);
       } }, icon("eye"), h("span", { text: "Show hidden albums" }))));
+  }
+
+  /// Trashed photos of hidden albums. Nothing else lists them, so this is
+  /// where they come back or go for good.
+  drawHiddenTrash(items) {
+    this.toolbar.className = "toolbar";
+    this.toolbar.replaceChildren(this.tabs(), h("span", { class: "spacer" }),
+      h("span", { class: "muted small", text: items.length === 1 ? "1 photo" : `${items.length} photos` }));
+    if (!items.length) {
+      this.body.replaceChildren(emptyState("trash", "No hidden photos in the trash",
+        "Hidden photos deleted in other apps wait here. Restoring one puts it back into its hidden album."));
+      return;
+    }
+    const row = item => h("li", { class: "option-row" },
+      h("div", {},
+        h("strong", { text: item.name ?? "Encrypted photo" }),
+        h("div", { class: "muted small", text: item.modified ? `Deleted ${dateTime(item.modified)}` : "" })),
+      h("div", { class: "row-buttons" },
+        h("button", { type: "button", class: "btn secondary small", onclick: () => this.changeHiddenTrash("restore", item) }, icon("refresh"), h("span", { text: "Restore" })),
+        h("button", { type: "button", class: "btn secondary small danger-text", onclick: () => this.changeHiddenTrash("delete", item) }, icon("trash"), h("span", { text: "Delete permanently" }))));
+    this.body.replaceChildren(h("ul", { class: "hidden-trash", "aria-label": "Trashed hidden photos" }, ...items.map(row)));
+  }
+
+  async changeHiddenTrash(action, item) {
+    const name = item.name ?? "this photo";
+    if (action === "delete") {
+      const ok = await confirmAction({
+        title: `Delete “${name}” permanently?`,
+        message: "It is deleted for good. This cannot be undone.",
+        submit: "Delete permanently",
+        action: async () => { await this.trashCall(action, item); return true; },
+      });
+      if (!ok) return;
+    } else {
+      try {
+        await this.trashCall(action, item);
+      } catch (error) {
+        toast(errorText(error), { kind: "error" });
+        return;
+      }
+    }
+    this.hiddenAlbums = null;
+    toast(action === "restore" ? "Photo restored to its hidden album." : "Photo deleted permanently.", { kind: "success" });
+    await this.render(["hidden-trash"]);
+  }
+
+  async trashCall(action, item) {
+    const { failed } = await this.call(action, { ids: [item.id] });
+    if (failed.length) throw new Error(failed[0].error);
   }
 
   /// Album covers are photos the worker may not have listed yet.
@@ -424,14 +494,17 @@ export class Photos {
   async deleteAlbum(album) {
     const ok = await confirmAction({
       title: `Delete “${album.name ?? "this album"}”?`,
-      message: "The album goes away. Its photos stay in your library.",
+      message: album.hidden
+        ? "The album goes away. Its photos go back to the timeline, unless another hidden album holds them."
+        : "The album goes away. Its photos stay in your library.",
       submit: "Delete album",
       action: async () => { await this.call("albumDelete", { id: album.id }); return true; },
     });
     if (!ok) return;
     this.albums = null;
-    toast("Album deleted.", { kind: "success" });
     this.hiddenAlbums = null;
+    if (album.hidden) this.timeline = null;
+    toast("Album deleted.", { kind: "success" });
     const section = this.inHidden ? "hidden" : "albums";
     if (this.inAlbum) this.app.navigate(`#/photos/${section}`);
     else await this.render([section]);
@@ -453,7 +526,11 @@ export class Photos {
     this.hiddenAlbums = null;
     this.timeline = null;
     toast(hidden ? "Album hidden." : "Album shown again.", { kind: "success" });
-    if (this.inAlbum) this.app.navigate(`#/photos/${hidden ? "hidden" : "albums"}/${encodeURIComponent(album.id)}`);
+    if (this.inAlbum) {
+      // The user just hid it; following it needs no second step.
+      if (hidden) this.unlocked = true;
+      this.app.navigate(`#/photos/${hidden ? "hidden" : "albums"}/${encodeURIComponent(album.id)}`);
+    }
     else await this.render([this.inHidden ? "hidden" : "albums"]);
   }
 
@@ -479,14 +556,17 @@ export class Photos {
       await this.addTo(id, "Hidden", photos, true);
     };
     if (!hidden.length) return intoNew();
+    const here = this.inAlbum ? this.current.id : null;
     openMenu(anchor, [
-      ...hidden.map(album => ({ label: album.name ?? "Encrypted album", icon: "lock", run: () => this.addTo(album.id, album.name, photos, true) })),
+      ...hidden.filter(album => album.id !== here).map(album => ({ label: album.name ?? "Encrypted album", icon: "lock", run: () => this.addTo(album.id, album.name, photos, true) })),
       "-",
       { label: "New hidden album", icon: "plus", run: intoNew },
     ], { label: "Hide in", align: "start" });
   }
 
   async addToAlbumMenu(anchor, photos) {
+    // A hidden photo joins only hidden albums.
+    if (this.inHidden) return this.hideMenu(anchor, photos);
     let albums;
     try {
       albums = this.albums ??= (await this.call("albums")).items;
@@ -528,7 +608,8 @@ export class Photos {
       const { failed } = await this.call("albumRemove", { id: this.current.id, photos: photos.map(item => item.id) });
       this.albums = null;
       const removed = photos.length - failed.length;
-      toast(`${removed === 1 ? "1 photo" : `${removed} photos`} removed from the album.`, { kind: failed.length ? "error" : "success" });
+      const where = this.inHidden ? " Photos in no other hidden album are back in the timeline." : "";
+      toast(`${removed === 1 ? "1 photo" : `${removed} photos`} removed from the album.${where}${failed.length ? ` ${failed.length} could not be removed.` : ""}`, { kind: failed.length ? "error" : "success" });
       this.selected.clear();
       this.timeline = null;
       await this.render([this.inHidden ? "hidden" : "albums", this.current.id]);

@@ -213,7 +213,9 @@ Notes:
   lives in it. Favorites are not copied.
 - Deleting an album that holds photos of its own is `200302` with
   `Details.ChildLinkIDs` (main photos only) unless `DeleteAlbumPhotos=1`,
-  which deletes them with it.
+  which deletes them with it. A hidden album's photos are first taken out
+  of it, as `remove-multiple` would, so they go back to the timeline (or
+  another hidden album) and a plain delete succeeds.
 - `transfer-multiple` moves photos of the volume under a folder, usually
   out of an album into the timeline, with name, passphrase and hashes
   re-encrypted. Outcomes are per photo (`1001`): `2000` for a stale
