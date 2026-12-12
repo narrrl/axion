@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use psh_domain::ids::{LinkId, VolumeId};
 use psh_domain::model::drive::{
     AlbumEntry, AlbumMembership, AlbumPhoto, AlbumProperties, AlbumQuery, AlbumSort, AlbumSummary,
-    AlbumUpdate, EventType, FolderProperties, Link, LinkState, LinkType, NewAlbum, PhotoTag,
-    RelatedPhoto, VolumeType,
+    AlbumUpdate, EventType, FolderProperties, HideBlock, Link, LinkState, LinkType, NewAlbum,
+    PhotoTag, RelatedPhoto, SkippedPhoto, VolumeType,
 };
 use psh_domain::ports::AlbumStore;
 use psh_domain::time::UnixTime;
@@ -49,6 +49,42 @@ async fn active_album(tx: &mut Tx, volume: &VolumeId, album: &LinkId) -> Result<
         return Err(Error::IncompatibleState("the album is not active".into()));
     }
     Ok(link)
+}
+
+/// Whether `photo` lives in `album` itself rather than in the timeline.
+async fn lives_in(tx: &mut Tx, photo: &LinkId, album: &LinkId) -> Result<bool> {
+    let parent: Option<String> = query_scalar("SELECT parent_id FROM links WHERE id = ?")
+        .bind(photo.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(parent.as_deref() == Some(album.as_str()))
+}
+
+/// Take `photo` out of `album`, and off its cover.
+async fn leave_album(tx: &mut Tx, album: &LinkId, photo: &LinkId) -> Result<()> {
+    query("DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?")
+        .bind(album.as_str())
+        .bind(photo.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    query("UPDATE albums SET cover_link_id = NULL WHERE link_id = ? AND cover_link_id = ?")
+        .bind(album.as_str())
+        .bind(photo.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
+}
+
+/// Run a savepoint statement; SQLite and PostgreSQL spell them alike.
+async fn savepoint(tx: &mut Tx, statement: &'static str) -> Result<()> {
+    query(statement)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
 }
 
 pub(crate) async fn touch(
@@ -395,8 +431,9 @@ impl AlbumStore for SqlStore {
         volume: &VolumeId,
         album: &LinkId,
         hidden: bool,
+        skip_blocked: bool,
         now: UnixTime,
-    ) -> Result<()> {
+    ) -> Result<Vec<SkippedPhoto>> {
         let mut tx = self.write_volumes(&[volume]).await?;
         active_album(&mut tx, volume, album).await?;
         let current: i64 = query_scalar("SELECT hidden FROM albums WHERE link_id = ?")
@@ -405,7 +442,7 @@ impl AlbumStore for SqlStore {
             .await
             .map_err(db_error)?;
         if (current != 0) == hidden {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Its photos: those added to it, and those that live in it.
         let photos: Vec<String> = query_scalar(
@@ -419,20 +456,31 @@ impl AlbumStore for SqlStore {
         .fetch_all(&mut *tx)
         .await
         .map_err(db_error)?;
-        let photos: Vec<LinkId> = photos.into_iter().map(LinkId::new).collect();
+        let mut photos: Vec<LinkId> = photos.into_iter().map(LinkId::new).collect();
+        let mut skipped = Vec::new();
         if hidden {
             if is_shared(&mut tx, album).await? {
                 return Err(Error::IncompatibleState(
                     "a shared album cannot be hidden; stop sharing it first".into(),
                 ));
             }
-            for photo in &photos {
-                if is_shared(&mut tx, photo).await? {
+            let mut kept = Vec::with_capacity(photos.len());
+            for photo in photos {
+                if !is_shared(&mut tx, &photo).await? {
+                    kept.push(photo);
+                } else if skip_blocked && !lives_in(&mut tx, &photo, album).await? {
+                    leave_album(&mut tx, album, &photo).await?;
+                    skipped.push(SkippedPhoto {
+                        link_id: photo,
+                        reason: HideBlock::Shared,
+                    });
+                } else {
                     return Err(Error::IncompatibleState(
                         "a photo of the album is shared; stop sharing it first".into(),
                     ));
                 }
             }
+            photos = kept;
         }
         let mut was = Vec::with_capacity(photos.len());
         for photo in &photos {
@@ -445,7 +493,30 @@ impl AlbumStore for SqlStore {
             .await
             .map_err(db_error)?;
         for (photo, was_hidden) in photos.iter().zip(was) {
-            settle(&mut tx, volume, photo, was_hidden, now).await?;
+            if !(hidden && skip_blocked) || lives_in(&mut tx, photo, album).await? {
+                settle(&mut tx, volume, photo, was_hidden, now).await?;
+                continue;
+            }
+            // Undo a photo that cannot move, and only that photo.
+            savepoint(&mut tx, "SAVEPOINT hide_photo").await?;
+            let reason = match settle(&mut tx, volume, photo, was_hidden, now).await {
+                Ok(()) => None,
+                Err(Error::NameConflict(_)) => Some(HideBlock::NameConflict),
+                Err(Error::IncompatibleState(_)) => Some(HideBlock::NoTimelineName),
+                Err(error) => return Err(error),
+            };
+            if let Some(reason) = reason {
+                savepoint(&mut tx, "ROLLBACK TO SAVEPOINT hide_photo").await?;
+                leave_album(&mut tx, album, photo).await?;
+                skipped.push(SkippedPhoto {
+                    link_id: photo.clone(),
+                    reason,
+                });
+            }
+            savepoint(&mut tx, "RELEASE SAVEPOINT hide_photo").await?;
+        }
+        if !skipped.is_empty() {
+            touch(&mut tx, volume, album, now).await?;
         }
         // Clients that never saw a hidden album learn of it as new.
         let kind = if hidden {
@@ -454,7 +525,8 @@ impl AlbumStore for SqlStore {
             EventType::Create
         };
         record_event(&mut tx, volume, kind, album, now).await?;
-        tx.commit().await.map_err(db_error)
+        tx.commit().await.map_err(db_error)?;
+        Ok(skipped)
     }
 
     async fn delete_album(

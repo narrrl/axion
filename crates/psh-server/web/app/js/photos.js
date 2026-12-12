@@ -510,22 +510,33 @@ export class Photos {
     else await this.render([section]);
   }
 
+  /// What to tell the user when hiding left `count` photos in the timeline,
+  /// `shared` of them because they are shared.
+  static skippedText(count, shared) {
+    const photos = count === 1 ? "1 photo" : `${count} photos`;
+    const why = shared === count ? " because shared photos cannot be hidden" : "";
+    return `Album hidden. ${photos} stayed in the timeline${why}, and left the album.`;
+  }
+
   /// Hides an album, or shows it again. The server moves its photos.
   async setHidden(album, hidden) {
     const name = album.name ?? "this album";
+    let result = null;
     const ok = await confirmAction({
       title: hidden ? `Hide “${name}”?` : `Show “${name}”?`,
       message: hidden
         ? "The album and its photos leave the timeline, every other album and the trash, here and in other apps. Find them under Albums › Hidden."
         : "The album shows among your albums again, and its photos go back into the timeline.",
       submit: hidden ? "Hide album" : "Show album",
-      action: async () => { await this.call("albumHide", { id: album.id, hidden }); return true; },
+      action: async () => { result = await this.call("albumHide", { id: album.id, hidden }); return true; },
     });
     if (!ok) return;
     this.albums = null;
     this.hiddenAlbums = null;
     this.timeline = null;
-    toast(hidden ? "Album hidden." : "Album shown again.", { kind: "success" });
+    const left = result?.skipped ?? 0;
+    if (hidden && left) toast(Photos.skippedText(left, result.shared), { kind: "info", timeout: 8000 });
+    else toast(hidden ? "Album hidden." : "Album shown again.", { kind: "success" });
     if (this.inAlbum) {
       // The user just hid it; following it needs no second step.
       if (hidden) this.unlocked = true;

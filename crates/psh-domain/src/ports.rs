@@ -18,8 +18,8 @@ use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, Block, BlockUpload, Copy,
     Device, DeviceUpdate, Event, HashAvailability, Link, LinkType, Move, NewAlbum, NewBlock,
     NewDevice, NewFile, NewFolder, NewRevision, NewThumbnail, NewVolume, PhotoDuplicate, PhotoTag,
-    PhotoTransfer, Rename, Revision, Seal, SealedContent, Share, Thumbnail, TimelinePhoto,
-    TimelineQuery, TrashedLink, Volume,
+    PhotoTransfer, Rename, Revision, Seal, SealedContent, Share, SkippedPhoto, Thumbnail,
+    TimelinePhoto, TimelineQuery, TrashedLink, Volume,
 };
 use crate::model::extensions::{SearchIndex, SearchIndexWrite};
 use crate::model::mail::{MailMessage, MailUpdate, Mailbox, MailboxCount, SealedMail};
@@ -815,13 +815,20 @@ pub trait AlbumStore: Send + Sync {
     /// stays in the album. Every link whose visibility changed gets an
     /// event. An album, or a photo of it, that has a share refuses to be
     /// hidden. Setting the value it already has changes nothing.
+    ///
+    /// With `skip_blocked`, hiding does not refuse because of a photo: a
+    /// shared photo, or one that cannot move into the album, is taken out
+    /// of the album and stays in the timeline, and comes back in the
+    /// result. A shared album, or a shared photo that lives in the album
+    /// itself, still refuses. Without it the result is always empty.
     async fn set_album_hidden(
         &self,
         volume: &VolumeId,
         album: &LinkId,
         hidden: bool,
+        skip_blocked: bool,
         now: UnixTime,
-    ) -> Result<()>;
+    ) -> Result<Vec<SkippedPhoto>>;
 
     /// Rename an album, change its cover or its extended attributes. A
     /// cover must be a photo in the album.

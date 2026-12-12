@@ -25,10 +25,11 @@ use psh_wire::Ok;
 use psh_wire::auth::RefreshResponse;
 use psh_wire::envelope::Empty;
 use psh_wire::extensions::{
-    AccountProfile, AlbumHidden, CapabilitiesResponse, DeleteSearchIndexQuery, EventStreamQuery,
-    ForkSessionRequest, InstanceResponse, PutSearchIndexRequest, PutSearchIndexResponse,
-    SearchIndexInfo, SearchIndexResponse, SearchIndexesResponse, ServerResponse,
-    SignupCheckRequest, SignupCheckResponse, SignupRequest, SignupResponse, VolumeEventNotice,
+    AccountProfile, AlbumHidden, AlbumHiddenResponse, CapabilitiesResponse, DeleteSearchIndexQuery,
+    EventStreamQuery, ForkSessionRequest, InstanceResponse, PutSearchIndexRequest,
+    PutSearchIndexResponse, SearchIndexInfo, SearchIndexResponse, SearchIndexesResponse,
+    ServerResponse, SignupCheckRequest, SignupCheckResponse, SignupRequest, SignupResponse,
+    SkippedPhotoDto, VolumeEventNotice,
 };
 use psh_wire::photos::{AlbumListQuery, AlbumsResponse};
 use psh_wire::trash::{TrashQuery, TrashResponse};
@@ -195,17 +196,26 @@ async fn set_album_hidden(
     Authed(ctx): Authed,
     Path((volume, album)): Path<(String, String)>,
     WireJson(body): WireJson<AlbumHidden>,
-) -> Reply<Empty> {
-    state
+) -> Reply<AlbumHiddenResponse> {
+    let skipped = state
         .photos
         .set_album_hidden(
             &ctx,
             &VolumeId::new(volume),
             &LinkId::new(album),
             body.hidden,
+            body.skip_blocked,
         )
         .await?;
-    reply(Empty {})
+    reply(AlbumHiddenResponse {
+        skipped: skipped
+            .into_iter()
+            .map(|s| SkippedPhotoDto {
+                link_id: s.link_id.as_str().to_owned(),
+                reason: s.reason.as_str().to_owned(),
+            })
+            .collect(),
+    })
 }
 
 /// `GET axion/v1/volumes/{id}/trash/hidden`: trashed photos of hidden

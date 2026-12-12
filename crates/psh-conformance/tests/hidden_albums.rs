@@ -4,7 +4,9 @@
 //! by ID.
 
 use proton_drive_rs::proton_sdk::ids::NodeUid;
-use proton_drive_rs::{DriveEvent, PhotoUploadMetadata, ProtonDriveClient, ProtonPhotosClient};
+use proton_drive_rs::{
+    DriveEvent, MemberRole, PhotoUploadMetadata, ProtonDriveClient, ProtonPhotosClient,
+};
 use psh_conformance::Instance;
 use serde_json::{Value, json};
 
@@ -288,4 +290,49 @@ async fn deleting_a_hidden_album_shows_its_photos_again() {
     )
     .await;
     assert_eq!(hidden["Albums"].as_array().map(Vec::len), Some(0));
+}
+
+#[tokio::test]
+async fn skip_blocked_hides_what_it_can_and_names_the_rest() {
+    let instance = Instance::start().await;
+    instance.create_user("alice", PASSWORD).await;
+    let photos = photos_client(&instance).await;
+    let secret = upload(&photos, "secret.jpg", 1, 1_600_000_000).await;
+    let linked = upload(&photos, "linked.jpg", 2, 1_600_000_100).await;
+    let private = photos.create_album("Private").await.unwrap();
+    let outcomes = photos
+        .add_photos_to_album(&private, &[secret.clone(), linked.clone()])
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|(_, o)| o.is_ok()));
+    photos
+        .drive_client()
+        .create_public_link(&linked, MemberRole::Viewer, None, None)
+        .await
+        .unwrap();
+
+    let path = format!(
+        "axion/v1/photos/volumes/{}/albums/{}/hidden",
+        private.volume_id, private.link_id
+    );
+    let session = instance.sign_in("alice", PASSWORD).await.session;
+    let refused = session
+        .http()
+        .put::<_, Value>(&path, &json!({ "Hidden": true }))
+        .await;
+    assert!(refused.is_err(), "all or nothing without SkipBlocked");
+
+    let reply: Value = session
+        .http()
+        .put(&path, &json!({ "Hidden": true, "SkipBlocked": true }))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["Skipped"],
+        json!([{ "LinkID": linked.link_id.to_string(), "Reason": "shared" }])
+    );
+    let fresh = photos_client(&instance).await;
+    let timeline = uids(fresh.enumerate_timeline().await.unwrap(), |i| i.uid);
+    assert_eq!(timeline, std::slice::from_ref(&linked));
+    assert_eq!(fresh.download_photo(&secret).await.unwrap(), content(1));
 }

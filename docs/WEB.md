@@ -394,6 +394,9 @@ the timeline through `transfer-multiple`, as upstream `deleteAlbum` with
 - An album's menu has **Hide album** and **Show album**. Selected photos,
   or the open preview, have **Hide**, which adds them to a hidden album
   of the user's choice, or to a new one named "Hidden" when there is none.
+- **Hide album** sends `SkipBlocked`: shared photos, and photos that cannot
+  move, stay in the timeline and leave the album, and the toast says how
+  many.
 - The server takes hidden photos out of the timeline and every shown
   album. They appear in no other view, and in no other app.
 - The **Hidden** button opens the section. A link to it, or a return

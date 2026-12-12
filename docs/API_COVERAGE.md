@@ -392,7 +392,7 @@ same endpoints answer under the old `x/v1/` prefix for one release, with a
 | `GET axion/v1/events/stream?Volumes=…` (server-sent events) | ✅ |
 | `GET axion/v1/mail/mailboxes`, `GET axion/v1/mail/messages?Mailbox=&Page=&PageSize=` | ✅ |
 | `GET`/`PUT`/`DELETE axion/v1/mail/messages/{id}`, `GET axion/v1/mail/messages/{id}/body` | ✅ |
-| `PUT axion/v1/photos/volumes/{vid}/albums/{lid}/hidden` | ✅ `{"Hidden": bool}`; moves the album's photos in or out of the timeline in one transaction |
+| `PUT axion/v1/photos/volumes/{vid}/albums/{lid}/hidden` | ✅ `{"Hidden": bool, "SkipBlocked"?: bool}`; moves the album's photos in or out of the timeline in one transaction; `Skipped` lists photos `SkipBlocked` left in the timeline |
 | `GET axion/v1/photos/volumes/{vid}/albums/hidden?AnchorID=` | ✅ the hidden albums, in the album list's shape |
 | `GET axion/v1/volumes/{vid}/trash/hidden?Page=&PageSize=` | ✅ trashed photos of hidden albums, in the trash listing's shape |
 | LMTP on `mail.lmtp_listen` (not HTTP; for the mail transfer agent) | ✅ |
@@ -438,7 +438,9 @@ Notes:
   holding a shared photo, cannot be hidden. `hidden_albums.rs` drives this
   through the SDK: a fresh client finds the album and photo in no listing,
   downloads the photo by ID through the album's key, and sees `Delete`
-  events for both.
+  events for both. With `SkipBlocked`, a photo with a public link stays in
+  the timeline and comes back as `Skipped` with reason `shared`, while the
+  rest is hidden.
 - Mail (`x.mail`): a transfer agent delivers over LMTP; the server
   encrypts each message to the recipient address's primary key and stores
   it in the inbox. A listing carries `ID`, `AddressID`, `Mailbox` (0 inbox,

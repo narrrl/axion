@@ -310,7 +310,8 @@ Things apps need to know about hidden albums on Axion:
   shared, has no name hash, or its album name is taken in the album)
   refuses the whole hide. Gallery's sync only logs that refusal, so the
   album then reads as hidden in Gallery while the server still shows it.
-  Apps should tell the user.
+  Apps should send `"SkipBlocked": true`, which hides the rest and lists
+  the photos left in the timeline, and tell the user about them.
 - A plain `DELETE` of a hidden album succeeds: the server first puts its
   photos back where they belong. Before this, the delete failed with
   `200302`, and `delete_album_saving_photos` could not recover, because

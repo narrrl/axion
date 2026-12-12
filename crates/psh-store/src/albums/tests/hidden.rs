@@ -2,7 +2,7 @@
 //! the hidden ones leaves them out.
 
 use psh_domain::ids::{EventId, ShareId};
-use psh_domain::model::drive::{EventType, TrashedLink};
+use psh_domain::model::drive::{EventType, HideBlock, SkippedPhoto, TrashedLink};
 use psh_domain::model::sharing::{NewShare, ShareKeyPackets};
 use psh_domain::ports::AccountStore;
 
@@ -62,7 +62,7 @@ impl Fixture {
 
     async fn hide(&self, album: &LinkId, hidden: bool) {
         self.store
-            .set_album_hidden(&self.volume, album, hidden, T2)
+            .set_album_hidden(&self.volume, album, hidden, false, T2)
             .await
             .unwrap();
     }
@@ -287,7 +287,10 @@ async fn hidden_and_shared_exclude_each_other() {
     let photo = f.photo_at(3, 100, None).await;
     f.add(&album, &photo, 3).await;
     f.share_link(&photo).await.unwrap();
-    let refused = f.store.set_album_hidden(&f.volume, &album, true, T2).await;
+    let refused = f
+        .store
+        .set_album_hidden(&f.volume, &album, true, false, T2)
+        .await;
     assert!(
         matches!(refused, Err(Error::IncompatibleState(_))),
         "{refused:?}"
@@ -301,6 +304,83 @@ async fn hidden_and_shared_exclude_each_other() {
         matches!(refused, Err(Error::IncompatibleState(_))),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn skip_blocked_hides_the_rest_and_leaves_shared_photos_in_the_timeline() {
+    let f = fixture().await;
+    f.make_photos_volume().await;
+    let album = f.album(1).await;
+    let shared = f.photo_at(3, 100, None).await;
+    let plain = f.photo_at(4, 200, None).await;
+    f.add(&album, &shared, 3).await;
+    f.add(&album, &plain, 4).await;
+    f.share_link(&shared).await.unwrap();
+
+    let skipped = f
+        .store
+        .set_album_hidden(&f.volume, &album, true, true, T2)
+        .await
+        .unwrap();
+    assert_eq!(
+        skipped,
+        vec![SkippedPhoto {
+            link_id: shared.clone(),
+            reason: HideBlock::Shared,
+        }]
+    );
+    assert_eq!(f.link(&plain).await.parent_id.as_ref(), Some(&album));
+    assert_eq!(f.link(&shared).await.parent_id.as_ref(), Some(&f.root));
+    let members = f
+        .store
+        .album_photos(&f.volume, &album, &by_capture(10))
+        .await
+        .unwrap();
+    let members: Vec<LinkId> = members.0.into_iter().map(|p| p.link_id).collect();
+    assert_eq!(members, vec![plain.clone()]);
+    assert_eq!(f.album_list(true).await, vec![album]);
+}
+
+#[tokio::test]
+async fn skip_blocked_leaves_a_photo_whose_name_the_album_holds() {
+    let f = fixture().await;
+    f.make_photos_volume().await;
+    let album = f.album(1).await;
+    let first = f.photo_at(3, 100, None).await;
+    let second = f.photo_at(4, 200, None).await;
+    f.add(&album, &first, 3).await;
+    f.add(&album, &second, 4).await;
+    // A photo already living in the album holds the name `second` would
+    // take there.
+    let blocker = f.photo_at(5, 300, None).await;
+    query("UPDATE links SET parent_id = ?, name_hash = ? WHERE id = ?")
+        .bind(album.as_str())
+        .bind(entry(&second, 4).name_hash)
+        .bind(blocker.as_str())
+        .execute(&f.store.pool)
+        .await
+        .unwrap();
+
+    let skipped = f
+        .store
+        .set_album_hidden(&f.volume, &album, true, true, T2)
+        .await
+        .unwrap();
+    assert_eq!(
+        skipped,
+        vec![SkippedPhoto {
+            link_id: second.clone(),
+            reason: HideBlock::NameConflict,
+        }]
+    );
+    assert_eq!(f.link(&first).await.parent_id.as_ref(), Some(&album));
+    assert_eq!(f.link(&second).await.parent_id.as_ref(), Some(&f.root));
+    let kept: Option<i64> = query_scalar("SELECT 1 FROM timeline_entries WHERE photo_id = ?")
+        .bind(second.as_str())
+        .fetch_optional(&f.store.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, None, "the rolled-back photo keeps no timeline entry");
 }
 
 #[tokio::test]

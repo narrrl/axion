@@ -20,9 +20,33 @@ pub struct AccountProfile {
 /// already reports read-only (`sdk/client/js/src/internal/apiService/
 /// driveTypes.ts`, `AlbumDto.Hidden`).
 #[derive(Debug, Deserialize, Serialize)]
+///
+/// `SkipBlocked` (Axion, optional): hide even when some photos cannot be
+/// hidden. Those are taken out of the album, stay in the timeline, and are
+/// listed in the reply's `Skipped`. Without it, one such photo refuses the
+/// whole request.
 pub struct AlbumHidden {
     #[serde(rename = "Hidden")]
     pub hidden: bool,
+    #[serde(rename = "SkipBlocked", default)]
+    pub skip_blocked: bool,
+}
+
+/// Reply to [`AlbumHidden`]: the photos hiding left in the timeline.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AlbumHiddenResponse {
+    #[serde(rename = "Skipped")]
+    pub skipped: Vec<SkippedPhotoDto>,
+}
+
+/// One photo hiding skipped. `Reason` is `shared`, `name-conflict` or
+/// `no-timeline-name`.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SkippedPhotoDto {
+    #[serde(rename = "LinkID")]
+    pub link_id: String,
+    #[serde(rename = "Reason")]
+    pub reason: String,
 }
 
 /// `GET axion/v1/capabilities`

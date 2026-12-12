@@ -16,7 +16,8 @@ use crate::ids::{LinkId, VolumeId};
 use crate::model::Scope;
 use crate::model::drive::{
     AlbumEntry, AlbumPhoto, AlbumQuery, AlbumSummary, AlbumUpdate, NewAlbum, PhotoAttributes,
-    PhotoDuplicate, PhotoTag, PhotoTransfer, TimelinePhoto, TimelineQuery, Volume, VolumeType,
+    PhotoDuplicate, PhotoTag, PhotoTransfer, SkippedPhoto, TimelinePhoto, TimelineQuery, Volume,
+    VolumeType,
 };
 use crate::ports::{AlbumStore, DriveStore, PhotoStore, SharingStore};
 use crate::services::access::VolumeAccess;
@@ -221,21 +222,24 @@ impl PhotoService {
     /// `PUT axion/v1/photos/volumes/{id}/albums/{id}/hidden`: hide an album
     /// of the caller's own volume, or show it again. Its photos move with
     /// it (see [`AlbumStore::set_album_hidden`]). A shared album, or one
-    /// with a shared photo, cannot be hidden.
+    /// with a shared photo, cannot be hidden, unless `skip_blocked` asks to
+    /// leave such photos in the timeline; those come back in the result.
     pub async fn set_album_hidden(
         &self,
         ctx: &AuthContext,
         volume: &VolumeId,
         album: &LinkId,
         hidden: bool,
-    ) -> Result<()> {
+        skip_blocked: bool,
+    ) -> Result<Vec<SkippedPhoto>> {
         ctx.require(Scope::Full)?;
         let volume = self.writable_photos_volume(ctx, volume).await?;
-        self.albums
-            .set_album_hidden(&volume.id, album, hidden, self.clock.now())
+        let skipped = self
+            .albums
+            .set_album_hidden(&volume.id, album, hidden, skip_blocked, self.clock.now())
             .await?;
-        tracing::info!(hidden, "album visibility changed");
-        Ok(())
+        tracing::info!(hidden, skipped = skipped.len(), "album visibility changed");
+        Ok(skipped)
     }
 
     async fn album_page(

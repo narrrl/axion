@@ -90,6 +90,15 @@ On Axion:
   its album entry already holds (encrypted to the album key by
   `add-multiple`). Nothing is re-encrypted on the server. The photo's
   timeline entry is kept, so `{"Hidden": false}` puts it back exactly.
+- Without more, hiding is all or nothing: one shared photo, or one that
+  cannot move (another photo in the album holds its name, or it has no
+  name hash in the timeline), refuses the whole request. With
+  `{"Hidden": true, "SkipBlocked": true}` the album is hidden anyway: such
+  photos are taken out of the album, stay in the timeline, and come back
+  in the reply as `{"Skipped": [{"LinkID", "Reason"}]}`, `Reason` being
+  `shared`, `name-conflict` or `no-timeline-name`. Apps should send it and
+  tell the user what stayed visible. A shared album, or a shared photo
+  that lives in the album itself, still refuses.
 - Adding a photo to a hidden album (`add-multiple`) hides it the same way,
   and removing it (`remove-multiple`) shows it again, unless another hidden
   album holds it.

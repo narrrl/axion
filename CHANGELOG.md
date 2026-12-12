@@ -21,6 +21,9 @@ the notes say so.
   album holds them. In the web app the Hidden button opens the section in
   one click, and its Trash lists trashed hidden photos to restore or
   delete. `Album.Hidden` in link details now reports the flag.
+  `"SkipBlocked": true` hides an album even when some of its photos are
+  shared or cannot move: those stay in the timeline, leave the album, and
+  are listed in the reply. The web app sends it and says how many stayed.
   The database gains migration 0020.
 - Web plugins (docs/PLUGINS.md): `psh plugin` installs signed packages from
   the official repository or added ones; the web app previews files with

@@ -251,6 +251,36 @@ pub struct AlbumPhoto {
     pub child_of_album: bool,
 }
 
+/// Why hiding an album left one of its photos in the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HideBlock {
+    /// The photo has a share or a public link.
+    Shared,
+    /// Another photo already in the hidden album has its name.
+    NameConflict,
+    /// The photo has no name hash in the timeline, so it could not come back.
+    NoTimelineName,
+}
+
+impl HideBlock {
+    /// The reason as the wire spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::NameConflict => "name-conflict",
+            Self::NoTimelineName => "no-timeline-name",
+        }
+    }
+}
+
+/// A photo that hiding an album skipped. It was taken out of the album and
+/// stays in the timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedPhoto {
+    pub link_id: LinkId,
+    pub reason: HideBlock,
+}
+
 #[derive(Debug, Clone)]
 pub struct FileProperties {
     pub media_type: String,

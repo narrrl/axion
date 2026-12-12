@@ -669,16 +669,27 @@ impl Drive {
         session: &mut Session,
         id: &str,
         hidden: bool,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         let path = format!(
             "/axion/v1/photos/volumes/{}/albums/{}/hidden",
             component(&self.volume),
             component(id)
         );
-        session
-            .call("PUT", &path, Some(&json!({"Hidden": hidden})))
+        // Photos that cannot be hidden stay in the timeline rather than
+        // keeping the whole album visible; the reply counts them.
+        let reply = session
+            .call(
+                "PUT",
+                &path,
+                Some(&json!({"Hidden": hidden, "SkipBlocked": true})),
+            )
             .await?;
-        Ok(())
+        let skipped = reply["Skipped"].as_array().map_or(&[][..], Vec::as_slice);
+        let shared = skipped
+            .iter()
+            .filter(|s| s["Reason"].as_str() == Some("shared"))
+            .count();
+        Ok(json!({"skipped": skipped.len(), "shared": shared}))
     }
 
     /// The key that opens `link`'s name and passphrase: its parent's. A
