@@ -39,6 +39,7 @@ async fn list(State(service): State<PluginService>) -> Response {
                 previewers: Vec::new(),
                 themes: Vec::new(),
                 templates: Vec::new(),
+                options: Vec::new(),
             });
             json!({
                 "id": plugin.id,
@@ -55,6 +56,7 @@ async fn list(State(service): State<PluginService>) -> Response {
                     "file": format!("{base}{}", template.file),
                     "extension": template.extension,
                 })).collect::<Vec<_>>(),
+                "options": web.options,
             })
         })
         .collect();

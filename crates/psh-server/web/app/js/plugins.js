@@ -93,6 +93,37 @@ export async function pluginTemplates() {
     .flatMap(plugin => (plugin.templates ?? []).map(template => ({ ...template, plugin: plugin.name })));
 }
 
+// ---- Options -------------------------------------------------------------
+
+const OPTIONS_KEY = "psh.plugins.options";
+
+function storedOptions() {
+  try { return JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? "{}") ?? {}; } catch { return {}; }
+}
+
+/// The value of each of `plugin`'s options: the user's choice if it is
+/// still one the plugin offers, else the plugin's default, else off or the
+/// first choice.
+export function pluginOptions(plugin) {
+  const stored = storedOptions()[plugin.id] ?? {};
+  const values = {};
+  for (const option of plugin.options ?? []) {
+    const choices = option.choices ?? [];
+    const valid = value => choices.length ? choices.includes(value) : typeof value === "boolean";
+    values[option.key] = [stored[option.key], option.default].find(valid) ?? (choices.length ? choices[0] : false);
+  }
+  return values;
+}
+
+/// Keeps the user's choice for one of `plugin`'s options. Open plugin
+/// pages hear of it through the "options-changed" event.
+export function setPluginOption(plugin, key, value) {
+  const stored = storedOptions();
+  stored[plugin.id] = { ...(stored[plugin.id] ?? {}), [key]: value };
+  localStorage.setItem(OPTIONS_KEY, JSON.stringify(stored));
+  dispatchEvent(new CustomEvent("psh-plugin-options", { detail: plugin.id }));
+}
+
 /// The app's colours, so a plugin page can match them.
 function theme() {
   const style = getComputedStyle(document.documentElement);
@@ -173,7 +204,7 @@ export function framePlugin(plugin, file, blob, container, signal, host = {}) {
         // away and back does not get it again.
         sent = true;
         const data = await blob.arrayBuffer();
-        post({ type: "open", file: { name: file.name, type: file.type, size: blob.size }, data, theme: theme(), editable }, [data]);
+        post({ type: "open", file: { name: file.name, type: file.type, size: blob.size }, data, theme: theme(), editable, options: pluginOptions(plugin) }, [data]);
         finish();
       } else if (message.type === "error") {
         finish(new Error(String(message.message ?? `${plugin.name} could not show this file.`)));
@@ -195,6 +226,12 @@ export function framePlugin(plugin, file, blob, container, signal, host = {}) {
       if (link && !link.sheet) link.addEventListener("load", send, { once: true });
       else send();
     };
+    // Settings is another view, but a second tab may change an option.
+    const reoption = id => { if (sent && id === plugin.id) post({ type: "options", options: pluginOptions(plugin) }); };
+    const onOptions = event => reoption(event.detail);
+    const onStorage = event => { if (event.key === OPTIONS_KEY) reoption(plugin.id); };
+    addEventListener("psh-plugin-options", onOptions);
+    addEventListener("storage", onStorage);
     const observer = new MutationObserver(retheme);
     observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
     observer.observe(document.head, { childList: true });
@@ -204,6 +241,8 @@ export function framePlugin(plugin, file, blob, container, signal, host = {}) {
       removeEventListener("message", onMessage);
       observer.disconnect();
       dark.removeEventListener("change", retheme);
+      removeEventListener("psh-plugin-options", onOptions);
+      removeEventListener("storage", onStorage);
     }, { once: true });
     container.append(frame);
   });

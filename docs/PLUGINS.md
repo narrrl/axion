@@ -62,6 +62,15 @@ css = "web/nord.css"
 name = "Markdown note"
 file = "web/note.md"
 extension = "md"
+[[web.options]]              # a choice each user makes in Settings
+key = "wrap"
+label = "Wrap long lines"
+default = true               # no `choices`: an on/off switch
+[[web.options]]
+key = "fontSize"
+label = "Text size"
+choices = ["Small", "Medium", "Large"]
+default = "Medium"
 
 [config]                     # JSON Schema of the operator's settings
 type = "object"
@@ -249,10 +258,13 @@ Rules:
   `sdk/axion-plugin.js` wraps it):
   1. page → app: `{axion: 1, type: "ready"}`
   2. app → page, once: `{axion: 1, type: "open", file: {name, type,
-     size}, data: ArrayBuffer, theme: {scheme, tokens}}`
+     size}, data: ArrayBuffer, theme: {scheme, tokens}, options}`.
+     `options` maps each `[[web.options]]` key to its value: the user's
+     pick, else the default, else `false` or the first choice.
   3. page → app, optional: `{axion: 1, type: "error", message}`
   4. app → page, when the user switches light and dark or picks another
-     theme: `{axion: 1, type: "theme", theme}`
+     theme: `{axion: 1, type: "theme", theme}`; when the user changes an
+     option: `{axion: 1, type: "options", options}`
 
   Editing, for a previewer with `edits = true`. The app sets `editable:
   true` in `open` only where the user may change the file:
@@ -277,8 +289,10 @@ Rules:
   into the folder on screen under the name the user picks, encrypted like
   any upload, and opens it). When more than one plugin, or a plugin and
   the built-in preview, can show a file, the preview offers **Open with**;
-  the choice is kept per extension in the browser. Planned: a settings
-  panel.
+  the choice is kept per extension in the browser. `options` (at most
+  16, each an on/off switch or up to 12 choices) appear in Settings under
+  the plugin while it is on; the app draws them, so a plugin needs no
+  settings page of its own.
 - The operator enables a plugin for the instance; each user can turn a
   web plugin off and pick a plugin theme in Settings (kept in the
   browser's local storage).

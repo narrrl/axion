@@ -12,7 +12,8 @@ function writePlugin(dir) {
   fs.mkdirSync(path.join(dir, "viewer/web"), { recursive: true });
   fs.writeFileSync(path.join(dir, "viewer/axion-plugin.toml"), [
     'id = "upper-viewer"', 'version = "1.0.0"', "api = 1", 'name = "Upper viewer"',
-    "[web]", 'entry = "web/index.html"', "[[web.previewers]]", 'extensions = ["note"]', "edits = true", "",
+    "[web]", 'entry = "web/index.html"', "[[web.previewers]]", 'extensions = ["note"]', "edits = true",
+    "[[web.options]]", 'key = "shout"', 'label = "Shout"', "default = true", "",
   ].join("\n"));
   fs.writeFileSync(path.join(dir, "viewer/web/index.html"),
     '<!doctype html><meta charset="utf-8"><p id="out">waiting</p><button id="edit" hidden>Edit</button>' +
@@ -30,7 +31,7 @@ function writePlugin(dir) {
         let storage = "open";
         try { localStorage.length; } catch { storage = "blocked"; }
         document.getElementById("out").textContent =
-          [message.file.name, text.toUpperCase(), self.origin, storage].join(" | ");
+          [message.file.name, message.options?.shout === false ? text : text.toUpperCase(), self.origin, storage].join(" | ");
         document.getElementById("edit").hidden = !message.editable;
       } else if (message?.type === "save-request") {
         post({ type: "save", data: new TextEncoder().encode(edited).buffer });
@@ -97,7 +98,15 @@ test("Web plugins install from a signed repository and preview files in Chromium
   await page.locator('.nav-item[data-route="settings"]').click();
   await page.getByRole("combobox", { name: "Colours" }).selectOption({ label: "Green (Green)" });
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--primary").trim() === "rgb(0, 128, 0)");
-  await page.getByRole("group", { name: "Upper viewer" }).getByRole("button", { name: "Off" }).click();
+  // The viewer's own option: the page gets the user's pick with the file.
+  await page.getByRole("group", { name: "Upper viewer: Shout" }).getByRole("button", { name: "Off" }).click();
+  await page.locator('.nav-item[data-route="files"]').click();
+  await row.dblclick();
+  await frame.locator("#out").getByText("hello.note | edited: secret words | null | blocked").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.preview").waitFor({ state: "detached" });
+  await page.locator('.nav-item[data-route="settings"]').click();
+  await page.getByRole("group", { name: "Upper viewer", exact: true }).getByRole("button", { name: "Off" }).click();
   await page.locator('.nav-item[data-route="files"]').click();
   await row.dblclick();
   await page.getByText("No preview for this kind of file.").waitFor();

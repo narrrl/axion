@@ -372,6 +372,8 @@ html:has(dialog.preview[open]) { overscroll-behavior-x: none; }
 .setting:first-of-type { border-top: 0; padding-top: 0; }
 .setting-text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .setting-text strong { font-weight: var(--weight-semibold); }
+.setting-option { padding-inline-start: var(--space-6); }
+.setting-option .setting-text strong { font-weight: var(--weight-medium, 500); }
 .setting-text span { color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .profile-card { display: flex; align-items: center; gap: var(--space-4); }
 .profile-card div { display: grid; min-width: 0; }

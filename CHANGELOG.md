@@ -37,6 +37,10 @@ the notes say so.
 - Web plugins can offer new-file templates (`[[web.templates]]`), listed
   in the New menu. When several plugins can show a file, the preview
   offers **Open with** and remembers the choice per extension.
+- Web plugin options (`[[web.options]]`): on/off switches and choices
+  each user sets in Settings → Plugins. The app keeps them in the browser
+  and hands them to the plugin's page with the file, and again when they
+  change.
 - Plugin settings: `psh plugin config <id> [--set key=value]`, the
   dashboard's **Settings** button and `PUT /admin/plugins/{id}/config`
   check them against the manifest's `[config]` schema.

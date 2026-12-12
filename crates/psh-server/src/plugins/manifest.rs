@@ -65,6 +65,38 @@ pub struct Web {
     /// Files the user can create from the app's New menu.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<Template>,
+    /// Choices each user makes in Settings, handed to the entry page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<UserOption>,
+}
+
+/// A setting the user picks in the app's Settings, under the plugin. The
+/// app keeps the choice in the browser and hands every value to the entry
+/// page with the file. Without `choices` it is an on/off switch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserOption {
+    /// The name the page reads the value under, e.g. `fontSize`.
+    pub key: String,
+    /// What Settings says, e.g. `Text size`.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// The values to pick from; none for an on/off switch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// The value before the user picks one: `true` or `false` for a
+    /// switch, one of `choices` otherwise. Unset means off, or the first
+    /// choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<OptionValue>,
+}
+
+/// A user option's value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OptionValue {
+    Switch(bool),
+    Choice(String),
 }
 
 /// A new-file template: the app copies `file` into the folder on screen
@@ -227,6 +259,7 @@ impl Manifest {
                 );
             }
         }
+        check_options(web)?;
         Ok(())
     }
 
@@ -294,6 +327,64 @@ fn plain_path(path: &str) -> bool {
 }
 
 /// A plain relative path inside `web/`: no `..`, no empty parts.
+/// The most options one plugin may show, and choices one option may offer.
+const MAX_OPTIONS: usize = 16;
+const MAX_CHOICES: usize = 12;
+
+fn check_options(web: &Web) -> anyhow::Result<()> {
+    if web.options.is_empty() {
+        return Ok(());
+    }
+    if web.entry.is_none() {
+        anyhow::bail!("options need [web] entry, the page they are handed to");
+    }
+    if web.options.len() > MAX_OPTIONS {
+        anyhow::bail!("a plugin may have at most {MAX_OPTIONS} options");
+    }
+    let label = |text: &str| !text.trim().is_empty() && text.chars().count() <= 40;
+    for (index, option) in web.options.iter().enumerate() {
+        let key = &option.key;
+        if key.is_empty()
+            || key.len() > 32
+            || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            anyhow::bail!("option keys are 1 to 32 letters, digits or underscores");
+        }
+        if web.options[..index].iter().any(|other| &other.key == key) {
+            anyhow::bail!("option {key} is listed twice");
+        }
+        if !label(&option.label) {
+            anyhow::bail!("option labels must be 1 to 40 characters");
+        }
+        if option
+            .help
+            .as_ref()
+            .is_some_and(|help| help.chars().count() > 200)
+        {
+            anyhow::bail!("option help must be at most 200 characters");
+        }
+        if option.choices.len() > MAX_CHOICES {
+            anyhow::bail!("an option may offer at most {MAX_CHOICES} choices");
+        }
+        for (at, choice) in option.choices.iter().enumerate() {
+            if !label(choice) {
+                anyhow::bail!("option choices must be 1 to 40 characters");
+            }
+            if option.choices[..at].contains(choice) {
+                anyhow::bail!("option {key} offers {choice:?} twice");
+            }
+        }
+        match (&option.default, option.choices.is_empty()) {
+            (None, _) | (Some(OptionValue::Switch(_)), true) => {}
+            (Some(OptionValue::Choice(choice)), false) if option.choices.contains(choice) => {}
+            _ => anyhow::bail!(
+                "option {key}'s default must be true or false for a switch, or one of its choices"
+            ),
+        }
+    }
+    Ok(())
+}
+
 pub fn web_path(path: &str) -> bool {
     path.starts_with("web/")
         && path.len() <= 200
@@ -403,6 +494,42 @@ edits = true
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn options_parse_and_are_checked() {
+        let base = "id = \"notes\"\nversion = \"1.0.0\"\napi = 1\nname = \"N\"\n\
+                    [web]\nentry = \"web/index.html\"\n";
+        let manifest = Manifest::parse(&format!(
+            "{base}[[web.options]]\nkey = \"wrap\"\nlabel = \"Wrap lines\"\ndefault = true\n\
+             [[web.options]]\nkey = \"fontSize\"\nlabel = \"Text size\"\n\
+             choices = [\"Small\", \"Large\"]\ndefault = \"Large\"\n"
+        ))
+        .unwrap();
+        let options = &manifest.web.unwrap().options;
+        assert_eq!(options[0].default, Some(OptionValue::Switch(true)));
+        assert_eq!(
+            options[1].default,
+            Some(OptionValue::Choice("Large".into()))
+        );
+        for bad in [
+            "key = \"a b\"\nlabel = \"A\"",
+            "key = \"a\"\nlabel = \"\"",
+            "key = \"a\"\nlabel = \"A\"\ndefault = \"on\"",
+            "key = \"a\"\nlabel = \"A\"\nchoices = [\"X\"]\ndefault = true",
+            "key = \"a\"\nlabel = \"A\"\nchoices = [\"X\"]\ndefault = \"Y\"",
+            "key = \"a\"\nlabel = \"A\"\nchoices = [\"X\", \"X\"]",
+        ] {
+            assert!(
+                Manifest::parse(&format!("{base}[[web.options]]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+        let twice = "[[web.options]]\nkey = \"a\"\nlabel = \"A\"\n";
+        assert!(Manifest::parse(&format!("{base}{twice}{twice}")).is_err());
+        let no_entry = "id = \"n\"\nversion = \"1.0.0\"\napi = 1\nname = \"N\"\n\
+                        [[web.themes]]\nname = \"T\"\ncss = \"web/t.css\"\n{twice}";
+        assert!(Manifest::parse(&no_entry.replace("{twice}", twice)).is_err());
     }
 
     #[test]

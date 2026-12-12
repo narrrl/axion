@@ -4,7 +4,7 @@ import { h, $ } from "./dom.js";
 import { icon } from "./icons.js";
 import { bytes, dateTime, percentText, when } from "./format.js";
 import { modal, field, toast, confirmAction } from "./ui.js";
-import { installedPlugins, pluginOn, setPluginOn, pluginThemes, chosenTheme, applyPluginTheme } from "./plugins.js";
+import { installedPlugins, pluginOn, setPluginOn, pluginThemes, chosenTheme, applyPluginTheme, pluginOptions, setPluginOption } from "./plugins.js";
 
 export const THEMES = [["system", "System", "monitor"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]];
 
@@ -30,12 +30,13 @@ function setDensity(density) {
 function segmented(label, options, current, onChange) {
   const group = h("div", { class: "segmented", role: "group", "aria-label": label });
   for (const [value, text, iconName] of options) {
-    group.append(h("button", { type: "button", "aria-pressed": String(value === current),
+    const button = h("button", { type: "button", "aria-pressed": String(value === current),
       onclick: () => {
-        for (const button of group.children) button.setAttribute("aria-pressed", "false");
-        group.querySelector(`[data-value="${value}"]`).setAttribute("aria-pressed", "true");
+        for (const other of group.children) other.setAttribute("aria-pressed", "false");
+        button.setAttribute("aria-pressed", "true");
         onChange(value);
-      }, dataset: { value } }, iconName ? icon(iconName, { size: 16 }) : null, text));
+      }, dataset: { value } }, iconName ? icon(iconName, { size: 16 }) : null, text);
+    group.append(button);
   }
   return group;
 }
@@ -113,12 +114,12 @@ export function renderSettings(app) {
 async function loadPlugins(slot) {
   const list = await installedPlugins();
   if (!list.length || !slot.isConnected) return;
-  const rows = list.map(plugin => setting(plugin.name, plugin.description || null,
+  const rows = list.flatMap(plugin => [setting(plugin.name, plugin.description || null,
     segmented(`${plugin.name}`, [["on", "On"], ["off", "Off"]], pluginOn(plugin.id) ? "on" : "off", value => {
       setPluginOn(plugin.id, value === "on");
       if (value === "off" && chosenTheme()?.startsWith(`${plugin.id}/`)) applyPluginTheme(null);
       loadPlugins(slot);
-    })));
+    })), ...(pluginOn(plugin.id) ? optionRows(plugin) : [])]);
   const themes = await pluginThemes();
   if (themes.length) {
     const select = h("select", { class: "select", "aria-label": "Colours" },
@@ -130,6 +131,30 @@ async function loadPlugins(slot) {
   }
   slot.replaceChildren(section("Plugins", "Added by your server's operator. They run apart from your account and see a file only when you open it with them.", ...rows));
   slot.hidden = false;
+}
+
+/// The options a plugin offers, shown under it while it is on.
+function optionRows(plugin) {
+  const values = pluginOptions(plugin);
+  return (plugin.options ?? []).map(option => {
+    const label = `${plugin.name}: ${option.label}`;
+    const choices = option.choices ?? [];
+    let control;
+    if (!choices.length) {
+      control = segmented(label, [["on", "On"], ["off", "Off"]], values[option.key] ? "on" : "off",
+        value => setPluginOption(plugin, option.key, value === "on"));
+    } else if (choices.length <= 3) {
+      control = segmented(label, choices.map(choice => [choice, choice]), values[option.key],
+        value => setPluginOption(plugin, option.key, value));
+    } else {
+      control = h("select", { class: "select", "aria-label": label }, ...choices.map(choice => h("option", { value: choice, text: choice })));
+      control.value = values[option.key];
+      control.onchange = () => setPluginOption(plugin, option.key, control.value);
+    }
+    const row = setting(option.label, option.help || null, control);
+    row.classList.add("setting-option");
+    return row;
+  });
 }
 
 async function loadTwoFactor(app, row) {

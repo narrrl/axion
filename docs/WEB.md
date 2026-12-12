@@ -228,7 +228,9 @@ file, the preview has an **Open with** list; the pick is kept per
 extension in local storage (`psh.plugins.openWith`). Plugin templates
 appear in the New menu: the app fetches the template from the plugin's
 files, uploads it like any file under the name the user gives, and opens
-it.
+it. A plugin's options show under it in Settings → Plugins; the values
+are kept in local storage (`psh.plugins.options`) and sent to the page in
+`open`, and again in an `options` message when they change.
 
 ## Downloads
 

@@ -49,7 +49,7 @@ async fn send(
     (status, body)
 }
 
-/// A plugin source folder: a Markdown previewer.
+/// A plugin source folder: a Markdown previewer with one user option.
 fn plugin_source(dir: &Path, id: &str, version: &str) {
     std::fs::create_dir_all(dir.join("web")).unwrap();
     std::fs::write(
@@ -57,7 +57,8 @@ fn plugin_source(dir: &Path, id: &str, version: &str) {
         format!(
             "id = \"{id}\"\nversion = \"{version}\"\napi = 1\nname = \"Store test\"\n\
              description = \"Shows notes\"\nlicense = \"MIT\"\n\
-             [web]\nentry = \"web/index.html\"\n[[web.previewers]]\nextensions = [\"md\"]\n"
+             [web]\nentry = \"web/index.html\"\n[[web.previewers]]\nextensions = [\"md\"]\n\
+             [[web.options]]\nkey = \"wrap\"\nlabel = \"Wrap lines\"\ndefault = true\n"
         ),
     )
     .unwrap();
@@ -213,6 +214,12 @@ async fn the_dashboard_store_installs_with_progress() {
     let job = wait(admin, token, job["id"].as_str().unwrap()).await;
     assert_eq!(job["phase"], "done", "{job}");
     assert_eq!(web_plugins(api).await, ["notes"]);
+    let (_, body) = send(api, "GET", "/web/plugins.json", None, None).await;
+    let listed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        listed["plugins"][0]["options"],
+        json!([{ "key": "wrap", "label": "Wrap lines", "default": true }])
+    );
 
     // A newer version shows as an update; a tampered package fails at the
     // hash check and leaves the installed version alone.
