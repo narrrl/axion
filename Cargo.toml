@@ -39,12 +39,12 @@ psh-server = { path = "crates/psh-server" }
 # The client SDK the server must stay compatible with. Used by the
 # provisioning crate (key material is generated with the exact primitives the
 # clients unlock it with) and by the conformance suite.
-proton-sdk = "0.15.1"
-proton-drive-rs = "0.15.1"
+proton-sdk = "0.17.0"
+proton-drive-rs = "0.17.0"
 # Axion's own API, as the apps call it. Published from its own repository
 # (github.com/narrrl/axion-client); the conformance suite holds it to this
 # server the way it holds the SDK.
-axion-client = "0.1"
+axion-client = "0.2"
 
 anyhow = "1"
 async-trait = "0.1"
@@ -62,7 +62,7 @@ humantime = "2"
 humantime-serde = "1"
 num-bigint = "0.4"
 num-traits = "0.2"
-rand = "0.8"
+rand = "0.10"
 # The SDK's HTTP client, for the streaming calls it does not expose.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots", "stream"] }
 rpassword = "7"

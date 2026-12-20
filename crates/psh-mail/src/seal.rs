@@ -62,7 +62,7 @@ fn encrypt(key: &SignedPublicKey, data: Vec<u8>, armored: bool) -> Result<Vec<u8
 }
 
 fn encrypt_to(recipient: &impl EncryptionKey, data: Vec<u8>, armored: bool) -> Result<Vec<u8>> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut builder =
         MessageBuilder::from_bytes("", data).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
     builder.compression(CompressionAlgorithm::ZLIB);

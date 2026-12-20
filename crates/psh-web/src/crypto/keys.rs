@@ -93,13 +93,13 @@ impl PrivateKey {
         let new = password_from_bytes(passphrase);
         key.primary_key.remove_password(&old).map_err(lock)?;
         key.primary_key
-            .set_password(rand_08::thread_rng(), &new)
+            .set_password(&mut rand::rng(), &new)
             .map_err(lock)?;
         for subkey in &mut key.secret_subkeys {
             subkey.key.remove_password(&old).map_err(lock)?;
             subkey
                 .key
-                .set_password(rand_08::thread_rng(), &new)
+                .set_password(&mut rand::rng(), &new)
                 .map_err(lock)?;
         }
         key.to_armored_string(None.into())
