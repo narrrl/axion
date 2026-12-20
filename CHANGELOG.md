@@ -8,6 +8,14 @@ the notes say so.
 
 ## [Unreleased]
 
+### Security
+
+- rPGP 0.23 (was 0.21) for key provisioning, mail sealing and the web
+  client. Its ml-dsa 0.1 fixes GHSA-hcp2-x6j4-29j7, GHSA-5x2r-hc65-25f9 and
+  GHSA-h37v-hp6w-2pp8, all in the checks of post-quantum (ML-DSA)
+  signatures. The conformance suite now runs against proton-sdk 0.17 and
+  axion-client 0.2, which use the same rPGP.
+
 ### Added
 
 - Hidden albums (`hidden-albums`, docs/AXION.md): `PUT

@@ -271,7 +271,7 @@ fn generate_key(
         .map_err(|e| pgp_error(&e))?;
 
     let key = params
-        .generate(rand::thread_rng())
+        .generate(&mut rand::rng())
         .map_err(|e| pgp_error(&e))?;
     let armored = key
         .to_armored_string(None.into())
@@ -290,7 +290,7 @@ pub fn relock_key(armored: &str, old: &[u8], new: &[u8]) -> Result<String, Provi
         .remove_password(&old)
         .map_err(|e| pgp_error(&e))?;
     key.primary_key
-        .set_password(rand::thread_rng(), &new)
+        .set_password(&mut rand::rng(), &new)
         .map_err(|e| pgp_error(&e))?;
     for subkey in &mut key.secret_subkeys {
         subkey
@@ -299,7 +299,7 @@ pub fn relock_key(armored: &str, old: &[u8], new: &[u8]) -> Result<String, Provi
             .map_err(|e| pgp_error(&e))?;
         subkey
             .key
-            .set_password(rand::thread_rng(), &new)
+            .set_password(&mut rand::rng(), &new)
             .map_err(|e| pgp_error(&e))?;
     }
     key.to_armored_string(None.into())
@@ -338,10 +338,10 @@ pub fn generate_modulus() -> Result<OwnModulus, ProvisionError> {
         .build()
         .map_err(|e| pgp_error(&e))?;
     let key = params
-        .generate(rand::thread_rng())
+        .generate(&mut rand::rng())
         .map_err(|e| pgp_error(&e))?;
     let message = CleartextSignedMessage::sign(
-        rand::thread_rng(),
+        &mut rand::rng(),
         &BASE64.encode(&n_bytes),
         &key.primary_key,
         &Password::empty(),

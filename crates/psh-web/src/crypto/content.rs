@@ -51,7 +51,7 @@ impl ContentKey {
     ///
     /// Mirrors C# `PgpSessionKey.Generate()`.
     pub fn generate() -> Self {
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
         let sym_alg = SymmetricKeyAlgorithm::AES256;
         let key = sym_alg.new_session_key(&mut rng);
         ContentKey {
@@ -73,7 +73,7 @@ impl ContentKey {
     /// format (the session key travels in the file's content key packet).
     pub fn encrypt_block(&self, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let inner = MessageBuilder::from_bytes(Bytes::new(), plaintext.to_vec())
-            .to_vec(rand_08::thread_rng())
+            .to_vec(&mut rand::rng())
             .map_err(|e| CryptoError::Encrypt(format!("literal packet: {e}")))?;
         self.seal_seipd(&inner)
     }
@@ -83,7 +83,7 @@ impl ContentKey {
     /// key.
     fn seal_seipd(&self, inner: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let (sym_alg, key) = self.session_parts()?;
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
 
         let seipd = if self.is_aead() {
             SymEncryptedProtectedData::encrypt_seipdv2(
@@ -185,7 +185,7 @@ impl ContentKey {
         signer: &PrivateKey,
         data: &[u8],
     ) -> Result<String, CryptoError> {
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
 
         // Build a signed (but unencrypted) *text* message — one-pass signature,
         // text literal, then the signature packet — then seal it under this
@@ -222,7 +222,7 @@ impl ContentKey {
     /// the packet.
     pub fn encrypt_with_password(&self, password: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let (sym_alg, key) = self.session_parts()?;
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
         let s2k = StringToKey::new_default(&mut rng);
         let skesk = SymKeyEncryptedSessionKey::encrypt_v4(
             &Password::from(password),
@@ -475,13 +475,14 @@ impl RecipientOp for ContentKeyPacketOp<'_> {
     type Out = PublicKeyEncryptedSessionKey;
 
     fn run(self, pubkey: &impl EncryptionKey) -> pgp::errors::Result<Self::Out> {
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
         let session_key = RawSessionKey::from(self.key);
         PublicKeyEncryptedSessionKey::from_session_key_v3(
             &mut rng,
             &session_key,
             self.sym_alg,
             pubkey,
+            false,
         )
     }
 }
@@ -496,9 +497,9 @@ impl RecipientOp for ContentKeyPacketV6Op<'_> {
     type Out = PublicKeyEncryptedSessionKey;
 
     fn run(self, pubkey: &impl EncryptionKey) -> pgp::errors::Result<Self::Out> {
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
         let session_key = RawSessionKey::from(self.key);
-        PublicKeyEncryptedSessionKey::from_session_key_v6(&mut rng, &session_key, pubkey)
+        PublicKeyEncryptedSessionKey::from_session_key_v6(&mut rng, &session_key, pubkey, false)
     }
 }
 

@@ -17,7 +17,7 @@ use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
 use pgp::types::{CompressionAlgorithm, EncryptionKey, KeyDetails, KeyVersion, Tag, Timestamp};
-use rand_08::RngCore;
+use rand::Rng as _;
 use zeroize::Zeroizing;
 
 use super::errors::CryptoError;
@@ -146,7 +146,7 @@ fn generate_key(
     user_id: &str,
     passphrase: Zeroizing<Vec<u8>>,
 ) -> Result<GeneratedNodeKey, CryptoError> {
-    let mut rng = rand_08::thread_rng();
+    let mut rng = rand::rng();
     let version = KeyVersion::V4;
     let created = super::time::key_time();
     let subkey = SubkeyParamsBuilder::default()
@@ -277,7 +277,7 @@ fn dated(
 /// 32 random bytes, base64-encoded (the locking passphrase format).
 fn generate_passphrase() -> Vec<u8> {
     let mut bytes = [0u8; 32];
-    rand_08::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     BASE64.encode(bytes).into_bytes()
 }
 
@@ -291,7 +291,7 @@ fn generate_passphrase() -> Vec<u8> {
 /// signer) with `CryptoGenerator.GenerateFolderHashKey` (32 bytes).
 pub fn generate_node_hash_key(node_key: &PrivateKey) -> Result<String, CryptoError> {
     let mut bytes = [0u8; 32];
-    rand_08::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     encrypt_and_sign(node_key.key(), Some(node_key), &bytes, false, false)
 }
 
@@ -349,7 +349,7 @@ pub fn build_volume_creation_material(
     let folder_passphrase_signature = address_key.sign_detached(&folder.passphrase)?;
 
     let mut hash_key = [0u8; 32];
-    rand_08::thread_rng().fill_bytes(&mut hash_key);
+    rand::rng().fill_bytes(&mut hash_key);
     let folder_hash_key = folder
         .key
         .encrypt_and_sign(address_key, &hash_key, false, false)?;
@@ -390,7 +390,7 @@ pub(crate) fn encrypt_and_sign(
 /// Produce an armored detached signature over `data` by `signer`'s primary
 /// (signing) key. Mirrors C# `PgpPrivateKey.Sign` / `SignDetached`.
 pub(crate) fn sign_detached(signer: &PrivateKey, data: &[u8]) -> Result<String, CryptoError> {
-    let mut rng = rand_08::thread_rng();
+    let mut rng = rand::rng();
     let key = &signer.signing_key().primary_key;
     let pw = signer.password();
 
@@ -438,7 +438,7 @@ pub(crate) fn sign_detached_binary_with_context(
     data: &[u8],
     context: &str,
 ) -> Result<Vec<u8>, CryptoError> {
-    let mut rng = rand_08::thread_rng();
+    let mut rng = rand::rng();
     let key = &signer.signing_key().primary_key;
     let pw = signer.password();
 
@@ -486,7 +486,7 @@ impl RecipientOp for EncryptSignOp<'_> {
     type Out = String;
 
     fn run(self, pubkey: &impl EncryptionKey) -> pgp::errors::Result<String> {
-        let mut rng = rand_08::thread_rng();
+        let mut rng = rand::rng();
         let mut builder = MessageBuilder::from_bytes(Bytes::new(), self.data)
             .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
 
