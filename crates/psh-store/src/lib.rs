@@ -380,7 +380,7 @@ pub mod testing {
             .await
             .expect("connect to PSH_TEST_POSTGRES_URL");
         admin
-            .execute(format!("CREATE DATABASE {name}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .await
             .expect("create a test database");
         admin.close().await.ok();

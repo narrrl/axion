@@ -13,8 +13,11 @@ the notes say so.
 - rPGP 0.23 (was 0.21) for key provisioning, mail sealing and the web
   client. Its ml-dsa 0.1 fixes GHSA-hcp2-x6j4-29j7, GHSA-5x2r-hc65-25f9 and
   GHSA-h37v-hp6w-2pp8, all in the checks of post-quantum (ML-DSA)
-  signatures. The conformance suite now runs against proton-sdk 0.17 and
-  axion-client 0.2, which use the same rPGP.
+  signatures. The conformance suite now runs against proton-sdk 0.18 and
+  axion-client 0.3, which use the same rPGP.
+- SQLite 3.54 or newer (through sqlx 0.9), which fixes CVE-2026-119375, and
+  ed25519-dalek 3, whose curve25519-dalek 5 fixes RUSTSEC-2026-0620. CI now
+  checks every dependency for known vulnerabilities.
 
 ### Added
 
@@ -155,5 +158,5 @@ First public release.
 - Listings show the encrypted size of a file, which is slightly larger than
   the original.
 
-[Unreleased]: https://github.com/narrrl/proton-selfhosted/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/narrrl/proton-selfhosted/releases/tag/v0.1.0
+[Unreleased]: https://github.com/narrrl/axion/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/narrrl/axion/releases/tag/v0.1.0

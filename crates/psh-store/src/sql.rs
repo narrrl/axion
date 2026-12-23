@@ -25,12 +25,12 @@ static STATEMENTS: LazyLock<RwLock<HashMap<String, &'static str>>> =
 /// Above this many distinct statements, something builds SQL from values.
 const STATEMENT_WARNING: usize = 4096;
 
-pub(crate) fn query<'q>(sql: &str) -> Query<'q, Any, AnyArguments<'q>> {
+pub(crate) fn query<'q>(sql: &str) -> Query<'q, Any, AnyArguments> {
     #[allow(clippy::disallowed_methods)]
     sqlx::query(portable(sql))
 }
 
-pub(crate) fn query_scalar<'q, O>(sql: &str) -> QueryScalar<'q, Any, O, AnyArguments<'q>>
+pub(crate) fn query_scalar<'q, O>(sql: &str) -> QueryScalar<'q, Any, O, AnyArguments>
 where
     (O,): for<'r> FromRow<'r, AnyRow>,
 {
@@ -38,7 +38,7 @@ where
     sqlx::query_scalar(portable(sql))
 }
 
-pub(crate) fn query_as<'q, O>(sql: &str) -> QueryAs<'q, Any, O, AnyArguments<'q>>
+pub(crate) fn query_as<'q, O>(sql: &str) -> QueryAs<'q, Any, O, AnyArguments>
 where
     O: for<'r> FromRow<'r, AnyRow>,
 {
