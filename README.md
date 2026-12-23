@@ -54,7 +54,7 @@ it is part of Proton's API. See [docs/AXION.md](docs/AXION.md).
 You need a machine with Docker and a public hostname pointing at it.
 
 ```sh
-git clone https://github.com/narrrl/proton-selfhosted && cd proton-selfhosted
+git clone https://github.com/narrrl/axion && cd axion
 PSH_DOMAIN=drive.example.org docker compose -f deploy/compose.yaml up -d
 docker compose -f deploy/compose.yaml exec psh psh invite create
 ```

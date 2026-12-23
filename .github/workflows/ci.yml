@@ -26,6 +26,12 @@ jobs:
       - run: cargo clippy --locked -p psh-web --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --workspace --locked
 
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   browser:
     # The web app end to end: a real server, the wasm client and Chromium.
     runs-on: ubuntu-latest

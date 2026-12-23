@@ -1,0 +1,36 @@
+# cargo-deny: https://embarkstudios.github.io/cargo-deny/
+[graph]
+all-features = true
+
+[advisories]
+# Unmaintained crates count only when this workspace depends on them directly.
+unmaintained = "workspace"
+ignore = [
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained; no known vulnerability. Its durations are the config file's format" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no known vulnerability. Used by the web app, the SDK and object_store" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "Unicode-3.0",
+    "bzip2-1.0.6",
+    # The Mozilla root certificates in webpki-roots.
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# The internal crates name each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

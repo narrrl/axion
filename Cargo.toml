@@ -21,7 +21,7 @@ edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 authors = ["Nils Pukropp <contact@narl.io>"]
-repository = "https://github.com/narrrl/proton-selfhosted"
+repository = "https://github.com/narrrl/axion"
 publish = false
 
 [workspace.dependencies]
@@ -39,12 +39,12 @@ psh-server = { path = "crates/psh-server" }
 # The client SDK the server must stay compatible with. Used by the
 # provisioning crate (key material is generated with the exact primitives the
 # clients unlock it with) and by the conformance suite.
-proton-sdk = "0.17.0"
-proton-drive-rs = "0.17.0"
+proton-sdk = "0.18.0"
+proton-drive-rs = "0.18.0"
 # Axion's own API, as the apps call it. Published from its own repository
 # (github.com/narrrl/axion-client); the conformance suite holds it to this
 # server the way it holds the SDK.
-axion-client = "0.2"
+axion-client = "0.3.0"
 
 anyhow = "1"
 async-trait = "0.1"
@@ -70,7 +70,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "tls-rustls-ring-webpki", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "tls-rustls-ring-webpki", "migrate", "macros"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

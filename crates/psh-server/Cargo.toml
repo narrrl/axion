@@ -46,7 +46,7 @@ tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
 # Plugin packages and their signed repository indexes (docs/PLUGINS.md).
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 flate2 = "1"
 getrandom.workspace = true
 reqwest.workspace = true
