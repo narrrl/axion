@@ -29,7 +29,9 @@ pub use object::{ObjectBlobs, S3Settings, Usage};
 /// File names are a hash of the block ID, so they are filesystem safe and
 /// spread evenly over 256 directories. A write goes to a temporary file in
 /// the target directory, is synced, then renamed into place, so a crash
-/// never leaves a partial block under its final name.
+/// never leaves a partial block under its final name. The directory is synced
+/// too before `put` returns: until then a power cut can undo the rename, and
+/// the database would know a block that is gone.
 #[derive(Debug, Clone)]
 pub struct FsBlobs {
     root: PathBuf,
@@ -39,9 +41,14 @@ impl FsBlobs {
     /// Use (and create) `root` for block files.
     pub async fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        tokio::fs::create_dir_all(&root)
-            .await
-            .map_err(Error::internal)?;
+        let prepare = async {
+            // All 256 directories now, so that no write has to sync a new one.
+            for prefix in 0..=u8::MAX {
+                tokio::fs::create_dir_all(root.join(hex::encode([prefix]))).await?;
+            }
+            sync_dir(&root).await
+        };
+        prepare.await.map_err(Error::internal)?;
         Ok(Self { root })
     }
 
@@ -55,6 +62,18 @@ impl FsBlobs {
     }
 }
 
+/// Make the names in `dir` survive a power cut.
+#[cfg(unix)]
+async fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    tokio::fs::File::open(dir).await?.sync_all().await
+}
+
+/// Elsewhere a directory cannot be opened for this.
+#[cfg(not(unix))]
+async fn sync_dir(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// A block's name in a store: SHA-256 of its ID, in hex. It keeps IDs out of
 /// file and object names and spreads names evenly over prefixes.
 fn blob_name(id: &BlockId) -> String {
@@ -66,15 +85,13 @@ impl BlobStore for FsBlobs {
     async fn put(&self, id: &BlockId, data: Bytes) -> Result<()> {
         let path = self.path(id);
         let dir = path.parent().expect("block paths have a directory");
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(Error::internal)?;
         let temp = dir.join(format!(".tmp-{}", hex::encode(random_bytes(8))));
         let written = async {
             let mut file = tokio::fs::File::create(&temp).await?;
             file.write_all(&data).await?;
             file.sync_all().await?;
-            tokio::fs::rename(&temp, &path).await
+            tokio::fs::rename(&temp, &path).await?;
+            sync_dir(dir).await
         }
         .await;
         if let Err(error) = written {

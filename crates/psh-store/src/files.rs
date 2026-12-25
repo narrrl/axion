@@ -4,6 +4,8 @@
 //! ID. Deleting a block row (directly or by cascade) queues its payload in
 //! `orphan_blobs` through a trigger, so no deletion path can leak payloads.
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use psh_domain::ids::{BlockId, LinkId, RevisionId, SessionUid, VolumeId};
 use psh_domain::model::drive::{
@@ -1120,6 +1122,51 @@ impl FileStore for SqlStore {
             }
         }
         Ok(ordered)
+    }
+
+    async fn revision_thumbnails(
+        &self,
+        volume: &VolumeId,
+        revisions: &[RevisionId],
+        kind: u8,
+    ) -> Result<Vec<(RevisionId, LinkId, Option<Thumbnail>)>> {
+        if revisions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = placeholders(revisions.len());
+        let sealed = format!(
+            "SELECT revisions.id AS revision_id, revisions.link_id AS link_id FROM revisions \
+             JOIN links ON links.id = revisions.link_id \
+             WHERE links.volume_id = ? AND revisions.state != 0 AND revisions.id IN ({ids})"
+        );
+        let mut sealed = query(&sealed).bind(volume.as_str());
+        for id in revisions {
+            sealed = sealed.bind(id.as_str());
+        }
+        let sealed = sealed.fetch_all(&self.pool).await.map_err(db_error)?;
+        let pictures = format!(
+            "SELECT {THUMBNAIL_COLUMNS} FROM blocks \
+             JOIN revisions ON revisions.id = blocks.revision_id \
+             WHERE blocks.thumbnail_type = ? AND blocks.revision_id IN ({ids})"
+        );
+        let mut pictures = query(&pictures).bind(i64::from(kind));
+        for id in revisions {
+            pictures = pictures.bind(id.as_str());
+        }
+        let mut found = HashMap::new();
+        for row in pictures.fetch_all(&self.pool).await.map_err(db_error)? {
+            let revision: String = row.get("revision_id");
+            found.insert(revision, thumbnail_from_row(&row)?);
+        }
+        Ok(sealed
+            .iter()
+            .map(|row| {
+                let revision: String = row.get("revision_id");
+                let picture = found.remove(&revision);
+                let link = LinkId::new(row.get::<String, _>("link_id"));
+                (RevisionId::new(revision), link, picture)
+            })
+            .collect())
     }
 
     async fn descendants_size(&self, volume: &VolumeId, folder: &LinkId) -> Result<(i64, i64)> {

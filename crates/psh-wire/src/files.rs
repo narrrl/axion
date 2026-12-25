@@ -421,6 +421,45 @@ pub struct ThumbnailError {
     pub code: crate::Code,
 }
 
+/// `POST volumes/{id}/revisions/thumbnails`; SDK `RevisionThumbnailListRequest`.
+#[derive(Debug, Deserialize)]
+pub struct RevisionThumbnailsRequest {
+    #[serde(rename = "RevisionIDs")]
+    pub revision_ids: Vec<String>,
+    #[serde(rename = "Type")]
+    pub kind: u8,
+}
+
+/// SDK `RevisionThumbnailListResponse`. A revision without a thumbnail of the
+/// type asked for is in neither list.
+#[derive(Debug, Serialize)]
+pub struct RevisionThumbnailsResponse {
+    #[serde(rename = "Thumbnails")]
+    pub thumbnails: Vec<RevisionThumbnail>,
+    #[serde(rename = "Errors")]
+    pub errors: Vec<RevisionThumbnailError>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RevisionThumbnail {
+    #[serde(rename = "RevisionID")]
+    pub revision_id: String,
+    #[serde(rename = "BareURL")]
+    pub bare_url: String,
+    #[serde(rename = "Token")]
+    pub token: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RevisionThumbnailError {
+    #[serde(rename = "RevisionID")]
+    pub revision_id: String,
+    #[serde(rename = "Error")]
+    pub error: String,
+    #[serde(rename = "Code")]
+    pub code: crate::Code,
+}
+
 // ---- Copies ---------------------------------------------------------------
 
 /// `POST volumes/{id}/links/{id}/copy`; SDK `CopyLinkRequest`, upstream

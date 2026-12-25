@@ -21,6 +21,9 @@ the notes say so.
 
 ### Added
 
+- `POST drive/volumes/{vid}/revisions/thumbnails`, with which proton-sdk 0.18
+  loads the thumbnails of up to 150 files at once. Without it such a batch
+  failed for every file.
 - Hidden albums (`hidden-albums`, docs/AXION.md): `PUT
   axion/v1/photos/volumes/{vid}/albums/{lid}/hidden` hides an album. Its
   photos move out of the timeline into it, and leave every album that is
@@ -81,6 +84,8 @@ the notes say so.
 
 ### Changed
 
+- `sha1` 0.11, `sha2` 0.11, `hmac` 0.13, `getrandom` 0.4 and `base64` 0.23,
+  the versions proton-sdk uses.
 - The official plugin repository moved to
   `github.com/narrrl/axion-official-plugins`, and `plugins.official_url`
   now defaults to its GitHub address. The Gitea address keeps working as
@@ -92,6 +97,9 @@ the notes say so.
 
 ### Fixed
 
+- Block files (`FsBlobs`) survive a power cut right after the upload was
+  confirmed: the directory is synced after the rename as well, not only the
+  file.
 - The web app deletes an album that holds photos of its own (copies from
   a shared album): it moves them to the timeline first, as Proton's apps
   do, instead of failing with `200302`.

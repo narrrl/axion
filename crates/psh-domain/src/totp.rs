@@ -1,7 +1,7 @@
 //! RFC 6238 TOTP (SHA-1, 30 s, 6 digits), the profile authenticator apps
 //! and Proton use.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use subtle::ConstantTimeEq;
 

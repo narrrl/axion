@@ -244,6 +244,48 @@ async fn thumbnails_ride_along_with_the_upload() {
     );
 }
 
+/// The batch a grid asks for: `POST volumes/{vid}/revisions/thumbnails`.
+#[tokio::test]
+async fn thumbnails_of_many_files_come_in_one_batch() {
+    let (_instance, drive) = alice().await;
+    let root = drive.get_my_files_folder().await.unwrap();
+    let mut expected = Vec::new();
+    // More than one request for thumbnails by their own IDs may name.
+    for n in 0..32_u8 {
+        let picture = (n > 0).then(|| content(500, n.into()));
+        let thumbnails = picture
+            .iter()
+            .map(|picture| Thumbnail::new(ThumbnailType::Thumbnail, picture.clone()).unwrap());
+        let file = drive
+            .upload_file_from(
+                &root.uid,
+                &format!("{n}.jpg"),
+                "image/jpeg",
+                &content(100, 5)[..],
+                100,
+                thumbnails.collect(),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        expected.push((file, picture));
+    }
+    let files: Vec<_> = expected.iter().map(|(file, _)| file.clone()).collect();
+    let found = drive
+        .enumerate_thumbnails(&files, ThumbnailType::Thumbnail)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), files.len());
+    for thumbnail in found {
+        let (_, picture) = expected
+            .iter()
+            .find(|(file, _)| *file == thumbnail.file_uid)
+            .unwrap();
+        assert_eq!(thumbnail.result.ok(), *picture);
+    }
+}
+
 #[tokio::test]
 async fn folder_sizes_count_what_is_below() {
     let (_instance, drive) = alice().await;

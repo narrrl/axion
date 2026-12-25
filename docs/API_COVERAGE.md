@@ -83,6 +83,7 @@ Notes:
 | `POST drive/v2/volumes/{vid}/delete_multiple` (drafts) | ✅ |
 | `POST drive/volumes/{vid}/links/{lid}/copy` | ✅ |
 | `POST drive/volumes/{vid}/thumbnails` | ✅ |
+| `POST drive/volumes/{vid}/revisions/thumbnails` | ✅ |
 | `GET drive/volumes/{vid}/folders/{lid}/calculate-descendents-size` | ✅ |
 
 Notes:

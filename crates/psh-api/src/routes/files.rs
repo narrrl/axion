@@ -65,6 +65,10 @@ pub fn routes() -> Router<AppState> {
         .route("/drive/volumes/{volume}/links/{link}/copy", post(copy))
         .route("/drive/volumes/{volume}/thumbnails", post(thumbnails))
         .route(
+            "/drive/volumes/{volume}/revisions/thumbnails",
+            post(revision_thumbnails),
+        )
+        .route(
             "/drive/volumes/{volume}/folders/{link}/calculate-descendents-size",
             get(folder_size),
         )
@@ -618,6 +622,38 @@ async fn thumbnails(
         .thumbnails(&ctx, &VolumeId::new(volume), &ids)
         .await?;
     reply(thumbnails_response(&state, &headers, grants, missing))
+}
+
+async fn revision_thumbnails(
+    State(state): State<AppState>,
+    Authed(ctx): Authed,
+    headers: HeaderMap,
+    Path(volume): Path<String>,
+    WireJson(body): WireJson<RevisionThumbnailsRequest>,
+) -> Reply<RevisionThumbnailsResponse> {
+    let ids: Vec<RevisionId> = body.revision_ids.into_iter().map(RevisionId::new).collect();
+    let (grants, missing) = state
+        .files
+        .revision_thumbnails(&ctx, &VolumeId::new(volume), &ids, body.kind)
+        .await?;
+    reply(RevisionThumbnailsResponse {
+        thumbnails: grants
+            .into_iter()
+            .map(|(id, grant)| RevisionThumbnail {
+                bare_url: block_url(&state, &headers, &grant.block),
+                revision_id: id.into_string(),
+                token: grant.token,
+            })
+            .collect(),
+        errors: missing
+            .into_iter()
+            .map(|id| RevisionThumbnailError {
+                revision_id: id.into_string(),
+                error: "The revision does not exist".into(),
+                code: psh_wire::Code::DOES_NOT_EXIST,
+            })
+            .collect(),
+    })
 }
 
 /// Download URLs for thumbnails, and errors for those not found.
