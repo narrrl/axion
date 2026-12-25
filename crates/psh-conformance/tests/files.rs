@@ -252,7 +252,7 @@ async fn thumbnails_of_many_files_come_in_one_batch() {
     let mut expected = Vec::new();
     // More than one request for thumbnails by their own IDs may name.
     for n in 0..32_u8 {
-        let picture = (n > 0).then(|| content(500, n.into()));
+        let picture = (n > 0).then(|| content(500, n));
         let thumbnails = picture
             .iter()
             .map(|picture| Thumbnail::new(ThumbnailType::Thumbnail, picture.clone()).unwrap());
