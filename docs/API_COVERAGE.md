@@ -2,7 +2,7 @@
 
 Endpoints the SDK (`proton-sdk` / `proton-drive-rs`) calls, and their
 state here. The list was written against 0.13; the conformance suite now
-runs against 0.18. Paths are relative to the base URL. ✅ implemented and covered by
+runs against 0.19. Paths are relative to the base URL. ✅ implemented and covered by
 conformance tests, ⬜ not yet.
 
 A request no route matches answers HTTP 404 with code `404`, whatever its

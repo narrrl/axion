@@ -39,12 +39,12 @@ psh-server = { path = "crates/psh-server" }
 # The client SDK the server must stay compatible with. Used by the
 # provisioning crate (key material is generated with the exact primitives the
 # clients unlock it with) and by the conformance suite.
-proton-sdk = "0.18.0"
-proton-drive-rs = "0.18.0"
+proton-sdk = "0.19.0"
+proton-drive-rs = "0.19.0"
 # Axion's own API, as the apps call it. Published from its own repository
 # (github.com/narrrl/axion-client); the conformance suite holds it to this
 # server the way it holds the SDK.
-axion-client = "0.3.0"
+axion-client = "0.4.0"
 
 anyhow = "1"
 async-trait = "0.1"
