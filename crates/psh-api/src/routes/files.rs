@@ -22,7 +22,8 @@ use psh_wire::files::{
     ActiveRevision, Block, CommitRevisionRequest, CopyRequest, CopyResponse, CreateFileRequest,
     CreateFileResponse, CreateRevisionRequest, CreateRevisionResponse, CreatedFile,
     CreatedRevision, File, FolderSizeResponse, RequestUploadRequest, RequestUploadResponse,
-    Revision, RevisionQuery, RevisionResponse, RevisionsResponse, SmallContentMetadata,
+    Revision, RevisionQuery, RevisionResponse, RevisionThumbnail, RevisionThumbnailError,
+    RevisionThumbnailsRequest, RevisionThumbnailsResponse, RevisionsResponse, SmallContentMetadata,
     SmallFileMetadata, SmallRevisionMetadata, SmallUploadResponse, Thumbnail, ThumbnailBlock,
     ThumbnailError, ThumbnailsRequest, ThumbnailsResponse, UploadLink, VerificationResponse,
 };
