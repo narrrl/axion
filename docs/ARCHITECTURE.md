@@ -20,17 +20,32 @@ point their base URL at it and work unchanged.
 
 ## Crates
 
+```mermaid
+graph TD
+    SERVER["psh-server (bin psh)"]
+    API["psh-api: HTTP routes"]
+    STORE["psh-store: SQL"]
+    BLOBS["psh-blobs: blocks"]
+    PROV["psh-provision: new accounts"]
+    MAIL["psh-mail"]
+    DOMAIN["psh-domain: use cases and ports"]
+    SRP["psh-srp"]
+    WIRE["psh-wire: request and response types"]
+    WEB["psh-web: browser client (WebAssembly)"]
+    CONF["psh-conformance: tests with the SDK"]
+
+    CONF --> SERVER
+    SERVER --> API & STORE & BLOBS & PROV & MAIL
+    API --> DOMAIN & WIRE
+    STORE --> DOMAIN
+    BLOBS --> DOMAIN
+    PROV --> DOMAIN
+    MAIL --> DOMAIN
+    DOMAIN --> SRP
+    WEB -.->|"HTTP, served at /web/"| SERVER
 ```
-psh-wire ─────────────┐
-psh-srp ──► psh-domain ──► psh-api ──► psh-server (bin: psh)
-             ▲  ▲  ▲                       │
-             │  │  └── psh-store ◄─────────┤
-             │  └───── psh-blobs ◄─────────┤
-             ├──────── psh-provision ◄─────┤
-             └──────── psh-mail ◄──────────┘
-psh-wire ──► psh-client (for apps, over proton-sdk)
-                                 psh-conformance (tests only)
-```
+
+An arrow means "depends on". `psh-api`, `psh-provision` and `psh-server` use `psh-srp` directly too.
 
 | Crate | Role | Depends on |
 |---|---|---|
@@ -43,8 +58,12 @@ psh-wire ──► psh-client (for apps, over proton-sdk)
 | `psh-mail` | Mail adapters: the OpenPGP sealer that encrypts received mail to its recipient, and the LMTP listener. | psh-domain, rPGP, mail-parser |
 | `psh-api` | axum routers: extract, call one service, map to `psh-wire`. Error mapping and request logging. | psh-domain, psh-wire |
 | `psh-server` | Config (TOML + `PSH_*` env), wiring, graceful shutdown, the `psh` CLI. | all of the above |
-| `psh-client` | For apps: probes `axion/v1/capabilities`, follows `axion/v1/events/stream` (reconnects, refreshes tokens), syncs search indexes, over a `proton-sdk` session. | proton-sdk, psh-wire |
+| `psh-web` | The browser client, compiled to WebAssembly and run in a Web Worker. | web-sys, rPGP |
 | `psh-conformance` | Starts real servers and drives them with the SDK. | proton-sdk, psh-server |
+
+Apps reach the server's own API through [`axion-client`](https://crates.io/crates/axion-client), a
+crate of its own: it probes `axion/v1/capabilities`, follows `axion/v1/events/stream` and syncs
+search indexes over a `proton-sdk` session.
 
 ## Metadata storage
 
