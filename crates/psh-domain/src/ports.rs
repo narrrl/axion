@@ -412,6 +412,15 @@ pub trait FileStore: Send + Sync {
     /// order. Unknown IDs and draft thumbnails are left out.
     async fn thumbnails(&self, volume: &VolumeId, ids: &[BlockId]) -> Result<Vec<Thumbnail>>;
 
+    /// Which of `revisions` are sealed revisions in `volume`: each with its
+    /// file and its thumbnail of `kind`, if it has one. Others are left out.
+    async fn revision_thumbnails(
+        &self,
+        volume: &VolumeId,
+        revisions: &[RevisionId],
+        kind: u8,
+    ) -> Result<Vec<(RevisionId, LinkId, Option<Thumbnail>)>>;
+
     /// Encrypted size of the active revisions of all files below `folder`,
     /// and how many active links are below it.
     async fn descendants_size(&self, volume: &VolumeId, folder: &LinkId) -> Result<(i64, i64)>;

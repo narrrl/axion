@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use psh_srp::{AUTH_VERSION, BYTE_LENGTH, Challenge, Moduli, Modulus, SALT_LENGTH};
 use sha2::Sha256;
 use zeroize::Zeroizing;

@@ -19,6 +19,7 @@
 //! first bytes match its verifier token, which proves the client encrypted
 //! it with the file's content key session.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +56,8 @@ pub const MAX_THUMBNAIL_SIZE: i64 = 2 * 1024 * 1024;
 pub const MAX_BLOCK_PAGE_SIZE: usize = 150;
 /// Most thumbnails resolved per request (SDK `MAX_THUMBNAIL_IDS_PER_REQUEST`).
 pub const MAX_THUMBNAILS_PER_REQUEST: usize = 30;
+/// Revisions one request for their thumbnails may name, as many as clients send.
+pub const MAX_REVISIONS_PER_REQUEST: usize = 150;
 /// The verification code is the last bytes of the content key packet. The
 /// small-upload path of the SDK derives it the same way on its own, so both
 /// paths agree.
@@ -850,6 +853,45 @@ impl FileService {
             }
         }
         Ok((grants, missing))
+    }
+
+    /// `POST volumes/{id}/revisions/thumbnails`: a download grant for the
+    /// thumbnail of `kind` of each revision that has one, and the revisions
+    /// that do not exist for the caller. One without such a thumbnail is in
+    /// neither list.
+    pub async fn revision_thumbnails(
+        &self,
+        ctx: &AuthContext,
+        volume: &VolumeId,
+        revisions: &[RevisionId],
+        kind: u8,
+    ) -> Result<(Vec<(RevisionId, StorageGrant)>, Vec<RevisionId>)> {
+        ctx.require(Scope::Full)?;
+        let access =
+            VolumeAccess::resolve(self.drive.as_ref(), self.sharing.as_ref(), ctx, volume).await?;
+        if revisions.is_empty() || revisions.len() > MAX_REVISIONS_PER_REQUEST {
+            return Err(Error::invalid(format!(
+                "between 1 and {MAX_REVISIONS_PER_REQUEST} RevisionIDs per request"
+            )));
+        }
+        let found = self
+            .files
+            .revision_thumbnails(&access.volume.id, revisions, kind)
+            .await?;
+        let mut grants = Vec::with_capacity(found.len());
+        let mut known = HashSet::with_capacity(found.len());
+        for (revision, link, thumbnail) in found {
+            if !access.is_owner() && access.check(self.sharing.as_ref(), &link).await.is_err() {
+                continue;
+            }
+            if let Some(thumbnail) = thumbnail.filter(|thumbnail| thumbnail.stored) {
+                let grant = self.grant(StorageOp::Download, thumbnail.blob_id);
+                grants.push((revision.clone(), grant));
+            }
+            known.insert(revision);
+        }
+        let missing = revisions.iter().filter(|id| !known.contains(id));
+        Ok((grants, missing.cloned().collect()))
     }
 
     /// `POST volumes/{id}/links/{id}/copy`: copy a node, with its content
