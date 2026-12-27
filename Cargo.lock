@@ -231,9 +231,9 @@ dependencies = [
 
 [[package]]
 name = "axion-client"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4876f68cf92652c532502c3d66bb80877de332f9fea3099b85f369bb973f1b82"
+checksum = "654d59a9084ac0186528ef46bf2e8d207c54bca2c65b384efce6c5aeaf0b6b84"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2876,9 +2876,9 @@ dependencies = [
 
 [[package]]
 name = "proton-drive-rs"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5478bc921c1a8c7aa6e05cf8eb468250565f03f2bd97e648eb176a74206016e4"
+checksum = "3176d79555ff34f0c30c4e322eddccb7647a93f47bfb335325c212b892300da6"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2904,9 +2904,9 @@ dependencies = [
 
 [[package]]
 name = "proton-sdk"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "783948d8d0b01363826fc14beae5426e0af62a9698dda6f7f323c5ef401ca2eb"
+checksum = "bbaed7b7358555702661bd45c2293ed43c7e809915483f6aea2dbdaa1f9e54f9"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -2928,7 +2928,9 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
+ "sha1",
  "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
